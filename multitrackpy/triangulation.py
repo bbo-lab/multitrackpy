@@ -50,8 +50,14 @@ def track_frames_sp(opts,
             cam_fr_idxs = [opts['frame_maps'][iC][fr] if
                            opts['frame_maps'][iC][fr] >= 0 else 0 for iC in range(len(videos))]
 
-        frames = np.array(
-            [image.get_processed_frame(np.double(readers[iC].get_data(cam_fr_idxs[iC]))) for iC in range(len(videos))])
+        frames = []
+        for iC, reader in enumerate(readers):
+            try:
+                img = reader.get_data(cam_fr_idxs[iC])
+            except:
+                img = np.zeros_like(reader.get_data(0))
+            frames.append(image.get_processed_frame(np.double(img)))
+        frames = np.array(frames)
 
         # print(f'{fr} {time.time()} compute minima')
         minima = [np.flip(image.get_minima(frames[iC], opts['led_thres'], led_maxpixels=opts['led_maxpixels']), axis=1) for iC in
