@@ -5,7 +5,7 @@ build-backend = "hatchling.build"
 [project]
 name = "bbo-multitrackpy"
 dynamic = ["version"]
-description = "Detect head positions from MTT files"
+description = "Track LED head stages in multi camera videos"
 readme = "README.md"
 license = "LGPL-3.0-or-later"
 authors = [
@@ -16,8 +16,13 @@ classifiers = [
     "Programming Language :: Python :: 3.10",
 ]
 dependencies = [
-    "bbo-multitrackpy",
+    "numpy",
+    "scipy",
+    "h5py",
+    "pyyaml",
+    "tqdm",
     "bbo-calibcamlib",
+    "bbo-svidreader",
     "bbo-ccvtools",
     "bbo-bbo",
     "matplotlib",

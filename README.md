@@ -1,21 +1,196 @@
-Detection of LED head stage based on MTT files, used by the BBO lab at MPI for Neurobiology of Behavior
+Tracking of LED head stages in multi camera videos, used by the BBO lab at MPI for Neurobiology of Behavior.
+
+Given a camera calibration and one video per camera, multitrackpy finds the position and orientation of the head
+stage in every frame. It does not need MATLAB or MTT files. (The MTT based tracker of versions up to 1.2 is still
+available as `python -m multitrackpy.legacy`.)
 
 # Installation
 
-## Windows
+```
+pip install bbo-multitrackpy
+```
 
-1. [Install Anaconda](https://docs.anaconda.com/anaconda/install/windows/)
-2. Open Anaconda prompt via Start Menu
-3. Create conda environment using `conda env create -f conda env create -f https://raw.githubusercontent.com/bbo-lab/multitrackpy/master/environment.yml`
+Videos are read with [svidreader](https://github.com/bbo-lab/svidreader), which includes support for ccv files.
 
 # Usage
 
-1. Switch to multitrackpy environment: `conda activate multitrackpy`
-2. Run the program with `python -m multitrackpy -h`:
 ```
-usage: __main__.py [-h] --mtt_file MTT_FILE --video_dir VIDEO_DIR
-                   [--linedist_thres LINEDIST_THRES] [--corr_thres CORR_THRES]
-                   [--led_thres LED_THRES] [--n_cpu N_CPU]
-                   START_IDX END_IDX
-__main__.py: error: the following arguments are required: START_IDX, END_IDX, --mtt_file, --video_dir
+python -m multitrackpy CALIBRATION VIDEO [VIDEO ...] --out PREFIX [--n_cpu N]
+```
+
+ * `CALIBRATION`: calibcam calibration (`multicam_calibration.yml`).
+ * `VIDEO ...`: one video per calibrated camera, in the order of the calibration.
+ * `--out PREFIX`: prefix of the output files (see below).
+
+Optional:
+
+ * `--model FILE`: object model (LED positions on the head stage). Without it, the model is built automatically.
+ * `--frame_offsets N [N ...]`: per camera, the number of frames that the camera started late.
+ * `--time_files FILE [FILE ...]`: per camera, a file with the time of each video frame (`.npy` or text), for
+   cameras that have gaps or are not synchronized. LED coordinates are interpolated between camera frames to the
+   requested times (switch off with `--no_interpolation`). `--time_base FILE` sets the times that frames are
+   computed for (default: the times of the first camera).
+ * `--frames START STOP`: only track this range (0-based, STOP exclusive).
+
+ * `--sensor_offsets X Y [X Y ...]`: crop offset of the videos on the sensor, if the videos do not store it (see
+   below).
+ * `--detections_dir DIR`: directory for the detections file, if it should not be next to model and poses. Typical
+   use: `--out` points into a git repository (model and poses are small text files), `--detections_dir` to a
+   project folder on a network drive (the detections are large and binary).
+ * `--method legacy`: track as the MATLAB tool multitrack did (see below).
+ * `--progress`: tqdm progress bars with rate and remaining time, one for the detection and one for the poses,
+   instead of plain frame counters.
+
+`python -m multitrackpy -h` lists all options. Paths may contain `bbo.path_management` placeholders like `{storage}`.
+
+From Python:
+
+```python
+from multitrackpy import pipeline
+result = pipeline.run(calibration, videos, out, n_cpu=8)
+```
+
+## Output
+
+ * `PREFIX_detections.h5`: LED blobs of every processed camera frame. Reused by later runs, so videos are only read
+   once; only frames that are not yet in the file are read.
+ * `PREFIX_model.yml`: the object model that was used.
+ * `PREFIX_poses.csv`: the result, a tab separated text table with one line per frame, made to be kept under
+   version control (fixed number of decimal digits, same input gives the same file):
+
+| column | |
+|---|---|
+| `fridx` | frame index, **0-based** |
+| `time` | frame time (only with `--time_files`) |
+| `status` | 0: failed, 1: ok, 2: ambiguous frame decided by its neighbors, 3: ambiguous and undecided |
+| `flags` | bit 1: frame was ambiguous, bit 2: pose jumps relative to both neighboring frames |
+| `n_cams` | cameras with a usable frame |
+| `x`, `y`, `z` | position `t` of the model origin in the calibration coordinate system. **`nan` for failed frames** |
+| `rx`, `ry`, `rz` | rotation vector (axis × angle in rad, as `cv2.Rodrigues`) of `R`. Pose: `X_world = R @ x_model + t` |
+| `score` | number of LED views (LED × camera) explained by the pose, weighted by their fit |
+| `n_obs`, `n_single` | LED views matched; of these with a blob of their own |
+| `n_leds`, `n_leds_multi` | different LEDs matched; matched in at least two cameras |
+| `rms` | rms reprojection error (px) |
+| `n_unexplained` | blobs near the head stage that the pose does not explain |
+| `match` | only with `--out_match`: per camera (separated by `\|`) one digit per LED, 0: LED not found, 1: found, 2: found in a blob shared with other LEDs |
+
+ * `PREFIX_poses.yml`: description of the table, the object model, all options and the (encoded) source paths.
+ * `PREFIX_poses_candidates.csv`: all candidate poses of ambiguous frames (`fridx`, `candidate`, `selected`, pose,
+   `score`).
+
+Positions are written with 4 and rotation vectors with 5 decimal digits (1 µm for a calibration in cm); change this
+with `--out_decimals_position N` and `--out_decimals_rotation N`. A recording of 700,000 frames gives a table of
+about 60 MB.
+
+```python
+from multitrackpy.tracker import TrackingResult
+result = TrackingResult.load('PREFIX_poses.csv')  # result.R, result.t, result.status, result.led_positions(), ...
+```
+
+Paths stored in the files are encoded with `bbo.path_management`, so results can be used on any computer.
+
+## Replacing the object model
+
+```
+python -m multitrackpy.replace_model PREFIX_poses.csv NEW_MODEL.yml [--out NEW_PREFIX] [--n_cpu N]
+```
+
+tracks again with another object model (e.g. a corrected one, or one in another coordinate system). The detections
+are reused, no video is read. If at least four LEDs of the new model are at the same place as in the old one (in
+whatever coordinate system and order), the old poses are converted to the new model and only refined, which is
+about three times faster and keeps the decisions of the old tracking; frames where a converted pose does not hold
+are searched as usual. `--from_scratch` searches all frames anew. Without `--out`, the existing model and poses are
+replaced. From Python: `pipeline.replace_model(poses, model, ...)`; the conversion alone is
+`tracker.model_transform` / `tracker.transfer_poses`.
+
+## Legacy method
+
+`--method legacy` reproduces the tracking of the MATLAB tool multitrack (MTT files) in Python, for comparison with
+old results:
+
+1. "Python detection v1" (detection type 1): bright pixels are grouped into blobs, blobs are triangulated, and the
+   points are matched to the model by their distances; independent of other frames.
+2. The MATLAB image fit (types 0 and 2): starting from a solved frame at most 5 frames away, the pose is optimized
+   with fminsearch such that the projected LEDs fall on bright pixels, first forward through the recording, then
+   in reverse for the frames that are still unsolved.
+
+The legacy method works on the images, so every frame is read again (about 0.7 s per frame and CPU core), and it
+needs an object model (`--model`; without one, the automatic model is built first). The pose table gets the
+columns `detection_type`, `legacy_error` and `legacy_error3d` instead of the quality columns. `--legacy_...`
+options set the thresholds; the defaults are those of MATLAB. See `multitrackpy/matlabmode.py` for details,
+including the one pixel shift of the MATLAB image fit that is reproduced by default (`--legacy_one_based_pixels 0`
+switches it off).
+
+## Import into MATLAB (MTT files)
+
+```
+python -m multitrackpy.matlab_export PREFIX_poses.csv        # writes PREFIX_poses.mat
+```
+
+and in MATLAB, with bboanalysis_m and the folder `matlab` of this repository on the path:
+
+```matlab
+import_multitrackpy('untracked.mtt', 'PREFIX_poses.mat', struct('out', 'tracked.mtt'));
+```
+
+puts the object model and the poses into an MTT file that already has videos, calibration and time base. Frame
+index `fridx` becomes time point `fridx + 1`. Imported frames get detection type 5 (or 0/1/2 for the legacy
+method), which multitrack does not overwrite. See `help import_multitrackpy` for options.
+
+## Cropped videos
+
+Calibrations refer to the full camera sensor, while videos may store a cropped region of it. The position of the
+crop is taken from the video metadata as provided by svidreader (for ccv files, `sensor.offset` of the file header)
+and applied whenever pixels are converted to viewing directions or back. The offsets that were used are printed at
+the start and stored in `PREFIX_poses.yml`. For videos that do not carry this information, give
+`--sensor_offsets X Y` (one pair for all cameras, or one pair per camera).
+
+# How it works
+
+1. **Detection.** Each camera frame is reduced to a list of bright blobs (after removing the local background glow).
+   Blobs are split at brightness peaks where possible.
+2. **Object model.** Unless supplied, the LED positions on the head stage are determined from a few thousand frames
+   spread over the recording (`--model_frames`):
+   * Clean blobs (single, seen by three cameras, unambiguous) are triangulated per frame. The points that move
+     rigidly together over the frames give a first, usually incomplete, rigid model.
+   * With it, the pose of each of these frames is solved. With known poses, every blob is a ray in object
+     coordinates, and every light source that is fixed to the head shows up where rays of many frames meet - also
+     LEDs that are hardly ever seen cleanly in a single frame. No frame needs to show all LEDs.
+   * Light sources other than the strut LEDs can be fixed to the head (e.g. eye camera illumination). The LEDs are
+     picked by their arrangement: three straight struts of 2-3 LEDs that meet in a common hub, whose ends are the
+     outermost light sources.
+
+   The model file lists, for verification, in how many frames each LED was seen and how well its views agree
+   (`led_support`, `led_spread`), and the other rigid light sources that were found (`other_rigid_points`).
+3. **Pose.** Per frame, pose hypotheses come from triangulated blobs whose distances match model LEDs, and from the
+   previous frame. Each hypothesis is refined directly on the blobs of all cameras and scored by the LED views it
+   explains. LEDs that are close in an image **merge into one blob**; the pose fit allows several LEDs to share a
+   blob, which then constrains their common center.
+4. **Ambiguities.** If a clearly different pose explains a frame about as well as the best one (e.g. only parts of
+   the head stage are visible), the frame is flagged, and decided afterwards from unflagged neighboring frames.
+
+Reading the videos takes by far the most time (every pixel of every frame is read once); everything after the
+detection takes minutes and can be repeated with other options without reading videos again.
+
+## Orientation of the object model
+
+Automatic models are brought into a canonical coordinate system, so that models are reproducible:
+
+ * The LEDs are grouped into three straight struts. The outer LED of each strut is the one at its far end.
+ * The reference strut is the one with a different number of LEDs than the other two.
+ * Origin: outer LED of the reference strut. The three outer LEDs span the plane z = 0, the inner LEDs are at +z.
+ * +x: direction of the reference strut, from inner to outer LED, projected into that plane. y = z × x.
+ * LED order: reference strut, strut at -y, strut at +y; outer LED first.
+
+With the reference strut pointing forward and the struts sloping down towards the head, this is x: forward, y: right,
+z: down. See `multitrackpy/objectmodel.py` for the rules used if struts have equal numbers of LEDs or no struts are
+found.
+
+To supply a model, write a yml file with `space_coords: [[x, y, z], ...]` (in calibration units). It is used as is.
+
+# Tests
+
+```
+python tests/test_synthetic.py
+python tests/test_legacy.py
 ```

@@ -1,0 +1,315 @@
+"""Tests on synthetic data: a known head stage moving in front of four synthetic cameras.
+
+Run with pytest, or directly: python tests/test_synthetic.py
+"""
+import numpy as np
+import calibcamlib
+from scipy.spatial.transform import Rotation
+
+from multitrackpy import detection, objectmodel, timing, tracker
+from multitrackpy.cameras import CameraRig
+
+# Three struts with 2, 3 and 3 LEDs, in canonical coordinates (cm)
+MODEL = np.array([
+    [0.0, 0.0, 0.0], [-1.78, 0.0, 0.43],
+    [-2.07, -2.53, 0.0], [-2.18, -1.98, 0.20], [-2.36, -0.86, 0.64],
+    [-2.19, 2.32, 0.0], [-2.34, 1.19, 0.33], [-2.43, 0.62, 0.53],
+])
+N_FRAMES = 400
+IMAGE_SIZE = (1440, 1080)
+
+
+def make_rig():
+    """Four cameras on a ring, 70 cm above the origin, looking at it."""
+    calibs = []
+    for az in np.deg2rad([20, 110, 200, 290]):
+        pos = np.array([45 * np.cos(az), 45 * np.sin(az), 70.0])
+        z = -pos / np.linalg.norm(pos)
+        x = np.cross([0, 0, 1.0], z)
+        x /= np.linalg.norm(x)
+        R = np.stack((x, np.cross(z, x), z))  # world -> cam
+        calibs.append({
+            'A': np.array([[1400.0, 0, 720], [0, 1400.0, 540], [0, 0, 1]]),
+            'k': np.array([-0.04, 0.07, 0, 0, 0]),
+            'rvec_cam': Rotation.from_matrix(R).as_rotvec(),
+            'tvec_cam': -R @ pos,
+        })
+    return CameraRig(calibcamlib.Camerasystem.from_calibs(calibs))
+
+
+def make_poses(n, rng):
+    """Smooth random motion: wandering position, slowly changing orientation (mostly upright)."""
+    s = np.linspace(0, 1, n)
+    t = np.stack((6 * np.sin(2 * np.pi * s), 5 * np.cos(3 * np.pi * s), 1.5 * np.sin(5 * np.pi * s)), axis=1)
+    yaw = 4 * np.pi * s + rng.uniform(0, 2 * np.pi)
+    pitch = 0.35 * np.sin(7 * np.pi * s)
+    roll = 0.3 * np.cos(5 * np.pi * s)
+    # Model z points down (inner LEDs are below the outer ones): flip it to face the cameras
+    flip = Rotation.from_euler('x', np.pi)
+    R = (Rotation.from_euler('zyx', np.stack((yaw, pitch, roll), axis=1)) * flip).as_matrix()
+    return R, t
+
+
+def make_detections(rig, R, t, rng, noise=0.15, merge_dist=7.0, p_miss=0.1, n_clutter=1):
+    """Detections as the detector would deliver them: merged blobs for close LEDs, missing LEDs, clutter."""
+    n = R.shape[0]
+    det = detection.Detections([n] * rig.n_cams)
+    for i_cam in range(rig.n_cams):
+        blobs, counts = [], np.zeros(n, dtype=np.int64)
+        for i in range(n):
+            xy = rig.project_pixels(MODEL @ R[i].T + t[i])[i_cam]
+            xy = xy[rng.uniform(size=len(xy)) > p_miss]
+            xy = xy + rng.normal(scale=noise, size=xy.shape)
+            # LEDs that are close in the image become one blob
+            groups = []
+            for p in xy:
+                for g in groups:
+                    if min(np.linalg.norm(p - q) for q in g) < merge_dist:
+                        g.append(p)
+                        break
+                else:
+                    groups.append([p])
+            frame_blobs = [(*np.mean(g, axis=0), 50.0 * len(g), 1e4 * len(g), 255.0, 1.0) for g in groups]
+            for _ in range(n_clutter):
+                frame_blobs.append((rng.uniform(0, IMAGE_SIZE[0]), rng.uniform(0, IMAGE_SIZE[1]), 30.0, 3e3, 150.0,
+                                    1.0))
+            counts[i] = len(frame_blobs)
+            blobs.extend(frame_blobs)
+        det.add(i_cam, np.arange(n), np.asarray(blobs, dtype=np.float32), counts,
+                np.zeros(n, dtype=np.int8))
+    return det
+
+
+def led_error(result, R, t):
+    """Largest LED position error per frame between tracked and true poses."""
+    true = np.einsum('nij,lj->nli', R, MODEL) + t[:, None, :]
+    return np.linalg.norm(result.led_positions() - true[result.fridx], axis=-1).max(axis=1)
+
+
+def setup(seed=0, **kwargs):
+    rng = np.random.default_rng(seed)
+    rig = make_rig()
+    R, t = make_poses(N_FRAMES, rng)
+    det = make_detections(rig, R, t, rng, **kwargs)
+    return rig, R, t, det
+
+
+def test_canonical_frame_is_reproducible():
+    rng = np.random.default_rng(1)
+    for _ in range(20):
+        Rr = Rotation.random(random_state=rng).as_matrix()
+        shuffled = rng.permutation(len(MODEL))
+        points = (MODEL @ Rr.T + rng.uniform(-10, 10, 3))[shuffled]
+        canon, struts, rule, order = objectmodel.canonicalize(points)
+        assert rule == 'struts'
+        assert struts == [[0, 1], [2, 3, 4], [5, 6, 7]]
+        assert np.allclose(canon, MODEL, atol=1e-9)
+        assert np.array_equal(shuffled[order], np.arange(len(MODEL)))
+
+
+def test_canonical_frame_general_rule():
+    rng = np.random.default_rng(2)
+    points = rng.uniform(-2, 2, (7, 3)) * [1, 1, 0.2]  # no struts
+    canon0 = objectmodel.canonicalize(points)[0]
+    for _ in range(10):
+        Rr = Rotation.random(random_state=rng).as_matrix()
+        moved = (points @ Rr.T + rng.uniform(-10, 10, 3))[rng.permutation(len(points))]
+        canon, struts, rule, _ = objectmodel.canonicalize(moved)
+        assert rule == 'general' and struts is None
+        assert np.allclose(canon, canon0, atol=1e-9)
+
+
+def test_automatic_model():
+    rig, R, t, det = setup()
+    model = tracker.build_model_from_detections(det, rig, timing.FrameMap.synchronized(det.n_frames))
+    assert model.n_leds == len(MODEL)
+    assert model.struts == [[0, 1], [2, 3, 4], [5, 6, 7]]
+    assert np.abs(model.space_coords - MODEL).max() < 0.05
+
+
+def test_tracking_with_merged_and_missing_leds():
+    rig, R, t, det = setup()
+    model = objectmodel.ObjectModel(MODEL)
+    result = tracker.track(det, rig, model, timing.FrameMap.synchronized(det.n_frames), progress=False)
+    ok = result.status == tracker.STATUS_OK
+    assert ok.mean() > 0.95
+    assert np.all(np.isnan(result.R[result.status == tracker.STATUS_FAILED]))
+    assert np.max(led_error(result, R, t)[ok]) < 0.1
+    assert np.count_nonzero(result.match == 2) > 0  # merged LEDs occurred and were used
+
+
+def test_missing_camera_frames_and_offsets():
+    rig, R, t, det = setup(seed=3)
+    # Camera 1 started 5 frames late: its video frame i shows fridx i + 5
+    late = 5
+    det1 = detection.Detections(det.n_frames)
+    det.set_rig(rig)
+    for i_cam in range(rig.n_cams):
+        shift = late if i_cam == 1 else 0
+        for fr in range(N_FRAMES - shift):
+            blobs = det.get(i_cam, fr + shift)[0]
+            det1.add(i_cam, [fr], blobs, [len(blobs)], [0])
+    framemap = timing.FrameMap.from_offsets(det1.n_frames, [0, late, 0, 0])
+    assert framemap.n_frames == N_FRAMES + late
+    assert framemap.frame0[0, 1] == -1 and framemap.frame0[late, 1] == 0
+    result = tracker.track(det1, rig, objectmodel.ObjectModel(MODEL), framemap, np.arange(N_FRAMES), progress=False)
+    ok = result.status == tracker.STATUS_OK
+    assert ok.mean() > 0.9
+    assert np.max(led_error(result, R, t)[ok]) < 0.1
+
+
+def test_frame_times_with_interpolation():
+    rig, R, t, det = setup(seed=4, p_miss=0.0, n_clutter=0)
+    # All cameras run at the same rate, camera 2 is shifted by 0.4 frames
+    base = np.arange(N_FRAMES) * 0.005
+    times = [base, base, base - 0.4 * 0.005, base]
+    framemap = timing.FrameMap.from_times(times, det.n_frames, interpolate=True)
+    assert np.allclose(framemap.frac[5], [0, 0, 0.4, 0])
+    result = tracker.track(det, rig, objectmodel.ObjectModel(MODEL), framemap, progress=False)
+    assert result.times is not None and (result.status == tracker.STATUS_OK).mean() > 0.9
+
+
+def test_frame_times_with_gap_and_late_start():
+    base = np.arange(20) * 0.005
+    gappy = np.delete(base, [8, 9, 10])  # camera 1 dropped three frames
+    late = base[5:] + 0.001  # camera 2 started 5 frames late, slightly shifted
+    fm = timing.FrameMap.from_times([base, gappy, late], interpolate=True)
+    assert fm.n_frames == 20
+    assert list(fm.frame0[:, 0]) == list(range(20)) and np.all(fm.frac[:, 0] == 0)
+    assert list(fm.frame0[7:12, 1]) == [7, -1, -1, -1, 8]  # no interpolation across the gap
+    assert np.all(fm.frame0[:4, 2] == -1) and fm.frame0[6, 2] == 0 and np.isclose(fm.frac[6, 2], 0.8)
+    nearest = timing.FrameMap.from_times([base, gappy, late], interpolate=False)
+    assert list(nearest.cam_frames()[2]) == list(range(15))
+    assert list(fm.cam_frames([6])[2]) == [0, 1]  # interpolation needs both neighbors
+
+
+def test_ambiguous_frames_are_decided_by_neighbors():
+    rng = np.random.default_rng(6)
+    R, t = make_poses(4000, rng)  # slow motion between consecutive frames
+    wrong =Rotation.from_euler('z', 120, degrees=True).as_matrix()
+    n, K = 12, 3
+    fridxs = np.concatenate((np.arange(8), [500, 501, 502, 503]))  # last four: far from every decided frame
+    raw = {'R': np.full((n, K, 3, 3), np.nan), 't': np.full((n, K, 3), np.nan),
+           'n_cand': np.ones(n, dtype=np.int8), 'ambiguous': np.zeros(n, dtype=bool)}
+    raw['R'][:, 0], raw['t'][:, 0] = R[:n], t[:n]
+    # Frames 3, 4 and the last four are ambiguous; the wrong pose even has the better score (index 0)
+    for i in (3, 4, 8, 9, 10, 11):
+        raw['R'][i, 1], raw['t'][i, 1] = raw['R'][i, 0], raw['t'][i, 0]
+        raw['R'][i, 0] = raw['R'][i, 1] @ wrong
+        raw['n_cand'][i], raw['ambiguous'][i] = 2, True
+    selected, status, flags = tracker.resolve_ambiguities(raw, fridxs, MODEL)
+    assert list(selected[:8]) == [0, 0, 0, 1, 1, 0, 0, 0]
+    assert list(status[3:5]) == [tracker.STATUS_RESOLVED] * 2
+    assert np.all(selected[8:] == -1) and np.all(status[8:] == tracker.STATUS_AMBIGUOUS)
+    assert np.all(flags[[3, 4, 8, 9, 10, 11]] & tracker.FLAG_AMBIGUOUS) and not np.any(flags[:3])
+
+
+def test_result_file_roundtrip(tmp_path=None):
+    import tempfile
+    from pathlib import Path
+    rig, R, t, det = setup(seed=5)
+    result = tracker.track(det, rig, objectmodel.ObjectModel(MODEL), timing.FrameMap.synchronized(det.n_frames),
+                           np.arange(50), progress=False)
+    # Make it a result with everything in it: a failed frame, and an ambiguous one with candidates
+    result.R[7], result.t[7], result.status[7] = np.nan, np.nan, tracker.STATUS_FAILED
+    for key in result.quality:
+        result.quality[key][7] = np.nan
+    cand_R = np.full((1, 3, 3, 3), np.nan)
+    cand_t = np.full((1, 3, 3), np.nan)
+    cand_R[0, :2], cand_t[0, :2] = result.R[[20, 21]], result.t[[20, 21]]
+    result.flags[20] |= tracker.FLAG_AMBIGUOUS
+    result.candidates = {'index': np.array([20]), 'fridx': np.array([20]), 'R': cand_R, 't': cand_t,
+                         'score': np.array([[20.5, 19.25, np.nan]], dtype=np.float32), 'selected': np.array([0])}
+    result.meta['videos'] = ['{storage}/cam1.ccv']
+    with tempfile.TemporaryDirectory() as tmp:
+        result.save(Path(tmp) / 'poses.csv')
+        text = (Path(tmp) / 'poses.csv').read_text()
+        loaded = tracker.TrackingResult.load(Path(tmp) / 'poses.csv')
+        result.save(Path(tmp) / 'poses.csv')
+        assert (Path(tmp) / 'poses.csv').read_text() == text  # writing is deterministic
+        result.save(Path(tmp) / 'fine.csv', {'decimals_position': 7, 'decimals_rotation': 8, 'match': True})
+        fine = tracker.TrackingResult.load(Path(tmp) / 'fine.csv')
+        det.save(Path(tmp) / 'det.h5')
+        det2 = detection.Detections.load(Path(tmp) / 'det.h5')
+
+    lines = text.split('\n')
+    header = lines[0].split('\t')
+    assert header[:5] == ['fridx', 'status', 'flags', 'n_cams', 'x'] and 'match' not in header
+    assert lines[1].split('\t')[0] == '0' and len(lines) == 52 and lines[-1] == ''
+    row = dict(zip(header, lines[1].split('\t')))
+    assert len(row['x'].split('.')[1]) == 4 and len(row['rx'].split('.')[1]) == 5  # default decimal digits
+    assert dict(zip(header, lines[8].split('\t')))['x'] == 'nan'  # failed frame
+
+    for res, tol in ((loaded, 1e-4), (fine, 1e-7)):
+        assert np.array_equal(res.fridx, result.fridx) and res.fridx[0] == 0
+        assert np.array_equal(res.status, result.status) and np.array_equal(res.flags, result.flags)
+        assert np.array_equal(res.n_cams, result.n_cams)
+        assert np.all(np.isnan(res.R[7])) and np.all(np.isnan(res.t[7]))
+        assert np.allclose(res.R, result.R, atol=tol, equal_nan=True)
+        assert np.allclose(res.t, result.t, atol=tol, equal_nan=True)
+        assert np.allclose(res.quality['rms'], result.quality['rms'], atol=0.006, equal_nan=True)
+        assert np.array_equal(res.quality['n_obs'], result.quality['n_obs'], equal_nan=True)
+        assert np.allclose(res.model.space_coords, MODEL)
+        assert res.meta['videos'] == ['{storage}/cam1.ccv']
+        assert list(res.candidates['fridx']) == [20] and list(res.candidates['index']) == [20]
+        assert list(res.candidates['selected']) == [0] and res.candidates['R'].shape == (1, 2, 3, 3)
+        assert np.allclose(res.candidates['t'], cand_t[:, :2], atol=tol)
+        assert np.allclose(res.candidates['R'], cand_R[:, :2], atol=tol)
+    assert loaded.match is None and np.array_equal(fine.match, result.match)
+    det2.set_rig(rig)
+    assert np.allclose(det2.get(2, 17)[0], det.get(2, 17)[0])
+
+
+def test_cropped_videos_use_the_sensor_offset():
+    """Calibrations refer to the full sensor. Blobs of a cropped video need the crop offset to give the same pose."""
+    rig, R, t, det = setup(seed=7)
+    offset = np.array([8.0, 4.0])
+    cropped = detection.Detections(det.n_frames)
+    det.set_rig(rig)
+    for i_cam in range(rig.n_cams):
+        for fr in range(0, N_FRAMES, 4):
+            blobs = det.get(i_cam, fr)[0].copy()
+            blobs[:, (detection.X, detection.Y)] -= offset  # pixel coordinates in the cropped video
+            cropped.add(i_cam, [fr], blobs, [len(blobs)], [0])
+    fridxs = np.arange(0, N_FRAMES, 4)
+    framemap = timing.FrameMap.synchronized(det.n_frames)
+    model = objectmodel.ObjectModel(MODEL)
+    rig_offset = CameraRig(rig.camerasystem, np.tile(offset, (rig.n_cams, 1)))
+    with_offset = tracker.track(cropped, rig_offset, model, framemap, fridxs, progress=False)
+    ok = with_offset.status == tracker.STATUS_OK
+    assert ok.mean() > 0.95 and np.max(led_error(with_offset, R, t)[ok]) < 0.1
+    assert np.allclose(rig_offset.project_pixels(MODEL) + offset, rig.project_pixels(MODEL))
+    without = tracker.track(cropped, rig, model, framemap, fridxs, progress=False)
+    ok = without.status == tracker.STATUS_OK
+    assert not np.any(ok) or np.nanmedian(led_error(without, R, t)[ok]) > 0.1  # ignoring the offset is not harmless
+    assert detection.sensor_offset_from_meta({'sensor': {'offset': [8, 4]}}) == [8.0, 4.0]
+    assert detection.sensor_offset_from_meta({'fps': 200}) == [0.0, 0.0]
+
+
+def test_replacing_the_model_starts_from_the_old_poses():
+    rig, R, t, det = setup(seed=8)
+    framemap = timing.FrameMap.synchronized(det.n_frames)
+    fridxs = np.arange(0, N_FRAMES, 2)
+    old = tracker.track(det, rig, objectmodel.ObjectModel(MODEL), framemap, fridxs, progress=False)
+    # The same head stage, described in another coordinate system, LEDs in another order, one LED left out
+    Rr = Rotation.from_euler('zyx', [40, 20, -70], degrees=True).as_matrix()
+    perm = np.array([3, 0, 7, 5, 1, 6, 2])
+    new_model = objectmodel.ObjectModel((MODEL @ Rr.T + [1.0, -2.0, 0.5])[perm])
+    Rm, tm, n_common = tracker.model_transform(old.model, new_model)
+    assert n_common == 7 and np.allclose(new_model.space_coords @ Rm.T + tm, MODEL[perm], atol=1e-9)
+    init, _ = tracker.transfer_poses(old, new_model)
+    new = tracker.track(det, rig, new_model, framemap, fridxs, progress=False, init=init)
+    ok = (old.status == tracker.STATUS_OK) & (new.status == tracker.STATUS_OK)
+    assert ok.mean() > 0.95
+    d = np.linalg.norm(new.led_positions() - old.led_positions()[:, perm], axis=-1).max(axis=1)
+    assert np.max(d[ok]) < 0.1
+    # A model of something else does not fit: no initialization
+    other = objectmodel.ObjectModel(np.random.default_rng(0).uniform(-3, 3, (8, 3)))
+    assert tracker.transfer_poses(old, other)[0] is None
+
+
+if __name__ == '__main__':
+    for name, fun in list(globals().items()):
+        if name.startswith('test_'):
+            fun()
+            print(f"{name}: ok")
