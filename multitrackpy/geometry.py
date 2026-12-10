@@ -5,12 +5,14 @@ them per frame in stacked arrays. `rigid_transforms` converts to bbo.geometry.Ri
 with those.
 
 Relation to bbo.geometry (see also the review document in the bbo repository, docs/geometry_review.md):
- * rotation_vectors, rotation_matrices are bbo.geometry.rot_from_nanmatrix / from_rotvec_rot.
- * kabsch, closest_points_of_rays, line_fit and lines_meeting_point are proposed as additions to bbo.geometry
-   (align_points_stack, closest_points_between_lines, best_fit_line, intersect(..., return_distances)). Once these
-   are released, the functions here can become imports.
+ * rotation_vectors, rotation_matrices and lines_meeting_point use bbo.geometry (rot_from_nanmatrix,
+   from_rotvec_rot, intersect, point_line_distance).
+ * kabsch, closest_points_of_rays and line_fit have no counterpart there yet. They are proposed as additions
+   (align_points_stack, closest_points_between_lines, best_fit_line; branch geometry-extensions of bbo). Once
+   these are released, the functions here can become calls of them.
 """
 import numpy as np
+from bbo import geometry as bbo_geometry
 from scipy.sparse import csr_matrix
 from scipy.sparse.csgraph import connected_components
 
@@ -30,29 +32,16 @@ def rotvec_to_matrix(w):
 
 def rotation_vectors(R):
     """Rotation matrices (n, 3, 3) -> rotation vectors (n, 3). NaN stays NaN."""
-    from scipy.spatial.transform import Rotation
-    R = np.asarray(R, dtype=float).reshape(-1, 3, 3)
-    rvec = np.full((R.shape[0], 3), np.nan)
-    ok = np.all(np.isfinite(R), axis=(1, 2))
-    if np.any(ok):
-        rvec[ok] = Rotation.from_matrix(R[ok]).as_rotvec()
-    return rvec
+    return bbo_geometry.rot_from_nanmatrix(np.asarray(R, dtype=float).reshape(-1, 3, 3)).as_rotvec()
 
 
 def rotation_matrices(rvec):
     """Rotation vectors (n, 3) -> rotation matrices (n, 3, 3). NaN stays NaN."""
-    from scipy.spatial.transform import Rotation
-    rvec = np.asarray(rvec, dtype=float).reshape(-1, 3)
-    R = np.full((rvec.shape[0], 3, 3), np.nan)
-    ok = np.all(np.isfinite(rvec), axis=1)
-    if np.any(ok):
-        R[ok] = Rotation.from_rotvec(rvec[ok]).as_matrix()
-    return R
+    return bbo_geometry.from_rotvec_rot(np.asarray(rvec, dtype=float).reshape(-1, 3)).as_matrix()
 
 
 def rigid_transforms(R, t):
     """Poses (n, 3, 3), (n, 3) (or a single one) as bbo.geometry.RigidTransform; NaN poses stay NaN."""
-    from bbo import geometry as bbo_geometry
     R, t = np.asarray(R, dtype=float), np.asarray(t, dtype=float)
     return bbo_geometry.RigidTransform(rotation=bbo_geometry.rot_from_nanmatrix(R), translation=t)
 
@@ -128,7 +117,7 @@ def closest_points_of_rays(origin_a, directions_a, origin_b, directions_b):
 def lines_meeting_point(origins, directions):
     """Point closest to all lines (least squares), and its distance from each line.
 
-    origins (n, 3), directions (n, 3) unit vectors. Returns (point (3,), distances (n,))."""
-    Pm = np.eye(3)[None] - directions[:, :, None] * directions[:, None, :]
-    X = np.linalg.solve(Pm.sum(axis=0), np.einsum('nij,nj->i', Pm, origins))
-    return X, np.linalg.norm(np.einsum('nij,nj->ni', Pm, X - origins), axis=1)
+    origins (n, 3), directions (n, 3) unit vectors. Returns (point (3,), distances (n,)); NaN if the lines are
+    parallel."""
+    X = bbo_geometry.intersect(origins, directions)
+    return X, bbo_geometry.point_line_distance(origins, directions, X)

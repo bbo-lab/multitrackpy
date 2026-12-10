@@ -32,7 +32,7 @@ from dataclasses import dataclass, field
 import numpy as np
 
 from multitrackpy import options, textio
-from multitrackpy.geometry import kabsch, line_fit, pairwise_dist
+from multitrackpy.geometry import kabsch, line_fit, lines_meeting_point, pairwise_dist
 from multitrackpy.pose import noncollinear_triples, register_points
 
 logger = logging.getLogger(__name__)
@@ -98,14 +98,10 @@ def default_led_names(n_leds, struts=None):
 # Struts and canonical coordinates
 # ---------------------------------------------------------------------------------------------------------------------
 def _lines_meeting_point(centers, directions):
-    """Point closest to all lines, and the rms distance of the lines from it."""
-    A, b = np.zeros((3, 3)), np.zeros(3)
-    for c, d in zip(centers, directions):
-        Pm = np.eye(3) - np.outer(d, d)
-        A += Pm
-        b += Pm @ c
-    hub = np.linalg.lstsq(A, b, rcond=None)[0]
-    dist = [np.linalg.norm((np.eye(3) - np.outer(d, d)) @ (hub - c)) for c, d in zip(centers, directions)]
+    """Point closest to all lines, and the rms distance of the lines from it (inf if the lines are parallel)."""
+    hub, dist = lines_meeting_point(np.asarray(centers), np.asarray(directions))
+    if not np.all(np.isfinite(hub)):
+        return hub, np.inf
     return hub, float(np.sqrt(np.mean(np.square(dist))))
 
 
