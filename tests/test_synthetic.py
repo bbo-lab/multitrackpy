@@ -134,6 +134,40 @@ def test_automatic_model():
     assert np.abs(model.space_coords - MODEL).max() < 0.05
 
 
+def test_automatic_model_with_unsorted_triangulation():
+    rig, R, t, det = setup()
+    source = ObservationSource(det, rig, timing.FrameMap.synchronized(det.n_frames))
+    try:
+        modelbuilder.build_model(source, model_opts={'triangulation': 'unknown'})
+        raise AssertionError("an unknown triangulation has to be refused")
+    except ValueError as e:
+        assert 'unsorted' in str(e)
+
+    import calibcamlib.helper
+    if not hasattr(calibcamlib.helper, 'triangulate_bundles'):
+        # calibcamlib without Camerasystem.triangulate_unsorted: the option says what is missing
+        try:
+            modelbuilder.build_model(source, model_opts={'triangulation': 'unsorted'})
+            raise AssertionError("triangulation='unsorted' has to fail without calibcamlib support")
+        except ImportError as e:
+            assert 'triangulate-unsorted' in str(e)
+        print("  (calibcamlib has no triangulate_unsorted: only the error message was tested)")
+        return
+
+    model = modelbuilder.build_model(source, model_opts={'triangulation': 'unsorted'})
+    assert model.n_leds == len(MODEL)
+    assert model.struts == [[0, 1], [2, 3, 4], [5, 6, 7]]
+    assert np.abs(model.space_coords - MODEL).max() < 0.05
+    # It keeps rays that the clean triangulation drops as ambiguous: more frames with enough points
+    clean = modelbuilder.build_model(source)
+    assert model.info['n_frames_clean'] > clean.info['n_frames_clean']
+    # The points of a frame are LEDs of that frame
+    points = modelbuilder.triangulate_unsorted(rig, source.blobs(0))
+    true = MODEL @ R[0].T + t[0]
+    assert len(points) >= 3
+    assert np.linalg.norm(points[:, None] - true[None], axis=-1).min(axis=1).max() < 0.05
+
+
 def test_tracking_with_merged_and_missing_leds():
     rig, R, t, det = setup()
     model = objectmodel.ObjectModel(MODEL)
