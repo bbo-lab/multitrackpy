@@ -164,6 +164,11 @@ def _detect_range(args):
     return i_cam, frames, blobs, counts, status
 
 
+def _pixels_to_virtual(args):
+    rig, i_cam, xy = args
+    return rig.pixels_to_virtual(i_cam, xy)
+
+
 class Detections:
     """Blobs of all cameras, indexed by the frame index of the respective camera video (0-based)."""
 
@@ -177,6 +182,7 @@ class Detections:
         self._blobs = None  # After finalize: per cam (M, 6)
         self._start = None  # After finalize: per cam (n_frames + 1)
         self._uv = None  # After set_rig: per cam (M, 2) virtual pixels
+        self._uv_rig = None  # The rig that _uv was computed for
 
     # -- building
     def add(self, i_cam, frames, blobs, counts, status):
@@ -203,11 +209,31 @@ class Detections:
             self._start.append(np.concatenate(([0], np.cumsum(counts))))
 
     # -- access
-    def set_rig(self, rig):
-        """Computes the undistorted virtual pixel coordinates of all blobs (see cameras.py)."""
+    def set_rig(self, rig, n_cpu=1, progress=False):
+        """Computes the undistorted virtual pixel coordinates of all blobs (see cameras.py).
+
+        Removing the distortion takes a few us per blob, which is minutes for a long recording: it is done once
+        per rig (further calls with the same rig do nothing), and on n_cpu cores.
+        """
         self._finalize()
-        self._uv = [rig.pixels_to_virtual(i_cam, self._blobs[i_cam][:, (X, Y)].astype(float))
-                    for i_cam in range(self.n_cams)]
+        if self._uv is not None and self._uv_rig is rig:
+            return
+        chunk = 100000
+        tasks = [(rig, i_cam, self._blobs[i_cam][i:i + chunk, (X, Y)].astype(float))
+                 for i_cam in range(self.n_cams) for i in range(0, len(self._blobs[i_cam]), chunk)]
+        parts = [[] for _ in range(self.n_cams)]
+        with Progress(sum(len(t[2]) for t in tasks), "Undistorting LED positions", progress, unit='blobs') as bar:
+            if n_cpu > 1 and len(tasks) > 1:
+                with Pool(n_cpu) as pool:
+                    for (_, i_cam, xy), uv in zip(tasks, pool.imap(_pixels_to_virtual, tasks)):
+                        parts[i_cam].append(uv)
+                        bar.update(len(xy))
+            else:
+                for task in tasks:
+                    parts[task[1]].append(_pixels_to_virtual(task))
+                    bar.update(len(task[2]))
+        self._uv = [np.concatenate(p) if p else np.zeros((0, 2)) for p in parts]
+        self._uv_rig = rig
 
     def get(self, i_cam, frame):
         """Blobs of camera i_cam at its frame index `frame`: (blobs (n, 6), virtual pixels (n, 2)).
@@ -265,6 +291,7 @@ class Detections:
                                                                         other._start[i_cam][fr + 1]]
             self.status[i_cam][take] = other.status[i_cam][take]
         self._blobs = None
+        self._uv = None
 
     def _unpack(self):
         if self._blobs is None:

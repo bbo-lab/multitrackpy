@@ -1,5 +1,6 @@
 """Complete run: videos + calibration -> LED detections -> object model -> poses."""
 import logging
+import os
 from pathlib import Path
 
 import numpy as np
@@ -66,6 +67,9 @@ def run(calibration, videos, out, model=None, frame_offsets=None, time_files=Non
 
     Paths may contain bbo.path_management placeholders. Returns a tracker.TrackingResult.
     """
+    if hasattr(os, 'sched_getaffinity') and n_cpu > len(os.sched_getaffinity(0)):
+        logger.warning(f"n_cpu is {n_cpu}, but this process may only use {len(os.sched_getaffinity(0))} CPU core(s) "
+                       f"(CPU affinity, e.g. set by the job scheduler): the workers will share them.")
     calibration = decode_path(calibration)
     videos = [decode_path(v) for v in videos]
     out = decode_path(out)
@@ -132,7 +136,7 @@ def run(calibration, videos, out, model=None, frame_offsets=None, time_files=Non
         detections.sensor_offsets = sensor_offsets  # Blobs are in video pixels; offsets are stored for reference
         if n_before != sum(len(detections.processed_frames(i)) for i in range(rig.n_cams)):
             detections.save(det_file)
-        detections.set_rig(rig)
+        detections.set_rig(rig, n_cpu=n_cpu, progress=progress)
 
     # 2. Object model
     if model is None:
@@ -229,7 +233,7 @@ def replace_model(poses, model, out=None, use_old_poses=True, detections=None, c
     rig = CameraRig.load(calibration, sensor_offsets)
     framemap = make_framemap(dets.n_frames, meta.get('frame_offsets'), meta.get('time_files'),
                              meta.get('time_base_file'), meta.get('interpolate', True))
-    dets.set_rig(rig)
+    dets.set_rig(rig, n_cpu=n_cpu, progress=progress)
 
     model_obj = model if isinstance(model, objectmodel.ObjectModel) else objectmodel.ObjectModel.load(
         decode_path(model))

@@ -456,7 +456,7 @@ def track(detections, rig, model, framemap, fridxs=None, pose_opts=None, trackin
     if fridxs is None:
         fridxs = np.arange(framemap.n_frames)
     fridxs = np.asarray(fridxs, dtype=np.int64)
-    detections.set_rig(rig)
+    detections.set_rig(rig, n_cpu=n_cpu)
     raw = solve_frames(detections, rig, model, framemap, fridxs, pose_opts, tracking_opts, n_cpu, progress, init)
     selected, status, flags = resolve_ambiguities(raw, fridxs, model.space_coords, tracking_opts)
 
@@ -538,7 +538,7 @@ def build_model_from_detections(detections, rig, framemap, fridxs=None, model_op
     o = objectmodel.get_default_model_opts()
     if model_opts is not None:
         o.update(model_opts)
-    detections.set_rig(rig)
+    detections.set_rig(rig, n_cpu=n_cpu)
     if fridxs is None:
         fridxs = usable_fridxs(detections, framemap)
     fridxs = np.asarray(fridxs)
