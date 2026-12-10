@@ -35,8 +35,11 @@ def build_model(source, fridxs=None, model_opts=None, pose_opts=None, unit=None,
     if len(fridxs) > o['max_frames']:
         fridxs = fridxs[np.linspace(0, len(fridxs) - 1, o['max_frames']).astype(int)]
 
-    point_sets = [triangulate_clean(rig, source.blobs(int(fridx)), o['linedist_thres'], o['cluster_dist'],
-                                    o['min_cams'], o['max_area_ratio']) for fridx in fridxs]
+    if o['triangulation'] not in TRIANGULATIONS:
+        raise ValueError(f"Model option triangulation is {o['triangulation']!r}, known: {sorted(TRIANGULATIONS)}")
+    triangulate = TRIANGULATIONS[o['triangulation']]
+    point_sets = [triangulate(rig, source.blobs(int(fridx)), o['linedist_thres'], o['cluster_dist'],
+                              o['min_cams'], o['max_area_ratio']) for fridx in fridxs]
     points, support, spread, n_registered, n_used = objectmodel.build_rigid_points(point_sets, o)
     info = {'fridx_range': [int(fridxs[0]), int(fridxs[-1])], 'n_frames_sampled': int(len(fridxs)),
             'n_frames_clean': int(n_used), 'n_frames_registered': int(n_registered)}
@@ -66,17 +69,7 @@ def triangulate_clean(rig, cam_blobs, linedist_thres=0.1, cluster_dist=0.2, min_
     max_area_ratio: blobs larger than this times the median blob area of their frame may be merged LEDs.
     Returns points (K, 3), re-intersected from all their rays.
     """
-    rays = []
-    for i_cam in range(rig.n_cams):
-        blobs = cam_blobs[i_cam]
-        if blobs is None or len(blobs) == 0:
-            rays.append(np.zeros((0, 3)))
-            continue
-        ok = (blobs.n_in_component == 1)
-        if np.any(ok):
-            ok &= blobs.area <= max_area_ratio * np.median(blobs.area[ok])
-        rays.append(rig.virtual_to_rays(i_cam, blobs.uv[ok]))
-
+    rays = single_blob_rays(rig, cam_blobs, max_area_ratio)
     pts, members = [], []
     cams = [i for i in range(rig.n_cams) if len(rays[i])]
     for ii, i in enumerate(cams):
@@ -107,6 +100,39 @@ def triangulate_clean(rig, cam_blobs, linedist_thres=0.1, cluster_dist=0.2, min_
         if dist.max() < linedist_thres:
             out.append(X)
     return np.asarray(out).reshape(-1, 3)
+
+
+def single_blob_rays(rig, cam_blobs, max_area_ratio=1.7):
+    """Rays (per camera (n, 3)) of the blobs that are single and of normal size, i.e. probably one LED each."""
+    rays = []
+    for i_cam in range(rig.n_cams):
+        blobs = cam_blobs[i_cam]
+        if blobs is None or len(blobs) == 0:
+            rays.append(np.zeros((0, 3)))
+            continue
+        ok = (blobs.n_in_component == 1)
+        if np.any(ok):
+            ok &= blobs.area <= max_area_ratio * np.median(blobs.area[ok])
+        rays.append(rig.virtual_to_rays(i_cam, blobs.uv[ok]))
+    return rays
+
+
+def triangulate_unsorted(rig, cam_blobs, linedist_thres=0.1, cluster_dist=0.2, min_cams=3, max_area_ratio=1.7):
+    """As triangulate_clean, but with the general method of calibcamlib (helper.triangulate_bundles, behind
+    Camerasystem.triangulate_unsorted): ambiguous rays are not dropped; each ray goes to the best supported point
+    that claims it.
+    """
+    try:
+        from calibcamlib.helper import triangulate_bundles
+    except ImportError as e:
+        raise ImportError("Model option triangulation='unsorted' needs a calibcamlib with "
+                          "Camerasystem.triangulate_unsorted (branch triangulate-unsorted)") from e
+    rays = single_blob_rays(rig, cam_blobs, max_area_ratio)
+    n_seeing = sum(len(r) > 0 for r in rays)
+    return triangulate_bundles(rig.centers, rays, linedist_thres, cluster_dist, min_cams=min(min_cams, n_seeing))[0]
+
+
+TRIANGULATIONS = {'clean': triangulate_clean, 'unsorted': triangulate_unsorted}
 
 
 def locate_rigid_points(source, fridxs, R, t, points, gate=2.5, radius=0.1, min_fraction=0.1, min_dist=0.25):

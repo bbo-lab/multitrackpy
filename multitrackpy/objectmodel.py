@@ -233,6 +233,7 @@ def _canonicalize_general(points):
 # ---------------------------------------------------------------------------------------------------------------------
 def get_default_model_opts():
     return {
+        'triangulation': 'clean',  # Points of a frame: 'clean' (unambiguous rays only) or 'unsorted' (calibcamlib)
         'linedist_thres': 0.1,  # Max distance of camera rays seeing the same LED (calibration units)
         'cluster_dist': 0.2,  # Triangulated candidates closer than this are the same point (calibration units)
         'corr_thres': 0.1,  # Max deviation of a triangulated point from its model LED (calibration units)
