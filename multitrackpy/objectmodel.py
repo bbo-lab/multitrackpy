@@ -28,12 +28,12 @@ is furthest from the centroid, y = z cross x. LEDs are sorted by angle around z,
 import itertools
 import logging
 from dataclasses import dataclass, field
-from pathlib import Path
 
 import numpy as np
-import yaml
 
-from multitrackpy import pose as posemod
+from multitrackpy import options, textio
+from multitrackpy.geometry import kabsch, line_fit, pairwise_dist
+from multitrackpy.pose import noncollinear_triples, register_points
 
 logger = logging.getLogger(__name__)
 
@@ -63,7 +63,7 @@ class ObjectModel:
             'led_names': list(self.led_names),
             'struts': None if self.struts is None else [[int(i) for i in s] for s in self.struts],
             'space_coords': [[float(v) for v in row] for row in self.space_coords],
-            'info': _to_builtin(self.info),
+            'info': textio.to_builtin(self.info),
         }
 
     @staticmethod
@@ -76,16 +76,12 @@ class ObjectModel:
 
     def save(self, filename, header=None):
         """header: entries of a comment header (see provenance.py) that is written before the model."""
-        with open(filename, 'w') as f:
-            if header:
-                from multitrackpy import provenance
-                f.write(provenance.format_header(header))
-            yaml.safe_dump(self.to_dict(), f, sort_keys=False, default_flow_style=None)
+        from multitrackpy import provenance
+        textio.write_yaml(filename, self.to_dict(), provenance.format_header(header))
 
     @staticmethod
     def load(filename):
-        with open(filename, 'r') as f:
-            return ObjectModel.from_dict(yaml.safe_load(f))
+        return ObjectModel.from_dict(textio.read_yaml(filename))
 
 
 def default_led_names(n_leds, struts=None):
@@ -98,31 +94,9 @@ def default_led_names(n_leds, struts=None):
     return names
 
 
-def _to_builtin(obj):
-    if isinstance(obj, dict):
-        return {str(k): _to_builtin(v) for k, v in obj.items()}
-    if isinstance(obj, (list, tuple)):
-        return [_to_builtin(v) for v in obj]
-    if isinstance(obj, np.ndarray):
-        return _to_builtin(obj.tolist())
-    if isinstance(obj, np.generic):
-        return obj.item()
-    if isinstance(obj, Path):
-        return obj.as_posix()
-    return obj
-
-
 # ---------------------------------------------------------------------------------------------------------------------
 # Struts and canonical coordinates
 # ---------------------------------------------------------------------------------------------------------------------
-def _line_fit(points):
-    """Best fit line through points. Returns (point on line, unit direction, rms distance)."""
-    c = points.mean(axis=0)
-    _, s, vt = np.linalg.svd(points - c)
-    rms = np.sqrt(np.sum(s[1:] ** 2) / len(points))
-    return c, vt[0], float(rms)
-
-
 def _lines_meeting_point(centers, directions):
     """Point closest to all lines, and the rms distance of the lines from it."""
     A, b = np.zeros((3, 3)), np.zeros(3)
@@ -155,7 +129,7 @@ def find_struts(points, n_struts=3, min_leds=2, max_leds=4, collinear_tol=0.12, 
             continue
         if any(groups[s][0] > groups[s + 1][0] for s in range(n_struts - 1)):
             continue
-        fits = [_line_fit(points[g]) for g in groups]
+        fits = [line_fit(points[g]) for g in groups]
         if any(f[2] > collinear_tol for f in fits):
             continue
         hub, hub_rms = _lines_meeting_point([f[0] for f in fits], [f[1] for f in fits])
@@ -177,7 +151,7 @@ def _order_struts_outer_first(points, struts):
     """Orders the LEDs of each strut along the strut, outer end first (ends spanning the largest triangle)."""
     ordered = []
     for g in struts:
-        c, d, _ = _line_fit(points[g])
+        c, d, _ = line_fit(points[g])
         ordered.append([g[i] for i in np.argsort((points[g] - c) @ d)])
     best, best_size = None, -np.inf
     for flips in itertools.product((False, True), repeat=len(ordered)):
@@ -259,7 +233,7 @@ def _canonicalize_general(points):
 
 
 # ---------------------------------------------------------------------------------------------------------------------
-# Building the model from data
+# Building the model from 3d points (see modelbuilder.py for how they are obtained from blobs)
 # ---------------------------------------------------------------------------------------------------------------------
 def get_default_model_opts():
     return {
@@ -288,79 +262,18 @@ def get_default_model_opts():
     }
 
 
-def triangulate_clean(rig, uv_list, blobs_list, opts):
-    """Triangulates only what is unambiguous: single, normal sized blobs with exactly one partner per camera pair.
-
-    Returns points (K, 3) from clusters seen by at least opts['min_cams'] cameras, re-intersected from all their rays.
-    """
-    from multitrackpy import detection
-    rays = []
-    for i_cam in range(rig.n_cams):
-        if uv_list[i_cam] is None or len(uv_list[i_cam]) == 0:
-            rays.append(np.zeros((0, 3)))
-            continue
-        blobs = blobs_list[i_cam]
-        ok = (blobs[:, detection.N_COMP] == 1)
-        if np.any(ok):
-            ok &= blobs[:, detection.AREA] <= opts['max_area_ratio'] * np.median(blobs[ok, detection.AREA])
-        rays.append(rig.virtual_to_rays(i_cam, uv_list[i_cam][ok]))
-
-    pts, members = [], []
-    cams = [i for i in range(rig.n_cams) if len(rays[i])]
-    for ii, i in enumerate(cams):
-        for j in cams[ii + 1:]:
-            di, dj = rays[i], rays[j]
-            w0 = rig.centers[i] - rig.centers[j]
-            b = di @ dj.T
-            d, e = di @ w0, dj @ w0
-            denom = 1 - b ** 2
-            denom[denom < 1e-12] = np.nan
-            s = (b * e[None, :] - d[:, None]) / denom
-            u = (e[None, :] - b * d[:, None]) / denom
-            p1 = rig.centers[i] + s[:, :, None] * di[:, None, :]
-            p2 = rig.centers[j] + u[:, :, None] * dj[None, :, :]
-            with np.errstate(invalid='ignore'):
-                ok = (np.linalg.norm(p1 - p2, axis=-1) < opts['linedist_thres']) & (s > 0) & (u > 0)
-            # Unambiguous only: one partner in each direction
-            ok &= (ok.sum(axis=1, keepdims=True) == 1) & (ok.sum(axis=0, keepdims=True) == 1)
-            bi, bj = np.nonzero(ok)
-            for a, c in zip(bi, bj):
-                pts.append(0.5 * (p1[a, c] + p2[a, c]))
-                members.append(((i, a), (j, c)))
-    if not pts:
-        return np.zeros((0, 3))
-    pts = np.asarray(pts)
-    n_comp, lbl = posemod.connected_components(
-        posemod.csr_matrix(posemod.pairwise_dist(pts) < opts['cluster_dist']), directed=False)
-    out = []
-    for k in range(n_comp):
-        mem = set(m for idx in np.flatnonzero(lbl == k) for m in members[idx])
-        cams_k = [m[0] for m in mem]
-        if len(set(cams_k)) != len(cams_k):  # two blobs of the same camera: not clean
-            continue
-        if len(cams_k) < min(opts['min_cams'], len(cams)):
-            continue
-        C = np.array([rig.centers[m[0]] for m in mem])
-        Dk = np.array([rays[m[0]][m[1]] for m in mem])
-        Pm = np.eye(3)[None] - Dk[:, :, None] * Dk[:, None, :]
-        X = np.linalg.solve(Pm.sum(axis=0), np.einsum('nij,nj->i', Pm, C))
-        if np.linalg.norm(np.einsum('nij,nj->ni', Pm, X - C), axis=1).max() < opts['linedist_thres']:
-            out.append(X)
-    return np.asarray(out).reshape(-1, 3)
-
-
 def _registration_pass(point_sets, model, o):
     """Registers all point sets to the model.
 
     Returns (per model point: its observations in model coordinates, unexplained points in model coordinates,
     number of registered frames).
     """
-    noncollinear = posemod.noncollinear_triples(model)
+    noncollinear = noncollinear_triples(model)
     per_led = [[] for _ in range(model.shape[0])]
     leftovers, n_registered = [], 0
     min_inliers = min(4, model.shape[0])
     for p in point_sets:
-        R, t, assignment, n_inl = posemod.register_points(p, model, o['corr_thres'], noncollinear)
+        R, t, assignment, n_inl = register_points(p, model, o['corr_thres'], noncollinear)
         if n_inl < min_inliers:
             continue
         n_registered += 1
@@ -387,9 +300,7 @@ def build_rigid_points(point_sets, opts=None):
     No frame needs to show all points: the search starts from one frame, and points that are missing there are added
     when they show up consistently in other frames. Returns (points, support, spread, n registered, n used frames).
     """
-    o = get_default_model_opts()
-    if opts is not None:
-        o.update(opts)
+    o = options.merge(get_default_model_opts(), opts, name='model options')
     point_sets = [p for p in point_sets if p.shape[0] >= o['min_points']]
     if len(point_sets) < 10:
         raise RuntimeError(f"Only {len(point_sets)} frames with at least {o['min_points']} clean LED points, "
@@ -426,9 +337,9 @@ def build_rigid_points(point_sets, opts=None):
         # LEDs that the model does not know yet
         if leftovers:
             left = np.concatenate(leftovers)
-            left = left[posemod.pairwise_dist(left, model).min(axis=1) > o['min_led_dist']]
+            left = left[pairwise_dist(left, model).min(axis=1) > o['min_led_dist']]
             while len(left) >= max(5, o['min_led_fraction'] * n_registered):
-                n_near = (posemod.pairwise_dist(left) < o['corr_thres']).sum(axis=1)
+                n_near = (pairwise_dist(left) < o['corr_thres']).sum(axis=1)
                 i_best = int(np.argmax(n_near))
                 if n_near[i_best] < max(5, o['min_led_fraction'] * n_registered):
                     break
@@ -457,9 +368,7 @@ def select_strut_leds(points, support, opts=None):
 
     Returns (indices of the LEDs, struts as lists of indices into points), or (None, None).
     """
-    o = get_default_model_opts()
-    if opts is not None:
-        o.update(opts)
+    o = options.merge(get_default_model_opts(), opts, name='model options')
     points = np.asarray(points, dtype=float)
     consider = np.argsort(-np.asarray(support), kind='stable')[:o['max_strut_candidates']]
     P = points[consider]
@@ -467,13 +376,13 @@ def select_strut_leds(points, support, opts=None):
     fits = {}
     triples = []
     for g in itertools.combinations(range(n), 3):
-        f = _line_fit(P[list(g)])
+        f = line_fit(P[list(g)])
         if f[2] <= o['collinear_tol']:
             triples.append(g)
             fits[g] = f
     pairs = list(itertools.combinations(range(n), 2))
     for g in pairs:
-        fits[g] = _line_fit(P[list(g)])
+        fits[g] = line_fit(P[list(g)])
 
     def best_of(strut_lists):
         best, best_cost = None, np.inf
@@ -516,9 +425,7 @@ def select_strut_leds(points, support, opts=None):
 
 def finalize_model(points, support, spread, info=None, unit=None, opts=None):
     """Selects the LEDs out of rigid points, brings them into canonical coordinates and makes the ObjectModel."""
-    o = get_default_model_opts()
-    if opts is not None:
-        o.update(opts)
+    o = options.merge(get_default_model_opts(), opts, name='model options')
     points, support, spread = np.asarray(points, dtype=float), np.asarray(support), np.asarray(spread, dtype=float)
     chosen, struts = select_strut_leds(points, support, o)
     if chosen is None:
@@ -533,7 +440,7 @@ def finalize_model(points, support, spread, info=None, unit=None, opts=None):
                     f"(support {support[chosen].tolist()}, others {support[others].tolist()})")
 
     canon, struts, rule, order = canonicalize(points[chosen], struts)
-    R, t = posemod.kabsch(points[chosen][order], canon)  # the same transform, for the points that are no LEDs
+    R, t = kabsch(points[chosen][order], canon)  # the same transform, for the points that are no LEDs
     full_info = {
         'source': 'auto',
         'orientation_rule': rule,

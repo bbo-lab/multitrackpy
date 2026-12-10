@@ -12,8 +12,6 @@ from pathlib import Path
 
 import numpy as np
 
-from multitrackpy import detection
-
 
 def load_times(filename):
     """Loads a list of frame times from a .npy file or a text file (one time per line, or comma separated)."""
@@ -27,6 +25,23 @@ def load_times(filename):
     if len(times) < 2 or np.any(np.diff(times) <= 0):
         raise ValueError(f"{filename}: frame times have to be strictly increasing")
     return times
+
+
+def make_framemap(n_frames, frame_offsets=None, time_files=None, time_base_file=None, interpolate=True):
+    """The FrameMap for videos with n_frames frames each: synchronized, with frame offsets, or from files with frame
+    times (see module documentation). Paths may contain bbo.path_management placeholders."""
+    from multitrackpy.paths import decode_path
+    if frame_offsets is not None and time_files is not None:
+        raise ValueError("Give either frame offsets or frame time files, not both")
+    if time_files is not None:
+        if len(time_files) != len(n_frames):
+            raise ValueError(f"Got {len(time_files)} time files for {len(n_frames)} videos")
+        times = [load_times(decode_path(f)) for f in time_files]
+        time_base = None if time_base_file is None else load_times(decode_path(time_base_file))
+        return FrameMap.from_times(times, n_frames, time_base, interpolate=interpolate)
+    if frame_offsets is not None:
+        return FrameMap.from_offsets(n_frames, frame_offsets)
+    return FrameMap.synchronized(n_frames)
 
 
 class FrameMap:
@@ -104,42 +119,7 @@ class FrameMap:
             out.append(np.unique(need))
         return out
 
-    def get_blobs(self, detections, fridx, max_shift=12.0):
-        """Blobs of all cameras for one fridx: list (per camera) of (blobs, uv), or None for an unusable camera."""
-        out = []
-        for i_cam in range(self.n_cams):
-            f0, frac = int(self.frame0[fridx, i_cam]), float(self.frac[fridx, i_cam])
-            if f0 < 0:
-                out.append(None)
-                continue
-            if frac == 0:
-                out.append(detections.get(i_cam, f0))
-            elif not self.interpolate:
-                out.append(detections.get(i_cam, f0 + 1 if frac >= 0.5 else f0))
-            else:
-                out.append(_interpolate_blobs(detections.get(i_cam, f0), detections.get(i_cam, f0 + 1), frac,
-                                              max_shift))
-        return out
-
-
-def _interpolate_blobs(a, b, frac, max_shift):
-    """Interpolates blobs between two consecutive frames of a camera. a, b: (blobs, uv) or None."""
-    if a is None or b is None:
-        near = a if frac < 0.5 else b
-        return near  # None if the nearer frame is not usable: no extrapolation
-    (blobs_a, uv_a), (blobs_b, uv_b) = a, b
-    near_blobs, near_uv = (blobs_a, uv_a) if frac < 0.5 else (blobs_b, uv_b)
-    if len(blobs_a) == 0 or len(blobs_b) == 0:
-        return near_blobs, near_uv
-    d = np.linalg.norm(uv_a[:, None, :] - uv_b[None, :, :], axis=-1)
-    ia = np.arange(len(uv_a))
-    ib = d.argmin(axis=1)
-    mutual = (d.argmin(axis=0)[ib] == ia) & (d[ia, ib] < max_shift)
-    ia, ib = ia[mutual], ib[mutual]
-    # Matched blobs are interpolated, unmatched ones are kept from the nearer frame
-    blobs = np.where(frac < 0.5, blobs_a[ia], blobs_b[ib]).astype(np.float32)
-    for col in (detection.X, detection.Y):
-        blobs[:, col] = (1 - frac) * blobs_a[ia, col] + frac * blobs_b[ib, col]
-    uv = (1 - frac) * uv_a[ia] + frac * uv_b[ib]
-    rest = np.setdiff1d(np.arange(len(near_blobs)), ia if frac < 0.5 else ib)
-    return np.concatenate((blobs, near_blobs[rest])), np.concatenate((uv, near_uv[rest]))
+    def nearest_frame(self, fridx, i_cam):
+        """The camera frame closest to a fridx, -1 if the camera has none."""
+        f0 = int(self.frame0[fridx, i_cam])
+        return f0 + 1 if f0 >= 0 and self.frac[fridx, i_cam] >= 0.5 else f0

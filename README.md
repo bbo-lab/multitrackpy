@@ -2,7 +2,7 @@ Tracking of LED head stages in multi camera videos, used by the BBO lab at MPI f
 
 Given a camera calibration and one video per camera, multitrackpy finds the position and orientation of the head
 stage in every frame. It does not need MATLAB or MTT files. (The MTT based tracker of versions up to 1.2 is still
-available as `python -m multitrackpy.legacy`.)
+available as `python -m multitrackpy.v1`, or under its former name `python -m multitrackpy.legacy`.)
 
 # Installation
 
@@ -83,8 +83,9 @@ with `--out_decimals_position N` and `--out_decimals_rotation N`. A recording of
 about 60 MB.
 
 ```python
-from multitrackpy.tracker import TrackingResult
+from multitrackpy.results import TrackingResult
 result = TrackingResult.load('PREFIX_poses.csv')  # result.R, result.t, result.status, result.led_positions(), ...
+poses = result.transforms()  # the same as bbo.geometry.RigidTransform (model -> world), NaN for frames without pose
 ```
 
 Paths stored in the files are encoded with `bbo.path_management`, so results can be used on any computer.
@@ -117,7 +118,7 @@ old results:
 The legacy method works on the images, so every frame is read again (about 0.7 s per frame and CPU core), and it
 needs an object model (`--model`; without one, the automatic model is built first). The pose table gets the
 columns `detection_type`, `legacy_error` and `legacy_error3d` instead of the quality columns. `--legacy_...`
-options set the thresholds; the defaults are those of MATLAB. See `multitrackpy/matlabmode.py` for details,
+options set the thresholds; the defaults are those of MATLAB. See `multitrackpy/methods/legacy.py` for details,
 including the one pixel shift of the MATLAB image fit that is reproduced by default (`--legacy_one_based_pixels 0`
 switches it off).
 
@@ -213,6 +214,37 @@ z: down. See `multitrackpy/objectmodel.py` for the rules used if struts have equ
 found.
 
 To supply a model, write a yml file with `space_coords: [[x, y, z], ...]` (in calibration units). It is used as is.
+
+# Code structure
+
+Each step is a module with one job, and the steps only meet in `pipeline.py`:
+
+| module | job | knows about |
+|---|---|---|
+| `detection.py` | video frames → blobs per camera frame; the detections file | videos |
+| `cameras.py` | calibration: pixels ↔ viewing rays, projection | calibcamlib |
+| `timing.py` | which camera frames belong to a frame index | frame times |
+| `observations.py` | blobs of all cameras at a frame index, undistorted | the three above |
+| `pose.py` | pose of the model in one frame from its blobs | observations of one frame |
+| `tracker.py` | poses over frames, decisions on ambiguous frames | `observations`, `pose` |
+| `objectmodel.py` | object model, canonical coordinates, model from 3d point sets | - |
+| `modelbuilder.py` | object model from the blobs of many frames | `observations`, `tracker`, `objectmodel` |
+| `results.py` | `TrackingResult` and its text files | - |
+| `methods/` | tracking methods behind one interface (`new`: `tracker`; `legacy`) | a `Recording` |
+| `pipeline.py` | complete runs: files, order of the steps | all |
+
+Shared helpers: `geometry.py` (rigid transforms, rays, point sets on plain arrays), `options.py` (option
+dictionaries; unknown option names are rejected), `parallel.py` (work packages on several processes), `paths.py`,
+`progress.py`, `provenance.py`, `textio.py`. `v1/` is the unchanged tracker of multitrackpy 1.x.
+
+To exchange a part:
+
+ * **Detector**: anything that fills a `detection.Detections` (per blob: x, y, area, number of blobs in its bright
+   region) works with the rest; `observations.ObservationSource` is the only code that reads it.
+ * **Tracking method**: derive from `methods.TrackingMethod` and add it to `methods.METHODS`. It gets a
+   `Recording` (videos, calibration, frame map, observations) and returns a `TrackingResult`.
+ * **Pose solver per frame**: `tracker` uses `PoseSolver.solve(observations, prior, search)` and the candidates it
+   returns.
 
 # Tests
 

@@ -25,8 +25,6 @@ dependencies = [
     "bbo-svidreader",
     "bbo-ccvtools",
     "bbo-bbo>=0.8.0",
-    "matplotlib",
-    "construct",
 ]
 
 [project.urls]

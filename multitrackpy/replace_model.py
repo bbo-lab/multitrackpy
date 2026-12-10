@@ -3,9 +3,10 @@ import argparse
 import logging
 
 from multitrackpy import pipeline
-from multitrackpy.__main__ import _add_opts, _collect_opts
+from multitrackpy.options import add_arguments as _add_opts, from_arguments as _collect_opts
 from multitrackpy.pose import get_default_pose_opts
-from multitrackpy.tracker import get_default_output_opts, get_default_tracking_opts
+from multitrackpy.results import get_default_output_opts
+from multitrackpy.tracker import get_default_tracking_opts
 
 
 def main():

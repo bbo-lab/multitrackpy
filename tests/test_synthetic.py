@@ -6,8 +6,9 @@ import numpy as np
 import calibcamlib
 from scipy.spatial.transform import Rotation
 
-from multitrackpy import detection, objectmodel, timing, tracker
+from multitrackpy import detection, modelbuilder, objectmodel, results, timing, tracker
 from multitrackpy.cameras import CameraRig
+from multitrackpy.observations import ObservationSource
 
 # Three struts with 2, 3 and 3 LEDs, in canonical coordinates (cm)
 MODEL = np.array([
@@ -94,6 +95,12 @@ def setup(seed=0, **kwargs):
     return rig, R, t, det
 
 
+def track(det, rig, model, framemap=None, fridxs=None, **kwargs):
+    """Tracking from detections (default: synchronized cameras), without output."""
+    framemap = timing.FrameMap.synchronized(det.n_frames) if framemap is None else framemap
+    return tracker.track(ObservationSource(det, rig, framemap), model, fridxs, progress=False, **kwargs)
+
+
 def test_canonical_frame_is_reproducible():
     rng = np.random.default_rng(1)
     for _ in range(20):
@@ -121,7 +128,7 @@ def test_canonical_frame_general_rule():
 
 def test_automatic_model():
     rig, R, t, det = setup()
-    model = tracker.build_model_from_detections(det, rig, timing.FrameMap.synchronized(det.n_frames))
+    model = modelbuilder.build_model(ObservationSource(det, rig, timing.FrameMap.synchronized(det.n_frames)))
     assert model.n_leds == len(MODEL)
     assert model.struts == [[0, 1], [2, 3, 4], [5, 6, 7]]
     assert np.abs(model.space_coords - MODEL).max() < 0.05
@@ -130,10 +137,14 @@ def test_automatic_model():
 def test_tracking_with_merged_and_missing_leds():
     rig, R, t, det = setup()
     model = objectmodel.ObjectModel(MODEL)
-    result = tracker.track(det, rig, model, timing.FrameMap.synchronized(det.n_frames), progress=False)
-    ok = result.status == tracker.STATUS_OK
+    result = track(det, rig, model)
+    ok = result.status == results.STATUS_OK
     assert ok.mean() > 0.95
-    assert np.all(np.isnan(result.R[result.status == tracker.STATUS_FAILED]))
+    assert np.all(np.isnan(result.R[result.status == results.STATUS_FAILED]))
+    # The poses are also available as bbo.geometry.RigidTransform
+    transforms = result.transforms()
+    assert np.allclose(transforms[ok].apply(MODEL[2]), result.led_positions()[ok, 2])
+    assert np.array_equal(transforms.isnan(), np.isnan(result.t[:, 0]))
     assert np.max(led_error(result, R, t)[ok]) < 0.1
     assert np.count_nonzero(result.match == 2) > 0  # merged LEDs occurred and were used
 
@@ -143,17 +154,16 @@ def test_missing_camera_frames_and_offsets():
     # Camera 1 started 5 frames late: its video frame i shows fridx i + 5
     late = 5
     det1 = detection.Detections(det.n_frames)
-    det.set_rig(rig)
     for i_cam in range(rig.n_cams):
         shift = late if i_cam == 1 else 0
         for fr in range(N_FRAMES - shift):
-            blobs = det.get(i_cam, fr + shift)[0]
+            blobs = det.get(i_cam, fr + shift)
             det1.add(i_cam, [fr], blobs, [len(blobs)], [0])
     framemap = timing.FrameMap.from_offsets(det1.n_frames, [0, late, 0, 0])
     assert framemap.n_frames == N_FRAMES + late
     assert framemap.frame0[0, 1] == -1 and framemap.frame0[late, 1] == 0
-    result = tracker.track(det1, rig, objectmodel.ObjectModel(MODEL), framemap, np.arange(N_FRAMES), progress=False)
-    ok = result.status == tracker.STATUS_OK
+    result = track(det1, rig, objectmodel.ObjectModel(MODEL), framemap, np.arange(N_FRAMES))
+    ok = result.status == results.STATUS_OK
     assert ok.mean() > 0.9
     assert np.max(led_error(result, R, t)[ok]) < 0.1
 
@@ -165,8 +175,8 @@ def test_frame_times_with_interpolation():
     times = [base, base, base - 0.4 * 0.005, base]
     framemap = timing.FrameMap.from_times(times, det.n_frames, interpolate=True)
     assert np.allclose(framemap.frac[5], [0, 0, 0.4, 0])
-    result = tracker.track(det, rig, objectmodel.ObjectModel(MODEL), framemap, progress=False)
-    assert result.times is not None and (result.status == tracker.STATUS_OK).mean() > 0.9
+    result = track(det, rig, objectmodel.ObjectModel(MODEL), framemap)
+    assert result.times is not None and (result.status == results.STATUS_OK).mean() > 0.9
 
 
 def test_frame_times_with_gap_and_late_start():
@@ -189,46 +199,51 @@ def test_ambiguous_frames_are_decided_by_neighbors():
     wrong =Rotation.from_euler('z', 120, degrees=True).as_matrix()
     n, K = 12, 3
     fridxs = np.concatenate((np.arange(8), [500, 501, 502, 503]))  # last four: far from every decided frame
-    raw = {'R': np.full((n, K, 3, 3), np.nan), 't': np.full((n, K, 3), np.nan),
-           'n_cand': np.ones(n, dtype=np.int8), 'ambiguous': np.zeros(n, dtype=bool)}
-    raw['R'][:, 0], raw['t'][:, 0] = R[:n], t[:n]
+    sol = tracker.FrameSolutions(R=np.full((n, K, 3, 3), np.nan), t=np.full((n, K, 3), np.nan),
+                                 n_cand=np.ones(n, dtype=np.int8), ambiguous=np.zeros(n, dtype=bool))
+    sol.R[:, 0], sol.t[:, 0] = R[:n], t[:n]
     # Frames 3, 4 and the last four are ambiguous; the wrong pose even has the better score (index 0)
     for i in (3, 4, 8, 9, 10, 11):
-        raw['R'][i, 1], raw['t'][i, 1] = raw['R'][i, 0], raw['t'][i, 0]
-        raw['R'][i, 0] = raw['R'][i, 1] @ wrong
-        raw['n_cand'][i], raw['ambiguous'][i] = 2, True
-    selected, status, flags = tracker.resolve_ambiguities(raw, fridxs, MODEL)
+        sol.R[i, 1], sol.t[i, 1] = sol.R[i, 0], sol.t[i, 0]
+        sol.R[i, 0] = sol.R[i, 1] @ wrong
+        sol.n_cand[i], sol.ambiguous[i] = 2, True
+    selected, status, flags = tracker.resolve_ambiguities(sol, fridxs, MODEL)
     assert list(selected[:8]) == [0, 0, 0, 1, 1, 0, 0, 0]
-    assert list(status[3:5]) == [tracker.STATUS_RESOLVED] * 2
-    assert np.all(selected[8:] == -1) and np.all(status[8:] == tracker.STATUS_AMBIGUOUS)
-    assert np.all(flags[[3, 4, 8, 9, 10, 11]] & tracker.FLAG_AMBIGUOUS) and not np.any(flags[:3])
+    assert list(status[3:5]) == [results.STATUS_RESOLVED] * 2
+    assert np.all(selected[8:] == -1) and np.all(status[8:] == results.STATUS_AMBIGUOUS)
+    assert np.all(flags[[3, 4, 8, 9, 10, 11]] & results.FLAG_AMBIGUOUS) and not np.any(flags[:3])
 
 
 def test_result_file_roundtrip(tmp_path=None):
     import tempfile
     from pathlib import Path
     rig, R, t, det = setup(seed=5)
-    result = tracker.track(det, rig, objectmodel.ObjectModel(MODEL), timing.FrameMap.synchronized(det.n_frames),
-                           np.arange(50), progress=False)
+    result = track(det, rig, objectmodel.ObjectModel(MODEL), fridxs=np.arange(50))
     # Make it a result with everything in it: a failed frame, and an ambiguous one with candidates
-    result.R[7], result.t[7], result.status[7] = np.nan, np.nan, tracker.STATUS_FAILED
+    result.R[7], result.t[7], result.status[7] = np.nan, np.nan, results.STATUS_FAILED
     for key in result.quality:
         result.quality[key][7] = np.nan
     cand_R = np.full((1, 3, 3, 3), np.nan)
     cand_t = np.full((1, 3, 3), np.nan)
     cand_R[0, :2], cand_t[0, :2] = result.R[[20, 21]], result.t[[20, 21]]
-    result.flags[20] |= tracker.FLAG_AMBIGUOUS
-    result.candidates = {'index': np.array([20]), 'fridx': np.array([20]), 'R': cand_R, 't': cand_t,
-                         'score': np.array([[20.5, 19.25, np.nan]], dtype=np.float32), 'selected': np.array([0])}
+    result.flags[20] |= results.FLAG_AMBIGUOUS
+    result.candidates = results.PoseCandidates(
+        index=np.array([20]), fridx=np.array([20]), R=cand_R, t=cand_t,
+        score=np.array([[20.5, 19.25, np.nan]], dtype=np.float32), selected=np.array([0]))
     result.meta['videos'] = ['{storage}/cam1.ccv']
     with tempfile.TemporaryDirectory() as tmp:
         result.save(Path(tmp) / 'poses.csv')
         text = (Path(tmp) / 'poses.csv').read_text()
-        loaded = tracker.TrackingResult.load(Path(tmp) / 'poses.csv')
+        loaded = results.TrackingResult.load(Path(tmp) / 'poses.csv')
         result.save(Path(tmp) / 'poses.csv')
         assert (Path(tmp) / 'poses.csv').read_text() == text  # writing is deterministic
         result.save(Path(tmp) / 'fine.csv', {'decimals_position': 7, 'decimals_rotation': 8, 'match': True})
-        fine = tracker.TrackingResult.load(Path(tmp) / 'fine.csv')
+        fine = results.TrackingResult.load(Path(tmp) / 'fine.csv')
+        try:
+            result.save(Path(tmp) / 'typo.csv', {'decimal_position': 7})
+            raise AssertionError("misspelled option was not noticed")
+        except KeyError:
+            pass
         det.save(Path(tmp) / 'det.h5')
         det2 = detection.Detections.load(Path(tmp) / 'det.h5')
 
@@ -251,13 +266,12 @@ def test_result_file_roundtrip(tmp_path=None):
         assert np.array_equal(res.quality['n_obs'], result.quality['n_obs'], equal_nan=True)
         assert np.allclose(res.model.space_coords, MODEL)
         assert res.meta['videos'] == ['{storage}/cam1.ccv']
-        assert list(res.candidates['fridx']) == [20] and list(res.candidates['index']) == [20]
-        assert list(res.candidates['selected']) == [0] and res.candidates['R'].shape == (1, 2, 3, 3)
-        assert np.allclose(res.candidates['t'], cand_t[:, :2], atol=tol)
-        assert np.allclose(res.candidates['R'], cand_R[:, :2], atol=tol)
+        assert list(res.candidates.fridx) == [20] and list(res.candidates.index) == [20]
+        assert list(res.candidates.selected) == [0] and res.candidates.R.shape == (1, 2, 3, 3)
+        assert np.allclose(res.candidates.t, cand_t[:, :2], atol=tol)
+        assert np.allclose(res.candidates.R, cand_R[:, :2], atol=tol)
     assert loaded.match is None and np.array_equal(fine.match, result.match)
-    det2.set_rig(rig)
-    assert np.allclose(det2.get(2, 17)[0], det.get(2, 17)[0])
+    assert np.allclose(det2.get(2, 17), det.get(2, 17))
 
 
 def test_cropped_videos_use_the_sensor_offset():
@@ -265,22 +279,21 @@ def test_cropped_videos_use_the_sensor_offset():
     rig, R, t, det = setup(seed=7)
     offset = np.array([8.0, 4.0])
     cropped = detection.Detections(det.n_frames)
-    det.set_rig(rig)
     for i_cam in range(rig.n_cams):
         for fr in range(0, N_FRAMES, 4):
-            blobs = det.get(i_cam, fr)[0].copy()
+            blobs = det.get(i_cam, fr).copy()
             blobs[:, (detection.X, detection.Y)] -= offset  # pixel coordinates in the cropped video
             cropped.add(i_cam, [fr], blobs, [len(blobs)], [0])
     fridxs = np.arange(0, N_FRAMES, 4)
     framemap = timing.FrameMap.synchronized(det.n_frames)
     model = objectmodel.ObjectModel(MODEL)
     rig_offset = CameraRig(rig.camerasystem, np.tile(offset, (rig.n_cams, 1)))
-    with_offset = tracker.track(cropped, rig_offset, model, framemap, fridxs, progress=False)
-    ok = with_offset.status == tracker.STATUS_OK
+    with_offset = track(cropped, rig_offset, model, framemap, fridxs)
+    ok = with_offset.status == results.STATUS_OK
     assert ok.mean() > 0.95 and np.max(led_error(with_offset, R, t)[ok]) < 0.1
     assert np.allclose(rig_offset.project_pixels(MODEL) + offset, rig.project_pixels(MODEL))
-    without = tracker.track(cropped, rig, model, framemap, fridxs, progress=False)
-    ok = without.status == tracker.STATUS_OK
+    without = track(cropped, rig, model, framemap, fridxs)
+    ok = without.status == results.STATUS_OK
     assert not np.any(ok) or np.nanmedian(led_error(without, R, t)[ok]) > 0.1  # ignoring the offset is not harmless
     assert detection.sensor_offset_from_meta({'sensor': {'offset': [8, 4]}}) == [8.0, 4.0]
     assert detection.sensor_offset_from_meta({'fps': 200}) == [0.0, 0.0]
@@ -290,7 +303,7 @@ def test_replacing_the_model_starts_from_the_old_poses():
     rig, R, t, det = setup(seed=8)
     framemap = timing.FrameMap.synchronized(det.n_frames)
     fridxs = np.arange(0, N_FRAMES, 2)
-    old = tracker.track(det, rig, objectmodel.ObjectModel(MODEL), framemap, fridxs, progress=False)
+    old = track(det, rig, objectmodel.ObjectModel(MODEL), framemap, fridxs)
     # The same head stage, described in another coordinate system, LEDs in another order, one LED left out
     Rr = Rotation.from_euler('zyx', [40, 20, -70], degrees=True).as_matrix()
     perm = np.array([3, 0, 7, 5, 1, 6, 2])
@@ -298,8 +311,8 @@ def test_replacing_the_model_starts_from_the_old_poses():
     Rm, tm, n_common = tracker.model_transform(old.model, new_model)
     assert n_common == 7 and np.allclose(new_model.space_coords @ Rm.T + tm, MODEL[perm], atol=1e-9)
     init, _ = tracker.transfer_poses(old, new_model)
-    new = tracker.track(det, rig, new_model, framemap, fridxs, progress=False, init=init)
-    ok = (old.status == tracker.STATUS_OK) & (new.status == tracker.STATUS_OK)
+    new = track(det, rig, new_model, framemap, fridxs, init=init)
+    ok = (old.status == results.STATUS_OK) & (new.status == results.STATUS_OK)
     assert ok.mean() > 0.95
     d = np.linalg.norm(new.led_positions() - old.led_positions()[:, perm], axis=-1).max(axis=1)
     assert np.max(d[ok]) < 0.1
@@ -314,8 +327,7 @@ def test_result_files_have_a_header_with_their_sources():
     from bbo import header as bbo_header
     from multitrackpy import provenance
     rig, R, t, det = setup(seed=9)
-    result = tracker.track(det, rig, objectmodel.ObjectModel(MODEL), timing.FrameMap.synchronized(det.n_frames),
-                           np.arange(20), progress=False)
+    result = track(det, rig, objectmodel.ObjectModel(MODEL), fridxs=np.arange(20))
     with tempfile.TemporaryDirectory() as tmp:
         tmp = Path(tmp)
         (tmp / 'calib.yml').write_text('calibration\n')
@@ -334,7 +346,7 @@ def test_result_files_have_a_header_with_their_sources():
             assert head['dep-file_calibration'].endswith('calib.yml')
             assert bbo_header.check_header(tmp / name)
         # Files load as before
-        loaded = tracker.TrackingResult.load(tmp / 'poses.csv')
+        loaded = results.TrackingResult.load(tmp / 'poses.csv')
         assert loaded.header == provenance.read_header(tmp / 'poses.csv')
         assert np.array_equal(loaded.fridx, result.fridx) and np.array_equal(loaded.match, result.match)
         assert np.allclose(loaded.t, result.t, atol=1e-4, equal_nan=True)

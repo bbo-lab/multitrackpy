@@ -1,4 +1,4 @@
-"""Legacy mode: tracking as it was done with the MATLAB tool multitrack (MTT files), reimplemented in Python.
+"""Method 'legacy': tracking as it was done with the MATLAB tool multitrack (MTT files), reimplemented in Python.
 
 The old workflow had two steps, both are reproduced here:
 
@@ -24,13 +24,15 @@ rotation). Blobs of step 1 may be found in another order. Frames whose camera im
 that camera. If more than led_maxpixels pixels are above the threshold, the camera is not used in step 1.
 """
 import logging
-from multiprocessing import Pool
 
 import numpy as np
 from scipy import ndimage, optimize
 
-from multitrackpy import detection, pointcloud, tracker
+from multitrackpy import detection, options, parallel
+from multitrackpy.methods.base import TrackingMethod
 from multitrackpy.progress import Progress
+from multitrackpy.results import STATUS_FAILED, STATUS_OK, TrackingResult
+from multitrackpy.v1 import pointcloud
 
 logger = logging.getLogger(__name__)
 
@@ -231,9 +233,7 @@ class LegacyEngine:
             self.readers = [detection.open_reader(v) for v in self.videos]
         imgs = []
         for i_cam in range(self.n_cams):
-            fr = int(self.framemap.frame0[fridx, i_cam])
-            if fr >= 0 and self.framemap.frac[fridx, i_cam] >= 0.5:
-                fr += 1
+            fr = self.framemap.nearest_frame(fridx, i_cam)
             img = None
             if fr >= 0:
                 try:
@@ -393,28 +393,20 @@ def _try_fit(engine, state, pos, q, images, det_type):
     return True
 
 
-_worker = {}
+def _make_worker(engine_args, init):
+    return LegacyEngine(*engine_args), init
 
 
-def _init_worker(engine_args, init):
-    _worker['engine'] = LegacyEngine(*engine_args)
-    _worker['init'] = init
-
-
-def _process_chunk(fridxs):
+def _process_chunk(worker, fridxs):
     """Step 1 and forward pass of step 2 for a run of frames, and the reverse pass as far as it is final."""
-    engine = _worker['engine']
+    engine, init = worker
     o = engine.o
     n = len(fridxs)
     state = _new_state(n)
-    init = _worker['init']
     if init is not None:
-        for pos, f in enumerate(fridxs):
-            i = np.searchsorted(init['fridx'], f)
-            if i < len(init['fridx']) and init['fridx'][i] == f and np.isfinite(init['t'][i, 0]):
-                state['T'][pos], state['type'][pos] = init['t'][i], TYPE_PYTHON
-        ok = np.flatnonzero(~np.isnan(state['type']))
-        state['ea'][ok] = matrices_to_eas(init['R'][np.searchsorted(init['fridx'], fridxs[ok])])
+        idx, known = init.lookup(fridxs)
+        state['T'][known], state['type'][known] = init.t[idx[known]], TYPE_PYTHON
+        state['ea'][known] = matrices_to_eas(init.R[idx[known]])
 
     cache = {}
     preea = np.zeros(3)
@@ -508,33 +500,43 @@ def _stitch(engine, state, fridxs, chunk, lead, reverse_tried):
 def median_frames(videos, n_frames, n_sample=200, progress=True):
     """Median frame of each video, from n_sample frames spread over the video (as multitrack add_vid)."""
     out = []
-    for i_cam, video in enumerate(videos):
-        if progress:
-            print(f"\rLegacy mode: median frame of camera {i_cam + 1}/{len(videos)}", end='', flush=True)
-        reader = detection.open_reader(video)
-        step = max(1, int(round((n_frames[i_cam] - 1) / n_sample)))
-        frames = []
-        for fr in range(0, n_frames[i_cam], step):
-            img = np.asarray(reader.get_data(fr))
-            frames.append(img if img.ndim == 2 else img[..., 0])
-        reader.close()
-        # MATLAB keeps the integer type of the video, rounding half values up
-        out.append(np.floor(np.median(np.stack(frames), axis=0) + 0.5).astype(np.float32))
-    if progress:
-        print()
+    with Progress(len(videos), "Legacy mode: median frames", progress, unit='cameras') as bar:
+        for i_cam, video in enumerate(videos):
+            reader = detection.open_reader(video)
+            step = max(1, int(round((n_frames[i_cam] - 1) / n_sample)))
+            frames = []
+            for fr in range(0, n_frames[i_cam], step):
+                img = np.asarray(reader.get_data(fr))
+                frames.append(img if img.ndim == 2 else img[..., 0])
+            reader.close()
+            # MATLAB keeps the integer type of the video, rounding half values up
+            out.append(np.floor(np.median(np.stack(frames), axis=0) + 0.5).astype(np.float32))
+            bar.update(1)
     return out
+
+
+def cached_median_frames(videos, n_frames, n_sample, cache_file=None, progress=True):
+    """median_frames, kept in cache_file (npz) if one is given: reading the frames takes a while."""
+    if cache_file is not None and cache_file.is_file():
+        with np.load(cache_file) as f:
+            if int(f['n_sample']) == n_sample and list(f['n_frames']) == [int(n) for n in n_frames]:
+                return [f[f'cam{i}'] for i in range(len(videos))]
+    medframes = median_frames(videos, n_frames, n_sample, progress)
+    if cache_file is not None:
+        np.savez_compressed(cache_file, n_sample=n_sample, n_frames=np.asarray(n_frames),
+                            **{f'cam{i}': m for i, m in enumerate(medframes)})
+    return medframes
 
 
 def track(videos, rig, model, framemap, fridxs=None, legacy_opts=None, medframes=None, init=None, n_cpu=1,
           progress=True, meta=None):
-    """Tracks with the legacy method. Returns a tracker.TrackingResult.
+    """Tracks with the legacy method. Returns a results.TrackingResult.
 
     medframes: median frame per camera (default: computed from the videos).
-    init: optional {'fridx', 'R', 't'} of known poses (e.g. manually set ones). They are kept as they are and serve
-        as starting points, like frames of detection type 1.
+    init: optional results.KnownPoses (e.g. manually set poses). They are kept as they are and serve as starting
+        points, like frames of detection type 1.
     """
-    o = get_default_legacy_opts()
-    o.update(legacy_opts or {})
+    o = options.merge(get_default_legacy_opts(), legacy_opts, name='legacy options')
     fridxs = np.arange(framemap.n_frames) if fridxs is None else np.asarray(fridxs, dtype=np.int64)
     if np.any(np.diff(fridxs) <= 0):
         raise ValueError("Frame indices have to be increasing")
@@ -547,16 +549,9 @@ def track(videos, rig, model, framemap, fridxs=None, legacy_opts=None, medframes
     chunks = [fridxs[i:i + o['chunk_size']] for i in range(0, n, o['chunk_size'])]
     parts = []
     with Progress(n, "Legacy tracking", progress) as bar:
-        if n_cpu > 1 and len(chunks) > 1:
-            with Pool(n_cpu, initializer=_init_worker, initargs=(engine_args, init)) as pool:
-                for part in pool.imap(_process_chunk, chunks):
-                    parts.append(part)
-                    bar.update(len(part['type']))
-        else:
-            _init_worker(engine_args, init)
-            for c in chunks:
-                parts.append(_process_chunk(c))
-                bar.update(len(parts[-1]['type']))
+        for part in parallel.imap(_process_chunk, chunks, n_cpu, context=(_make_worker, (engine_args, init))):
+            parts.append(part)
+            bar.update(len(part['type']))
 
     state = {key: np.concatenate([p[key] for p in parts]) for key in _new_state(0)}
     chunk = np.concatenate([np.full(len(p['type']), i) for i, p in enumerate(parts)])
@@ -570,12 +565,34 @@ def track(videos, rig, model, framemap, fridxs=None, legacy_opts=None, medframes
     solved = ~np.isnan(state['type'])
     full_meta = {'method': 'legacy', 'legacy_opts': o}
     full_meta.update(meta or {})
-    return tracker.TrackingResult(
+    return TrackingResult(
         fridx=fridxs, R=eas_to_matrices(state['ea']), t=state['T'],
-        status=np.where(solved, tracker.STATUS_OK, tracker.STATUS_FAILED).astype(np.int8),
+        status=np.where(solved, STATUS_OK, STATUS_FAILED).astype(np.int8),
         flags=np.zeros(n, dtype=np.uint8),
         quality={'detection_type': state['type'].astype(np.float32),
                  'legacy_error': state['error'].astype(np.float32),
                  'legacy_error3d': state['error3d'].astype(np.float32)},
         match=None, n_cams=state['n_cams'], model=model,
         times=None if framemap.times is None else framemap.times[fridxs], meta=full_meta)
+
+
+class LegacyMethod(TrackingMethod):
+    name = 'legacy'
+    description = "As the MATLAB tool multitrack: python detection v1, then image fit from neighboring frames"
+    uses_blobs = False
+    option_groups = {'legacy_opts': get_default_legacy_opts}
+
+    def track(self, recording, model, fridxs, opts=None, n_cpu=1, progress=True, meta=None, init=None):
+        o = options.merge(get_default_legacy_opts(), (opts or {}).get('legacy_opts'), name='legacy options')
+        cache = None
+        if recording.cache_dir is not None:
+            cache = recording.cache_dir / f"{recording.name}_legacy_medframes.npz"
+        medframes = cached_median_frames(recording.videos, recording.n_frames, o['median_frames'], cache, progress)
+        return track(recording.videos, recording.rig, model, recording.framemap, fridxs, o, medframes=medframes,
+                     init=init, n_cpu=n_cpu, progress=progress, meta=meta)
+
+    def summary(self, result):
+        types = result.quality['detection_type']
+        return ["Detection types - " + ", ".join(f"{name}: {int(np.count_nonzero(types == k))}" for k, name in
+                                                 ((TYPE_PYTHON, 'python v1'), (TYPE_FORWARD, 'forward'),
+                                                  (TYPE_REVERSE, 'reverse')))]

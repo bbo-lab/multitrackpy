@@ -4,13 +4,12 @@ Detection is deliberately independent of everything else: it only turns each fra
 of blobs. All later stages (object model, pose) work on this list, so they can be re-run without touching the videos.
 """
 import logging
-from multiprocessing import Pool
-from pathlib import Path
 
 import h5py
 import numpy as np
 from scipy import ndimage
 
+from multitrackpy import options, parallel
 from multitrackpy.progress import Progress
 
 logger = logging.getLogger(__name__)
@@ -19,11 +18,11 @@ logger = logging.getLogger(__name__)
 X, Y, AREA, SUM, PEAK, N_COMP = range(6)
 BLOB_COLUMNS = ('x', 'y', 'area', 'sum', 'peak', 'n_in_component')
 
-# Frame status
-STATUS_MISSING = -1  # not processed
-STATUS_OK = 0
-STATUS_OVEREXPOSED = 1  # too many bright pixels (e.g. room light on)
-STATUS_READ_ERROR = 2
+# Status of a camera frame (not to be confused with the status of a pose, results.STATUS_*)
+FRAME_MISSING = -1  # not processed
+FRAME_OK = 0
+FRAME_OVEREXPOSED = 1  # too many bright pixels (e.g. room light on)
+FRAME_READ_ERROR = 2
 
 
 def get_default_detection_opts():
@@ -61,11 +60,11 @@ def detect_blobs(img, opts=None):
     bright = img >= opts['peak_thres']
     rows = np.flatnonzero(bright.any(axis=1))
     if len(rows) == 0:
-        return empty, STATUS_OK
+        return empty, FRAME_OK
     cols = np.flatnonzero(bright.any(axis=0))
     bright = bright[rows[0]:rows[-1] + 1, cols[0]:cols[-1] + 1]
     if int(np.count_nonzero(bright)) > opts['led_maxpixels']:
-        return empty, STATUS_OVEREXPOSED
+        return empty, FRAME_OVEREXPOSED
 
     blobs = []
     # Work on the regions around bright pixels only, frames are almost entirely dark
@@ -79,11 +78,11 @@ def detect_blobs(img, opts=None):
         blobs.extend(_detect_blobs_roi(img[r0:r1, c0:c1].astype(np.float32), opts, r0, c0))
 
     if len(blobs) == 0:
-        return empty, STATUS_OK
+        return empty, FRAME_OK
     blobs = np.asarray(blobs, dtype=np.float32)
     if blobs.shape[0] > opts['max_blobs']:
         blobs = blobs[np.argsort(-blobs[:, SUM])[:opts['max_blobs']]]
-    return blobs, STATUS_OK
+    return blobs, FRAME_OK
 
 
 def _detect_blobs_roi(roi, opts, r0, c0):
@@ -153,7 +152,7 @@ def _detect_range(args):
             img = reader.get_data(int(fr))
         except Exception as e:  # noqa - any read problem makes this frame a failed frame, not the run
             logger.warning(f"Cam {i_cam}, frame {fr}: read error ({e})")
-            status[i] = STATUS_READ_ERROR
+            status[i] = FRAME_READ_ERROR
             continue
         b, status[i] = detect_blobs(img, opts)
         counts[i] = b.shape[0]
@@ -164,13 +163,11 @@ def _detect_range(args):
     return i_cam, frames, blobs, counts, status
 
 
-def _pixels_to_virtual(args):
-    rig, i_cam, xy = args
-    return rig.pixels_to_virtual(i_cam, xy)
-
-
 class Detections:
-    """Blobs of all cameras, indexed by the frame index of the respective camera video (0-based)."""
+    """Blobs of all cameras, indexed by the frame index of the respective camera video (0-based).
+
+    Plain data in pixels of the videos: it knows neither the calibration nor how camera frames relate to each
+    other (see observations.py for that)."""
 
     def __init__(self, n_frames, sensor_offsets=None, opts=None):
         self.n_cams = len(n_frames)
@@ -178,20 +175,18 @@ class Detections:
         self.sensor_offsets = np.zeros((self.n_cams, 2)) if sensor_offsets is None else np.asarray(sensor_offsets)
         self.opts = get_default_detection_opts() if opts is None else dict(opts)
         self._frame_blobs = [dict() for _ in range(self.n_cams)]  # frame -> blobs, while collecting
-        self.status = [np.full(n, STATUS_MISSING, dtype=np.int8) for n in self.n_frames]
+        self.status = [np.full(n, FRAME_MISSING, dtype=np.int8) for n in self.n_frames]
         self._blobs = None  # After finalize: per cam (M, 6)
         self._start = None  # After finalize: per cam (n_frames + 1)
-        self._uv = None  # After set_rig: per cam (M, 2) virtual pixels
-        self._uv_rig = None  # The rig that _uv was computed for
 
     # -- building
     def add(self, i_cam, frames, blobs, counts, status):
         starts = np.concatenate(([0], np.cumsum(counts)))
         for i, fr in enumerate(frames):
             self._frame_blobs[i_cam][int(fr)] = blobs[starts[i]:starts[i + 1]]
+        self._unpack()
         self.status[i_cam][np.asarray(frames, dtype=int)] = status
         self._blobs = None
-        self._uv = None
 
     def _finalize(self):
         if self._blobs is not None:
@@ -209,46 +204,24 @@ class Detections:
             self._start.append(np.concatenate(([0], np.cumsum(counts))))
 
     # -- access
-    def set_rig(self, rig, n_cpu=1, progress=False):
-        """Computes the undistorted virtual pixel coordinates of all blobs (see cameras.py).
-
-        Removing the distortion takes a few us per blob, which is minutes for a long recording: it is done once
-        per rig (further calls with the same rig do nothing), and on n_cpu cores.
-        """
-        self._finalize()
-        if self._uv is not None and self._uv_rig is rig:
-            return
-        chunk = 100000
-        tasks = [(rig, i_cam, self._blobs[i_cam][i:i + chunk, (X, Y)].astype(float))
-                 for i_cam in range(self.n_cams) for i in range(0, len(self._blobs[i_cam]), chunk)]
-        parts = [[] for _ in range(self.n_cams)]
-        with Progress(sum(len(t[2]) for t in tasks), "Undistorting LED positions", progress, unit='blobs') as bar:
-            if n_cpu > 1 and len(tasks) > 1:
-                with Pool(n_cpu) as pool:
-                    for (_, i_cam, xy), uv in zip(tasks, pool.imap(_pixels_to_virtual, tasks)):
-                        parts[i_cam].append(uv)
-                        bar.update(len(xy))
-            else:
-                for task in tasks:
-                    parts[task[1]].append(_pixels_to_virtual(task))
-                    bar.update(len(task[2]))
-        self._uv = [np.concatenate(p) if p else np.zeros((0, 2)) for p in parts]
-        self._uv_rig = rig
-
     def get(self, i_cam, frame):
-        """Blobs of camera i_cam at its frame index `frame`: (blobs (n, 6), virtual pixels (n, 2)).
+        """Blobs (n, 6) of camera i_cam at its frame index `frame`, in pixels of the video.
 
         None if that frame is not usable (not processed, overexposed, read error, out of range).
         """
-        if frame < 0 or frame >= self.n_frames[i_cam] or self.status[i_cam][frame] != STATUS_OK:
+        if frame < 0 or frame >= self.n_frames[i_cam] or self.status[i_cam][frame] != FRAME_OK:
             return None
-        if self._blobs is None or self._uv is None:
-            raise RuntimeError("Detections.set_rig() has to be called before blobs are accessed")
-        sl = slice(self._start[i_cam][frame], self._start[i_cam][frame + 1])
-        return self._blobs[i_cam][sl], self._uv[i_cam][sl]
+        self._finalize()
+        return self._blobs[i_cam][self._start[i_cam][frame]:self._start[i_cam][frame + 1]]
+
+    def packed(self, i_cam):
+        """All blobs of a camera in one array: (blobs (M, 6), start (n_frames + 1,)). The blobs of frame i are
+        blobs[start[i]:start[i + 1]]."""
+        self._finalize()
+        return self._blobs[i_cam], self._start[i_cam]
 
     def processed_frames(self, i_cam):
-        return np.flatnonzero(self.status[i_cam] != STATUS_MISSING)
+        return np.flatnonzero(self.status[i_cam] != FRAME_MISSING)
 
     # -- io
     def save(self, filename):
@@ -285,13 +258,12 @@ class Detections:
         self._unpack()
         other._finalize()
         for i_cam in range(self.n_cams):
-            take = np.flatnonzero((self.status[i_cam] == STATUS_MISSING) & (other.status[i_cam] != STATUS_MISSING))
+            take = np.flatnonzero((self.status[i_cam] == FRAME_MISSING) & (other.status[i_cam] != FRAME_MISSING))
             for fr in take:
                 self._frame_blobs[i_cam][int(fr)] = other._blobs[i_cam][other._start[i_cam][fr]:
                                                                         other._start[i_cam][fr + 1]]
             self.status[i_cam][take] = other.status[i_cam][take]
         self._blobs = None
-        self._uv = None
 
     def _unpack(self):
         if self._blobs is None:
@@ -299,7 +271,7 @@ class Detections:
         for i_cam in range(self.n_cams):
             if len(self._frame_blobs[i_cam]):
                 continue
-            for fr in np.flatnonzero(self.status[i_cam] != STATUS_MISSING):
+            for fr in np.flatnonzero(self.status[i_cam] != FRAME_MISSING):
                 self._frame_blobs[i_cam][int(fr)] = self._blobs[i_cam][self._start[i_cam][fr]:
                                                                        self._start[i_cam][fr + 1]]
 
@@ -336,14 +308,40 @@ def sensor_offset_from_meta(meta, video=''):
     return offset
 
 
+def detect_to_file(filename, videos, cam_frames=None, opts=None, n_cpu=1, progress=True, sensor_offsets=None,
+                   n_frames=None):
+    """detect_videos with a detections file as memory: frames that are in the file are not read again.
+
+    The file is used if it was made from videos of the same lengths and with the same options, otherwise it is
+    replaced. It is written if frames were added. sensor_offsets: stored in the file for reference (blobs are in
+    pixels of the videos). n_frames: number of frames of each video, if already known. Returns the Detections.
+    """
+    opts = options.merge(get_default_detection_opts(), opts, name='detection options')
+    detections = None
+    if filename.is_file():
+        detections = Detections.load(filename)
+        if n_frames is None:
+            n_frames = read_video_info(videos)[0]
+        if detections.n_frames != [int(n) for n in n_frames] or detections.opts != opts:
+            logger.warning(f"{filename} was made from other videos or with other options, detecting again.")
+            detections = None
+    n_before = None if detections is None else sum(len(detections.processed_frames(i))
+                                                   for i in range(detections.n_cams))
+    detections = detect_videos(videos, cam_frames, opts, n_cpu=n_cpu, detections=detections, progress=progress)
+    if sensor_offsets is not None:
+        detections.sensor_offsets = np.asarray(sensor_offsets)
+    if n_before != sum(len(detections.processed_frames(i)) for i in range(detections.n_cams)):
+        detections.save(filename)
+    return detections
+
+
 def detect_videos(videos, cam_frames=None, opts=None, n_cpu=1, chunk_size=500, detections=None, progress=True):
     """Detects blobs in the given frames of each video.
 
     cam_frames: per camera, an iterable of frame indices of that video (None: all frames).
     detections: existing Detections to add to (frames that are already processed are skipped).
     """
-    if opts is None:
-        opts = get_default_detection_opts()
+    opts = options.merge(get_default_detection_opts(), opts, name='detection options')
     logging.getLogger('svidreader').setLevel(logging.ERROR)
     if detections is None:
         n_frames, offsets, _ = read_video_info(videos)
@@ -355,7 +353,7 @@ def detect_videos(videos, cam_frames=None, opts=None, n_cpu=1, chunk_size=500, d
     for i_cam, video in enumerate(videos):
         frames = np.arange(detections.n_frames[i_cam]) if cam_frames is None else np.unique(cam_frames[i_cam])
         frames = frames[(frames >= 0) & (frames < detections.n_frames[i_cam])]
-        frames = frames[detections.status[i_cam][frames] == STATUS_MISSING]
+        frames = frames[detections.status[i_cam][frames] == FRAME_MISSING]
         for i in range(0, len(frames), chunk_size):
             tasks.append((str(video), i_cam, frames[i:i + chunk_size], opts))
     if not tasks:
@@ -364,14 +362,7 @@ def detect_videos(videos, cam_frames=None, opts=None, n_cpu=1, chunk_size=500, d
     tasks.sort(key=lambda t: (int(t[2][0]), t[1]))
 
     with Progress(sum(len(t[2]) for t in tasks), "Detecting LEDs", progress, unit='camera frames') as bar:
-        if n_cpu > 1:
-            with Pool(n_cpu) as pool:
-                for res in pool.imap_unordered(_detect_range, tasks):
-                    detections.add(*res)
-                    bar.update(len(res[1]))
-        else:
-            for task in tasks:
-                res = _detect_range(task)
-                detections.add(*res)
-                bar.update(len(res[1]))
+        for res in parallel.imap(_detect_range, tasks, n_cpu, ordered=False):
+            detections.add(*res)
+            bar.update(len(res[1]))
     return detections

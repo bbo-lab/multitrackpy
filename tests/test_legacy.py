@@ -10,7 +10,8 @@ import scipy.io
 from scipy import signal
 from scipy.spatial.transform import Rotation
 
-from multitrackpy import matlab_export, matlabmode, objectmodel, tracker
+from multitrackpy import matlab_export, objectmodel, results as tracker
+from multitrackpy.methods import legacy as matlabmode
 
 
 def test_euler_angles():

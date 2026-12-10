@@ -4,9 +4,9 @@ from functools import partial
 import time
 
 import calibcamlib
-from multitrackpy import mtt
-from multitrackpy import helper
-from multitrackpy.triangulation import track_frames_sp
+from multitrackpy.v1 import mtt
+from multitrackpy.v1 import helper
+from multitrackpy.v1.triangulation import track_frames_sp
 
 
 def track_frames(opts):

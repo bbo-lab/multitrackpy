@@ -1,5 +1,5 @@
 import numpy as np
-from multitrackpy.rigid_body_transform_3d import rigid_transform_3D
+from multitrackpy.v1.rigid_body_transform_3d import rigid_transform_3D
 
 
 def find_trafo_nocorr(pc1, pc2, corr_thres, track_ambiguous=False):

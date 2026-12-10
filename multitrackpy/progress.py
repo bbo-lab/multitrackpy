@@ -1,4 +1,14 @@
-"""Progress display for the long loops: nothing, one updating text line, or a tqdm progress bar."""
+"""What a run tells on the terminal: messages, and progress of the long loops.
+
+Functions that report take a `progress` mode: False - no output; True - messages, and one updating text line per
+loop; 'bar' - messages, and a tqdm progress bar per loop.
+"""
+
+
+def message(mode, text):
+    """Prints a message, unless output is switched off."""
+    if mode:
+        print(text)
 
 
 class Progress:

@@ -17,8 +17,10 @@ Per frame:
 from dataclasses import dataclass, field
 
 import numpy as np
-from scipy.sparse import csr_matrix
-from scipy.sparse.csgraph import connected_components
+
+from multitrackpy import options
+from multitrackpy.geometry import (closest_points_of_rays, cluster_points, kabsch, max_displacement, pairwise_dist,
+                                   rotvec_to_matrix)
 
 # Match kinds per (cam, led)
 MATCH_NONE, MATCH_SINGLE, MATCH_MERGED = 0, 1, 2
@@ -50,36 +52,8 @@ def get_default_pose_opts():
 
 
 # ---------------------------------------------------------------------------------------------------------------------
-# Small geometry helpers
+# Registration of unlabeled 3d points to the model
 # ---------------------------------------------------------------------------------------------------------------------
-def rotvec_to_matrix(w):
-    theta = np.linalg.norm(w)
-    K = np.array([[0, -w[2], w[1]], [w[2], 0, -w[0]], [-w[1], w[0], 0]])
-    if theta < 1e-8:
-        return np.eye(3) + K
-    return np.eye(3) + np.sin(theta) / theta * K + (1 - np.cos(theta)) / theta ** 2 * (K @ K)
-
-
-def kabsch(A, B):
-    """Rigid transforms mapping point sets A (..., n, 3) onto B (..., n, 3): B ~ A @ R.T + t."""
-    ca, cb = A.mean(axis=-2, keepdims=True), B.mean(axis=-2, keepdims=True)
-    H = np.swapaxes(A - ca, -1, -2) @ (B - cb)
-    U, _, Vt = np.linalg.svd(H)
-    d = np.sign(np.linalg.det(np.swapaxes(Vt, -1, -2) @ np.swapaxes(U, -1, -2)))
-    D = np.zeros(H.shape)
-    D[..., 0, 0] = 1
-    D[..., 1, 1] = 1
-    D[..., 2, 2] = d
-    R = np.swapaxes(Vt, -1, -2) @ D @ np.swapaxes(U, -1, -2)
-    t = cb[..., 0, :] - np.einsum('...ij,...j->...i', R, ca[..., 0, :])
-    return R, t
-
-
-def pairwise_dist(A, B=None):
-    B = A if B is None else B
-    return np.linalg.norm(A[:, None, :] - B[None, :, :], axis=-1)
-
-
 def triple_hypotheses(points, model, tol, noncollinear, max_hypotheses):
     """Rigid transforms from all triples of `points` whose distances match a (non-collinear) triple of model points.
 
@@ -214,9 +188,7 @@ class PoseSolver:
         self.rig = rig
         self.model = np.asarray(model, dtype=float)
         self.n_leds = self.model.shape[0]
-        self.opts = get_default_pose_opts()
-        if opts is not None:
-            self.opts.update(opts)
+        self.opts = options.merge(get_default_pose_opts(), opts, name='pose options')
         self.noncollinear = noncollinear_triples(self.model)
         self.model_radius = float(np.linalg.norm(self.model - self.model.mean(axis=0), axis=1).max())
 
@@ -373,17 +345,7 @@ class PoseSolver:
         cams = np.flatnonzero(obs.n > 0)
         for ii, i in enumerate(cams):
             for j in cams[ii + 1:]:
-                di, dj = obs.rays[i], obs.rays[j]
-                w0 = rig.centers[i] - rig.centers[j]
-                b = di @ dj.T
-                d = di @ w0
-                e = dj @ w0
-                denom = 1 - b ** 2
-                denom[denom < 1e-12] = np.nan
-                s = (b * e[None, :] - d[:, None]) / denom
-                u = (e[None, :] - b * d[:, None]) / denom
-                p1 = rig.centers[i] + s[:, :, None] * di[:, None, :]
-                p2 = rig.centers[j] + u[:, :, None] * dj[None, :, :]
+                p1, p2, s, u = closest_points_of_rays(rig.centers[i], obs.rays[i], rig.centers[j], obs.rays[j])
                 with np.errstate(invalid='ignore'):
                     ok = (np.linalg.norm(p1 - p2, axis=-1) < o['linedist_thres']) & (s > 0) & (u > 0)
                 bi, bj = np.nonzero(ok)
@@ -393,10 +355,7 @@ class PoseSolver:
         if not pts:
             return np.zeros((0, 3))
         pts, tags = np.concatenate(pts), np.concatenate(tags)
-        if len(pts) > 1:
-            n_comp, lbl = connected_components(csr_matrix(pairwise_dist(pts) < o['cluster_dist']), directed=False)
-        else:
-            n_comp, lbl = 1, np.zeros(1, dtype=int)
+        n_comp, lbl = cluster_points(pts, o['cluster_dist'])
         centers = np.zeros((n_comp, 3))
         np.add.at(centers, lbl, pts)
         centers /= np.bincount(lbl, minlength=n_comp)[:, None]
@@ -430,7 +389,7 @@ class PoseSolver:
 
     def pose_distance(self, R1, t1, R2, t2):
         """Largest displacement of a model LED between two poses."""
-        return float(np.linalg.norm((self.model @ R1.T + t1) - (self.model @ R2.T + t2), axis=1).max())
+        return max_displacement(self.model, R1, t1, R2, t2)
 
     def solve(self, obs, prior=None, search=True):
         """Finds the pose in one frame.

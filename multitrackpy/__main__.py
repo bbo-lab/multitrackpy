@@ -1,28 +1,14 @@
 import argparse
 import logging
 
-from multitrackpy import pipeline
+from multitrackpy import methods, pipeline
 from multitrackpy.detection import get_default_detection_opts
-from multitrackpy.matlabmode import get_default_legacy_opts
+from multitrackpy.methods.legacy import get_default_legacy_opts
 from multitrackpy.objectmodel import get_default_model_opts
+from multitrackpy.options import add_arguments as _add_opts, from_arguments as _collect_opts
 from multitrackpy.pose import get_default_pose_opts
-from multitrackpy.tracker import get_default_output_opts, get_default_tracking_opts
-
-
-def _add_opts(parser, title, prefix, defaults, bool_as_int=False):
-    group = parser.add_argument_group(title)
-    for key, value in defaults.items():
-        if isinstance(value, bool) and bool_as_int:  # options that are on by default
-            group.add_argument(f'--{prefix}{key}', type=lambda s: bool(int(s)), default=None, metavar=str(int(value)))
-        elif isinstance(value, bool):
-            group.add_argument(f'--{prefix}{key}', action='store_true', default=None)
-        else:
-            group.add_argument(f'--{prefix}{key}', type=type(value), default=None, metavar=str(value))
-
-
-def _collect_opts(args, prefix, defaults):
-    opts = {key: getattr(args, prefix + key) for key in defaults if getattr(args, prefix + key) is not None}
-    return opts or None
+from multitrackpy.results import get_default_output_opts
+from multitrackpy.tracker import get_default_tracking_opts
 
 
 def main():
@@ -31,14 +17,14 @@ def main():
         description="Track an LED head stage in multi camera videos. Writes <out>_detections.h5, <out>_model.yml "
                     "and <out>_poses.csv (tab separated, with <out>_poses.yml and <out>_poses_candidates.csv). "
                     "Frame indices are 0-based. The MTT based tracker of earlier versions is "
-                    "available as 'python -m multitrackpy.legacy'.")
+                    "available as 'python -m multitrackpy.v1'.")
     parser.add_argument('calibration', help="calibcam calibration file (yml)")
     parser.add_argument('videos', nargs='+', help="One video per camera, in the order of the calibration")
     parser.add_argument('--out', required=True, help="Prefix of the output files")
     parser.add_argument('--detections_dir', default=None,
                         help="Directory for the (large, binary) detections file, if it should not be next to model "
                              "and poses, e.g. a project folder on a network drive while --out is in a git repository")
-    parser.add_argument('--method', choices=('new', 'legacy'), default='new',
+    parser.add_argument('--method', choices=tuple(methods.METHODS), default='new',
                         help="legacy: track as the MATLAB tool multitrack did (python detection v1, then image fit "
                              "with fminsearch from neighboring frames). Much slower, reads all frames again")
     parser.add_argument('--model', default=None, help="Object model file (default: build it automatically)")

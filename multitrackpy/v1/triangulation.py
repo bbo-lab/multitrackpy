@@ -3,7 +3,7 @@ import numpy as np
 from pathlib import Path
 
 import calibcamlib
-from multitrackpy import mtt, image, pointcloud
+from multitrackpy.v1 import mtt, image, pointcloud
 
 
 # noinspection PyPackageRequirements,DuplicatedCode

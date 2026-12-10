@@ -24,16 +24,18 @@ from pathlib import Path
 import numpy as np
 import scipy.io
 
-from multitrackpy import matlabmode, pipeline, tracker
+from multitrackpy.methods.legacy import matrices_to_eas
+from multitrackpy.paths import decode_path
+from multitrackpy.results import TrackingResult
 
 DETECTION_TYPE_MULTITRACKPY = 5
 
 
 def export(poses, out=None, detection_type=DETECTION_TYPE_MULTITRACKPY):
     """Writes <poses without .csv>.mat (or `out`). Returns the file name."""
-    poses = pipeline.decode_path(poses)
-    out = poses.with_suffix('.mat') if out is None else pipeline.decode_path(out)
-    res = tracker.TrackingResult.load(poses)
+    poses = decode_path(poses)
+    out = poses.with_suffix('.mat') if out is None else decode_path(out)
+    res = TrackingResult.load(poses)
     ok = np.all(np.isfinite(res.t), axis=1) & np.all(np.isfinite(res.R), axis=(1, 2))
     n = int(np.count_nonzero(ok))
     types = np.full(n, float(detection_type))
@@ -47,7 +49,7 @@ def export(poses, out=None, detection_type=DETECTION_TYPE_MULTITRACKPY):
     scipy.io.savemat(out, {
         'frames': (res.fridx[ok] + 1).astype(float).reshape(1, -1),
         'T': res.t[ok].reshape(-1, 3),
-        'ea': matlabmode.matrices_to_eas(res.R[ok]).reshape(-1, 3),
+        'ea': matrices_to_eas(res.R[ok]).reshape(-1, 3),
         'detection_type': types.reshape(-1, 1),
         'space_coord': np.ascontiguousarray(res.model.space_coords.T),
         'ledname': np.array(list(res.model.led_names), dtype=object).reshape(1, -1),
