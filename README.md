@@ -137,6 +137,32 @@ puts the object model and the poses into an MTT file that already has videos, ca
 index `fridx` becomes time point `fridx + 1`. Imported frames get detection type 5 (or 0/1/2 for the legacy
 method), which multitrack does not overwrite. See `help import_multitrackpy` for options.
 
+## Where a result comes from
+
+The model file and the pose files (`_poses.csv`, `_poses.yml`, `_poses_candidates.csv`) start with a comment header
+in the format of `bbo.header`:
+
+```
+# generator: multitrackpy
+# generator_version: 2.0.0
+# generator_commit: 22e3466               (if run from a git checkout; "+modified": uncommitted changes)
+# dep-file_calibration: {storage}/.../multicam_calibration.yml
+# dep-hash_calibration: 2356bdfe...       (sha256 of the file)
+# dep-file_model: ...                     (pose files: model and detections they were made from, with hash)
+# dep-file_video0: {storage}/.../cam1.ccv
+# dep-size_video0: 1117149459268          (videos are too large to be hashed: size in bytes)
+# header_version: 0.1
+```
+
+Paths are encoded with `bbo.path_management`. `bbo.header.check_header(file)` checks that the files a result was
+made from are still the same, and warns if the file was written by another version (or commit) of multitrackpy
+than the one installed. The header holds no date, so the same run gives the same files. `_poses.yml`
+additionally lists the versions of the packages involved (`meta: versions`).
+
+To read the pose table with other tools, skip the comment lines: `pandas.read_csv(file, sep='\t', comment='#')`,
+`numpy.loadtxt(file, skiprows=..., delimiter='\t')`, in MATLAB
+`readtable(file, 'FileType', 'text', 'Delimiter', '\t', 'CommentStyle', '#')`.
+
 ## Cropped videos
 
 Calibrations refer to the full camera sensor, while videos may store a cropped region of it. The position of the

@@ -24,7 +24,7 @@ dependencies = [
     "bbo-calibcamlib",
     "bbo-svidreader",
     "bbo-ccvtools",
-    "bbo-bbo",
+    "bbo-bbo>=0.8.0",
     "matplotlib",
     "construct",
 ]

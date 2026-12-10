@@ -5,7 +5,7 @@ from pathlib import Path
 
 import numpy as np
 
-from multitrackpy import detection, objectmodel, timing, tracker
+from multitrackpy import detection, objectmodel, provenance, timing, tracker
 from multitrackpy.cameras import CameraRig
 
 logger = logging.getLogger(__name__)
@@ -146,14 +146,25 @@ def run(calibration, videos, out, model=None, frame_offsets=None, time_files=Non
         model_obj = model
     else:
         model_obj = objectmodel.ObjectModel.load(decode_path(model))
-    model_obj.save(model_file)
+    # Comment headers of the result files: version, and the files they were made from
+    video_deps = {f'video{i}': v for i, v in enumerate(videos)}
+    model_deps = {'calibration': calibration}
+    if model is not None and not isinstance(model, objectmodel.ObjectModel) and decode_path(model) != model_file:
+        model_deps['model_source'] = decode_path(model)
+    model_obj.save(model_file, provenance.make_header(model_deps, video_deps))
+    pose_deps = {'calibration': calibration, 'model': model_file}
+    if detections is not None:
+        pose_deps['detections'] = det_file
+    header = provenance.make_header(pose_deps, video_deps)
     if progress:
         print(f"Object model with {model_obj.n_leds} LEDs ({model_obj.info.get('source', 'supplied')}), "
               f"struts: {model_obj.struts}")
 
     # 3. Poses
     meta = {
+        'versions': provenance.versions(),
         'calibration': encode_path(calibration),
+        'calibration_sha256': header['dep-hash_calibration'],
         'videos': [encode_path(v) for v in videos],
         'detections': None if detections is None else encode_path(det_file),
         'model': encode_path(model_file),
@@ -186,6 +197,7 @@ def run(calibration, videos, out, model=None, frame_offsets=None, time_files=Non
     else:
         result = tracker.track(detections, rig, model_obj, framemap, fridxs, pose_opts, tracking_opts, n_cpu=n_cpu,
                                progress=progress, meta=meta)
+    result.header = header
     result.save(pose_file, output_opts)
     if progress:
         print(result.summary())
@@ -250,12 +262,23 @@ def replace_model(poses, model, out=None, use_old_poses=True, detections=None, c
     t_opts.update(tracking_opts or {})
     for key in ('pose_opts', 'tracking_opts', 'detection_opts'):
         meta.pop(key, None)
-    meta.update({'calibration': encode_path(calibration), 'detections': encode_path(det_file),
-                 'model': encode_path(model_file),
+    # Comment headers. The videos are not read here: their entries are taken over from the existing result.
+    old_header = old.header or {f'dep-file_video{i}': v for i, v in enumerate(meta.get('videos') or [])}
+    video_entries = {k: v for k, v in old_header.items() if k.startswith('dep-') and k.split('_', 1)[-1].startswith(
+        'video')}
+    model_deps = {'calibration': calibration}
+    if not isinstance(model, objectmodel.ObjectModel) and decode_path(model) != model_file:
+        model_deps['model_source'] = decode_path(model)
+    model_obj.save(model_file, provenance.make_header(model_deps, carry=video_entries))
+    header = provenance.make_header({'calibration': calibration, 'model': model_file, 'detections': det_file},
+                                    carry=video_entries)
+    meta.update({'versions': provenance.versions(),
+                 'calibration': encode_path(calibration), 'calibration_sha256': header['dep-hash_calibration'],
+                 'detections': encode_path(det_file), 'model': encode_path(model_file),
                  'model_replaced': {'leds_in_common': int(n_common), 'old_poses_used': init is not None}})
-    model_obj.save(model_file)
     result = tracker.track(dets, rig, model_obj, framemap, old.fridx, p_opts, t_opts, n_cpu=n_cpu,
                            progress=progress, meta=meta, init=init)
+    result.header = header
     result.output_opts = old.output_opts  # same table layout and decimal digits as before, unless changed
     result.save(pose_file, output_opts)
     if progress:

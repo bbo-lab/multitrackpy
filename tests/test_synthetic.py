@@ -308,6 +308,69 @@ def test_replacing_the_model_starts_from_the_old_poses():
     assert tracker.transfer_poses(old, other)[0] is None
 
 
+def test_result_files_have_a_header_with_their_sources():
+    import tempfile
+    from pathlib import Path
+    from bbo import header as bbo_header
+    from multitrackpy import provenance
+    rig, R, t, det = setup(seed=9)
+    result = tracker.track(det, rig, objectmodel.ObjectModel(MODEL), timing.FrameMap.synchronized(det.n_frames),
+                           np.arange(20), progress=False)
+    with tempfile.TemporaryDirectory() as tmp:
+        tmp = Path(tmp)
+        (tmp / 'calib.yml').write_text('calibration\n')
+        (tmp / 'cam1.ccv').write_bytes(b'0123456789')
+        result.header = provenance.make_header({'calibration': tmp / 'calib.yml'}, {'video0': tmp / 'cam1.ccv'})
+        result.save(tmp / 'poses.csv', {'match': True})
+        result.model.save(tmp / 'model.yml', result.header)
+        lines = (tmp / 'poses.csv').read_text().split('\n')
+        assert lines[0] == '# generator: multitrackpy' and lines[1] == f'# generator_version: {multitrackpy_version()}'
+        n = len(result.header)
+        assert all(line.startswith('# ') for line in lines[:n]) and lines[n].startswith('fridx\t')
+        for name in ('poses.csv', 'poses.yml', 'poses_candidates.csv', 'model.yml'):
+            head = provenance.read_header(tmp / name)
+            assert head == {k: str(v) for k, v in result.header.items()}, name
+            assert head['dep-size_video0'] == '10' and len(head['dep-hash_calibration']) == 64
+            assert head['dep-file_calibration'].endswith('calib.yml')
+            assert bbo_header.check_header(tmp / name)
+        # Files load as before
+        loaded = tracker.TrackingResult.load(tmp / 'poses.csv')
+        assert loaded.header == provenance.read_header(tmp / 'poses.csv')
+        assert np.array_equal(loaded.fridx, result.fridx) and np.array_equal(loaded.match, result.match)
+        assert np.allclose(loaded.t, result.t, atol=1e-4, equal_nan=True)
+        assert np.allclose(objectmodel.ObjectModel.load(tmp / 'model.yml').space_coords, MODEL)
+        # A changed calibration, or another video, is noticed
+        (tmp / 'calib.yml').write_text('another calibration\n')
+        for name, restore in (('poses.csv', None), ('model.yml', 'calibration\n')):
+            try:
+                bbo_header.check_header(tmp / name)
+                raise AssertionError("changed calibration was not noticed")
+            except bbo_header.DependencyError:
+                pass
+        (tmp / 'calib.yml').write_text('calibration\n')
+        # A file written by another version of multitrackpy gives a warning, not an error
+        import warnings
+        text = (tmp / 'model.yml').read_text()
+        (tmp / 'model.yml').write_text(text.replace(f'# generator_version: {multitrackpy_version()}',
+                                                    '# generator_version: 0.0.1'))
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter('always')
+            assert bbo_header.check_header(tmp / 'model.yml')
+        assert any(issubclass(w.category, bbo_header.GeneratorMismatchWarning) and '0.0.1' in str(w.message)
+                   for w in caught)
+        (tmp / 'cam1.ccv').write_bytes(b'01234')
+        try:
+            bbo_header.check_header(tmp / 'poses.csv')
+            raise AssertionError("changed video was not noticed")
+        except bbo_header.DependencyError:
+            pass
+
+
+def multitrackpy_version():
+    import multitrackpy
+    return multitrackpy.__version__
+
+
 if __name__ == '__main__':
     for name, fun in list(globals().items()):
         if name.startswith('test_'):

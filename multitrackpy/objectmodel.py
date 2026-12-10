@@ -74,8 +74,12 @@ class ObjectModel:
                            struts=data.get('struts'), led_names=data.get('led_names'), unit=data.get('unit'),
                            info=data.get('info') or {})
 
-    def save(self, filename):
+    def save(self, filename, header=None):
+        """header: entries of a comment header (see provenance.py) that is written before the model."""
         with open(filename, 'w') as f:
+            if header:
+                from multitrackpy import provenance
+                f.write(provenance.format_header(header))
             yaml.safe_dump(self.to_dict(), f, sort_keys=False, default_flow_style=None)
 
     @staticmethod

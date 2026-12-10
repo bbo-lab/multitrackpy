@@ -8,7 +8,7 @@ import numpy as np
 import yaml
 from scipy.spatial.transform import Rotation
 
-from multitrackpy import detection, objectmodel
+from multitrackpy import detection, objectmodel, provenance
 from multitrackpy.pose import PoseSolver, get_default_pose_opts, register_points
 from multitrackpy.progress import Progress
 
@@ -93,6 +93,7 @@ class TrackingResult:
     candidates: dict = field(default_factory=dict)  # Alternative poses of ambiguous frames: index, fridx, R, t, score
     meta: dict = field(default_factory=dict)
     output_opts: dict = None  # Options the file was written with (if loaded); defaults of save()
+    header: dict = None  # Comment header of the files: version and the files the result was made from (provenance.py)
 
     def led_positions(self):
         """World positions of all LEDs, (n, n_leds, 3)."""
@@ -108,7 +109,9 @@ class TrackingResult:
 
         filename: the pose table (e.g. X_poses.csv). Next to it, X_poses.yml (description of the table, object model,
         options and sources) and X_poses_candidates.csv (candidate poses of ambiguous frames) are written.
+        All three start with the comment header (lines starting with #, see provenance.py), if the result has one.
         """
+        header = provenance.format_header(self.header)
         o = get_default_output_opts()
         o.update(self.output_opts or {})
         o.update(output_opts or {})
@@ -129,7 +132,7 @@ class TrackingResult:
         columns += [(key, _fmt_float(self.quality[key], QUALITY_DECIMALS.get(key, 3))) for key in keys]
         if o['match'] and self.match is not None:
             columns.append(('match', _fmt_match(self.match)))
-        _write_table(csv_file, columns)
+        _write_table(csv_file, columns, header)
 
         c = self.candidates
         if len(c.get('fridx', ())):
@@ -144,7 +147,7 @@ class TrackingResult:
         else:
             columns = [(name, []) for name in ('fridx', 'candidate', 'selected') + POSITION_COLUMNS +
                        ROTATION_COLUMNS + ('score',)]
-        _write_table(cand_file, columns)
+        _write_table(cand_file, columns, header)
 
         info = {
             'format': 'multitrackpy-poses',
@@ -162,6 +165,7 @@ class TrackingResult:
             'meta': self.meta,
         }
         with open(info_file, 'w') as f:
+            f.write(header)
             yaml.safe_dump(objectmodel._to_builtin(info), f, sort_keys=False, default_flow_style=None,  # noqa
                            width=110)
 
@@ -205,7 +209,8 @@ class TrackingResult:
             quality={key: tab[key].astype(np.float32) if key in tab else np.full(n, np.nan, dtype=np.float32)
                      for key in list(QUALITY_COLUMNS) + [k for k in tab if k not in known]},
             match=match, n_cams=tab['n_cams'].astype(np.int8), model=model, times=tab.get('time'),
-            candidates=candidates, meta=info.get('meta') or {}, output_opts=info.get('output_opts'))
+            candidates=candidates, meta=info.get('meta') or {}, output_opts=info.get('output_opts'),
+            header=provenance.read_header(csv_file))
 
 
 # ---------------------------------------------------------------------------------------------------------------------
@@ -266,26 +271,35 @@ def _parse_match(strings, n_leds):
                     axis=1).astype(np.int8) - ord('0')
 
 
-def _write_table(filename, columns):
+def _write_table(filename, columns, header=''):
     with open(filename, 'w', newline='\n') as f:
+        f.write(header)
         f.write('\t'.join(name for name, _ in columns) + '\n')
         for row in zip(*[values for _, values in columns]):
             f.write('\t'.join(row) + '\n')
 
 
 def _read_table(filename):
-    """Tab separated table with one header line -> dict of columns (float, except for the match column)."""
+    """Tab separated table -> dict of columns (float, except for the match column).
+
+    The file may start with comment lines (#); the first other line holds the column names."""
+    n_comments = 0
     with open(filename, 'r') as f:
-        names = f.readline().rstrip('\n').split('\t')
+        line = f.readline()
+        while line.startswith('#'):
+            n_comments += 1
+            line = f.readline()
+        names = line.rstrip('\n').split('\t')
         has_data = bool(f.readline().strip())
     numeric = [i for i, name in enumerate(names) if name != 'match']
     if not has_data:
         return {name: np.zeros(0) for name in names}
-    data = np.loadtxt(filename, delimiter='\t', skiprows=1, usecols=numeric, ndmin=2)
+    skip = n_comments + 1
+    data = np.loadtxt(filename, delimiter='\t', skiprows=skip, usecols=numeric, ndmin=2, comments=None)
     table = {names[i]: data[:, k] for k, i in enumerate(numeric)}
     if 'match' in names:
-        table['match'] = np.loadtxt(filename, delimiter='\t', skiprows=1, usecols=[names.index('match')], dtype=str,
-                                    ndmin=1)
+        table['match'] = np.loadtxt(filename, delimiter='\t', skiprows=skip, usecols=[names.index('match')],
+                                    dtype=str, ndmin=1, comments=None)
     return table
 
 
