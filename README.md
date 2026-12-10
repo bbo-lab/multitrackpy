@@ -187,6 +187,14 @@ the start and stored in `PREFIX_poses.yml`. For videos that do not carry this in
      picked by their arrangement: three straight struts of 2-3 LEDs that meet in a common hub, whose ends are the
      outermost light sources.
 
+   `--model_triangulation unsorted` replaces the first of these steps by the general triangulation of calibcamlib
+   (`Camerasystem.triangulate_unsorted`), which does not drop ambiguous blobs but gives each blob to the point
+   that most cameras agree on. It finds enough points in about 1.7 times as many frames, at the price of a less
+   accurate first model; after the second step the models were equivalent in the recording this was compared on.
+   It may help where the default (`clean`) finds too few frames ("Only N frames with at least 4 clean LED
+   points"). It needs a calibcamlib that has this method (at the time of writing the branch
+   `triangulate-unsorted`).
+
    The model file lists, for verification, in how many frames each LED was seen and how well its views agree
    (`led_support`, `led_spread`), and the other rigid light sources that were found (`other_rigid_points`).
 3. **Pose.** Per frame, pose hypotheses come from triangulated blobs whose distances match model LEDs, and from the
@@ -243,6 +251,8 @@ To exchange a part:
    region) works with the rest; `observations.ObservationSource` is the only code that reads it.
  * **Tracking method**: derive from `methods.TrackingMethod` and add it to `methods.METHODS`. It gets a
    `Recording` (videos, calibration, frame map, observations) and returns a `TrackingResult`.
+ * **Triangulation for the model**: a function `(rig, cam_blobs, linedist_thres, cluster_dist, min_cams,
+   max_area_ratio) -> points (K, 3)` in `modelbuilder.TRIANGULATIONS` becomes a value of `--model_triangulation`.
  * **Pose solver per frame**: `tracker` uses `PoseSolver.solve(observations, prior, search)` and the candidates it
    returns.
 
