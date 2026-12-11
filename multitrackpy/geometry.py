@@ -7,10 +7,13 @@ with those.
 Relation to bbo.geometry (see also the review document in the bbo repository, docs/geometry_review.md):
  * rotation_vectors, rotation_matrices and lines_meeting_point use bbo.geometry (rot_from_nanmatrix,
    from_rotvec_rot, intersect, point_line_distance).
- * kabsch, closest_points_of_rays and line_fit have no counterpart there yet. They are proposed as additions
-   (align_points_stack, closest_points_between_lines, best_fit_line; branch geometry-extensions of bbo). Once
-   these are released, the functions here can become calls of them.
+ * kabsch is bbo.geometry.align_points for stacks of point sets, with arrays as result. This needs a bbo with the
+   extended align_points (branch geometry-extensions of bbo at the time of writing).
+ * closest_points_of_rays and line_fit have counterparts on that branch as well (closest_points_between_lines,
+   best_fit_line) and can become calls of them.
 """
+import warnings
+
 import numpy as np
 from bbo import geometry as bbo_geometry
 from scipy.sparse import csr_matrix
@@ -47,18 +50,15 @@ def rigid_transforms(R, t):
 
 
 def kabsch(A, B):
-    """Rigid transforms mapping point sets A (..., n, 3) onto B (..., n, 3): B ~ A @ R.T + t."""
-    ca, cb = A.mean(axis=-2, keepdims=True), B.mean(axis=-2, keepdims=True)
-    H = np.swapaxes(A - ca, -1, -2) @ (B - cb)
-    U, _, Vt = np.linalg.svd(H)
-    d = np.sign(np.linalg.det(np.swapaxes(Vt, -1, -2) @ np.swapaxes(U, -1, -2)))
-    D = np.zeros(H.shape)
-    D[..., 0, 0] = 1
-    D[..., 1, 1] = 1
-    D[..., 2, 2] = d
-    R = np.swapaxes(Vt, -1, -2) @ D @ np.swapaxes(U, -1, -2)
-    t = cb[..., 0, :] - np.einsum('...ij,...j->...i', R, ca[..., 0, :])
-    return R, t
+    """Rigid transforms mapping point sets A (..., n, 3) onto B (..., n, 3): B ~ A @ R.T + t.
+
+    bbo.geometry.align_points, with the result as arrays (R (..., 3, 3), t (..., 3)) instead of RigidTransform
+    objects. Point sets on a line have no unique rotation; they are part of the pose search (the caller rejects
+    what does not fit), so the warning of align_points for them is not shown.
+    """
+    with warnings.catch_warnings():
+        warnings.filterwarnings('ignore', message='Optimal rotation is not uniquely', category=UserWarning)
+        return bbo_geometry.align_points(B, A, return_rssd=False, return_class='tuple')
 
 
 def max_displacement(points, R1, t1, R2, t2):
