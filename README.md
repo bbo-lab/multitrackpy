@@ -192,8 +192,7 @@ the start and stored in `PREFIX_poses.yml`. For videos that do not carry this in
    that most cameras agree on. It finds enough points in about 1.7 times as many frames, at the price of a less
    accurate first model; after the second step the models were equivalent in the recording this was compared on.
    It may help where the default (`clean`) finds too few frames ("Only N frames with at least 4 clean LED
-   points"). It needs a calibcamlib that has this method (at the time of writing the branch
-   `triangulate-unsorted`).
+   points").
 
    The model file lists, for verification, in how many frames each LED was seen and how well its views agree
    (`led_support`, `led_spread`), and the other rigid light sources that were found (`other_rigid_points`).

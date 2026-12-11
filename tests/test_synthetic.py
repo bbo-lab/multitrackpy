@@ -143,18 +143,7 @@ def test_automatic_model_with_unsorted_triangulation():
     except ValueError as e:
         assert 'unsorted' in str(e)
 
-    import calibcamlib.helper
-    if not hasattr(calibcamlib.helper, 'triangulate_bundles'):
-        # calibcamlib without Camerasystem.triangulate_unsorted: the option says what is missing
-        try:
-            modelbuilder.build_model(source, model_opts={'triangulation': 'unsorted'})
-            raise AssertionError("triangulation='unsorted' has to fail without calibcamlib support")
-        except ImportError as e:
-            assert 'triangulate-unsorted' in str(e)
-        print("  (calibcamlib has no triangulate_unsorted: only the error message was tested)")
-        return
-
-    model = modelbuilder.build_model(source, model_opts={'triangulation': 'unsorted'})
+    model =modelbuilder.build_model(source, model_opts={'triangulation': 'unsorted'})
     assert model.n_leds == len(MODEL)
     assert model.struts == [[0, 1], [2, 3, 4], [5, 6, 7]]
     assert np.abs(model.space_coords - MODEL).max() < 0.05

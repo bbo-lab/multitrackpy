@@ -279,15 +279,10 @@ class LegacyEngine:
         if sum(len(m) > 0 for m in minima) < 2:
             return None
         try:
-            # The triangulation of multitrackpy 1.x, with the blobs of one camera as the points to find. It is
-            # method 'main_camera' of triangulate_unsorted; calibcamlib before that method has it under its
-            # former name (same code, same result).
-            cs = self.rig.camerasystem
-            if hasattr(cs, 'triangulate_unsorted'):
-                points = cs.triangulate_unsorted(minima, self.rig.offsets, o['linedist_thres'],
-                                                 method='main_camera', max_main_points=30)
-            else:
-                points = cs.triangulate_nopointcorr(minima, self.rig.offsets, o['linedist_thres'], max_points=30)
+            # The triangulation of multitrackpy 1.x, with the blobs of one camera as the points to find (the
+            # former Camerasystem.triangulate_nopointcorr)
+            points = self.rig.camerasystem.triangulate_unsorted(minima, self.rig.offsets, o['linedist_thres'],
+                                                                method='main_camera', max_main_points=30)
         except Exception as e:  # noqa
             logger.debug(f"Triangulation failed: {e}")
             return None

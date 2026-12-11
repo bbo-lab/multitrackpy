@@ -63,7 +63,9 @@ def track_frames_sp(opts,
         minima = [np.flip(image.get_minima(frames[iC], opts['led_thres'], led_maxpixels=opts['led_maxpixels']), axis=1) for iC in
                   range(len(videos))]  # minima return mat idxs, camera expects xy
 
-        points = camera_setup.triangulate_nopointcorr(minima, offsets, opts['linedist_thres'], max_points=30)
+        # The former Camerasystem.triangulate_nopointcorr (same code, same result)
+        points = camera_setup.triangulate_unsorted(minima, offsets, opts['linedist_thres'], method='main_camera',
+                                                   max_main_points=30)
 
         if opts["debug"] > 0:
             print(f"{fr} ({cam_fr_idxs}): Found {[m.shape[0] for m in minima]} minima.")

@@ -11,6 +11,7 @@
 import logging
 
 import numpy as np
+from calibcamlib.helper import triangulate_bundles
 from scipy.spatial import cKDTree
 
 from multitrackpy import objectmodel, options
@@ -122,11 +123,6 @@ def triangulate_unsorted(rig, cam_blobs, linedist_thres=0.1, cluster_dist=0.2, m
     Camerasystem.triangulate_unsorted): ambiguous rays are not dropped; each ray goes to the best supported point
     that claims it.
     """
-    try:
-        from calibcamlib.helper import triangulate_bundles
-    except ImportError as e:
-        raise ImportError("Model option triangulation='unsorted' needs a calibcamlib with "
-                          "Camerasystem.triangulate_unsorted (branch triangulate-unsorted)") from e
     rays = single_blob_rays(rig, cam_blobs, max_area_ratio)
     n_seeing = sum(len(r) > 0 for r in rays)
     return triangulate_bundles(rig.centers, rays, linedist_thres, cluster_dist, min_cams=min(min_cams, n_seeing))[0]
