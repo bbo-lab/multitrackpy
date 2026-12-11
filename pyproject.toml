@@ -21,7 +21,7 @@ dependencies = [
     "h5py",
     "pyyaml",
     "tqdm",
-    "bbo-calibcamlib",
+    "bbo-calibcamlib>=0.6.0",
     "bbo-svidreader",
     "bbo-ccvtools",
     "bbo-bbo>=0.8.0",
