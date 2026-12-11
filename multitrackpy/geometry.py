@@ -7,10 +7,11 @@ with those.
 Relation to bbo.geometry (see also the review document in the bbo repository, docs/geometry_review.md):
  * rotation_vectors, rotation_matrices and lines_meeting_point use bbo.geometry (rot_from_nanmatrix,
    from_rotvec_rot, intersect, point_line_distance).
- * kabsch is bbo.geometry.align_points for stacks of point sets, with arrays as result. This needs a bbo with the
-   extended align_points (branch geometry-extensions of bbo at the time of writing).
- * closest_points_of_rays and line_fit have counterparts on that branch as well (closest_points_between_lines,
-   best_fit_line) and can become calls of them.
+ * kabsch is bbo.geometry.align_points for stacks of point sets, with arrays as result.
+ * closest_points_of_rays is bbo.geometry.closest_points_between_lines for all pairs of two ray bundles, line_fit
+   is bbo.geometry.best_fit_line.
+ The functions of the last two points need a bbo that has them (branch geometry-extensions of bbo at the time of
+ writing).
 """
 import warnings
 
@@ -85,11 +86,11 @@ def cluster_points(points, max_dist):
 
 
 def line_fit(points):
-    """Best fit line through points (n, 3). Returns (point on line, unit direction, rms distance)."""
-    c = points.mean(axis=0)
-    _, s, vt = np.linalg.svd(points - c)
-    rms = np.sqrt(np.sum(s[1:] ** 2) / len(points))
-    return c, vt[0], float(rms)
+    """Best fit line through points (n, 3). Returns (point on line, unit direction, rms distance).
+
+    bbo.geometry.best_fit_line."""
+    centroid, direction, rms = bbo_geometry.best_fit_line(points)
+    return centroid, direction, float(rms)
 
 
 # ---------------------------------------------------------------------------------------------------------------------
@@ -101,17 +102,11 @@ def closest_points_of_rays(origin_a, directions_a, origin_b, directions_b):
     origin_a, origin_b: (3,) common origin of each bundle. directions_a (na, 3), directions_b (nb, 3): unit vectors.
     Returns (points on a (na, nb, 3), points on b (na, nb, 3), position along a (na, nb), position along b (na, nb)).
     Parallel rays give NaN. Negative positions are behind the origin.
+
+    bbo.geometry.closest_points_between_lines, for all pairs of the two bundles.
     """
-    w0 = origin_a - origin_b
-    b = directions_a @ directions_b.T
-    d, e = directions_a @ w0, directions_b @ w0
-    denom = 1 - b ** 2
-    denom[denom < 1e-12] = np.nan
-    s = (b * e[None, :] - d[:, None]) / denom
-    u = (e[None, :] - b * d[:, None]) / denom
-    p_a = origin_a + s[:, :, None] * directions_a[:, None, :]
-    p_b = origin_b + u[:, :, None] * directions_b[None, :, :]
-    return p_a, p_b, s, u
+    return bbo_geometry.closest_points_between_lines(origin_a, directions_a[:, None, :],
+                                                     origin_b, directions_b[None, :, :])
 
 
 def lines_meeting_point(origins, directions):
