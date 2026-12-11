@@ -7,13 +7,16 @@ name = "bbo-multitrackpy"
 dynamic = ["version"]
 description = "Track LED head stages in multi camera videos"
 readme = "README.md"
+requires-python = ">=3.12"
 license = "LGPL-3.0-or-later"
+license-files = ["LICENSE", "COPYING"]
 authors = [
     { name = "BBO-lab @ caesar", email = "kay-michael.voit@mpinb.mpg.de" },
 ]
 classifiers = [
-    "License :: OSI Approved :: GNU Lesser General Public License v2 or later (LGPLv2+)",
-    "Programming Language :: Python :: 3.10",
+    "License :: OSI Approved :: GNU Lesser General Public License v3 or later (LGPLv3+)",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
 ]
 dependencies = [
     "numpy",
@@ -36,6 +39,9 @@ path = "multitrackpy/__init__.py"
 [tool.hatch.build.targets.sdist]
 include = [
     "/multitrackpy",
+    "README.md",
+    "LICENSE",
+    "COPYING",
 ]
 
 [tool.hatch.build.targets.wheel]

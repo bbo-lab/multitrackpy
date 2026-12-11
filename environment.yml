@@ -2,20 +2,13 @@ name: multitrackpy
 channels:
   - conda-forge
 dependencies:
-  - python=3.10
+  - python>=3.12
   - numpy
   - scipy
   - pyyaml
   - tqdm
   - h5py
-  - imageio
-  - scikit-image
+  - matplotlib  # optional: debug images of the 1.x tracker (multitrackpy.v1)
   - pip
   - pip:
-    - bbo-multitrackpy
-    - bbo-calibcamlib
-    - bbo-svidreader
-    - bbo-ccvtools
-    - bbo-bbo
-    - matplotlib
-    - construct
+    - bbo-multitrackpy>=2.0.0  # installs bbo-bbo, bbo-calibcamlib, bbo-svidreader and bbo-ccvtools

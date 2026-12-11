@@ -261,3 +261,12 @@ To exchange a part:
 python tests/test_synthetic.py
 python tests/test_legacy.py
 ```
+
+# License
+
+Copyright (c) 2021, bbo-lab, Max Planck Institute for Neurobiology of Behavior — caesar.
+
+multitrackpy is free software: you can redistribute it and/or modify it under the terms of the GNU Lesser General
+Public License as published by the Free Software Foundation, either version 3 of the License, or (at your option)
+any later version (LGPL-3.0-or-later). It is distributed without any warranty. See `LICENSE` (GNU Lesser General
+Public License) and `COPYING` (GNU General Public License, which the former refers to).

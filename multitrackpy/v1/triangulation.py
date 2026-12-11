@@ -95,7 +95,7 @@ def track_frames_sp(opts,
                     plt.savefig(Path(opts["mtt_file"]).parent / f"debug_triangulation_{fr}_{cam_fr_idxs[i_cam]}_{i_cam}.svg")
                     plt.close()
             except ModuleNotFoundError:
-                print(f"Missing module matplotlib, skipping debug image generation.")
+                print("Missing module matplotlib, skipping debug image generation.")
 
         fr_out[i] = fr
 
