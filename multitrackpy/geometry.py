@@ -4,14 +4,13 @@ Poses are kept as rotation matrix and translation, X_world = R @ x + t, because 
 them per frame in stacked arrays. `rigid_transforms` converts to bbo.geometry.RigidTransform for code that works
 with those.
 
-Relation to bbo.geometry (see also the review document in the bbo repository, docs/geometry_review.md):
+Relation to bbo.geometry:
  * rotation_vectors, rotation_matrices and lines_meeting_point use bbo.geometry (rot_from_nanmatrix,
    from_rotvec_rot, intersect, point_line_distance).
  * kabsch is bbo.geometry.align_points for stacks of point sets, with arrays as result.
  * closest_points_between_line_pairs is the function of this name of bbo.geometry for unit directions, line_fit
    is bbo.geometry.best_fit_line.
- The functions of the last two points need a bbo that has them (branch geometry-extensions of bbo at the time of
- writing).
+ The functions of the last two points need bbo 0.9.0.
 """
 import warnings
 
