@@ -33,7 +33,7 @@ def get_default_detection_opts():
         'smooth_sigma': 1.0,  # Gaussian smoothing before peak detection (px)
         'background_sigma': 8.0,  # Scale of the local background (glow on fur and implant) that is removed (px)
         'peak_distance': 2,  # Peaks closer than this are one peak (px)
-        'min_area': 4,  # Min number of pixels of a blob
+        'min_area': 1,  # Min number of pixels of a blob (1: no limit; small unsaturated LEDs are kept)
         'led_maxpixels': 20000,  # More pixels above peak_thres than this: frame is not usable (e.g. room light)
         'max_blobs': 24,  # Keep at most this many (brightest) blobs per frame
     }
