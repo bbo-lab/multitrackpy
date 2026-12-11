@@ -106,7 +106,7 @@ def closest_points_of_rays(origin_a, directions_a, origin_b, directions_b):
     bbo.geometry.closest_points_between_lines, for all pairs of the two bundles.
     """
     return bbo_geometry.closest_points_between_lines(origin_a, directions_a[:, None, :],
-                                                     origin_b, directions_b[None, :, :])
+                                                     origin_b, directions_b[None, :, :], normalized=True)
 
 
 def lines_meeting_point(origins, directions):
