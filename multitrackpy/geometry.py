@@ -8,7 +8,7 @@ Relation to bbo.geometry (see also the review document in the bbo repository, do
  * rotation_vectors, rotation_matrices and lines_meeting_point use bbo.geometry (rot_from_nanmatrix,
    from_rotvec_rot, intersect, point_line_distance).
  * kabsch is bbo.geometry.align_points for stacks of point sets, with arrays as result.
- * closest_points_of_rays is bbo.geometry.closest_points_between_lines for all pairs of two ray bundles, line_fit
+ * closest_points_between_line_pairs is the function of this name of bbo.geometry for unit directions, line_fit
    is bbo.geometry.best_fit_line.
  The functions of the last two points need a bbo that has them (branch geometry-extensions of bbo at the time of
  writing).
@@ -96,17 +96,17 @@ def line_fit(points):
 # ---------------------------------------------------------------------------------------------------------------------
 # Rays
 # ---------------------------------------------------------------------------------------------------------------------
-def closest_points_of_rays(origin_a, directions_a, origin_b, directions_b):
-    """Closest approach of every ray of bundle a to every ray of bundle b.
+def closest_points_between_line_pairs(origin_a, direction_a, origin_b, direction_b):
+    """Closest approach of two rays, a and b, for any number of such pairs: bbo.geometry's function of this name
+    for unit directions.
 
-    origin_a, origin_b: (3,) common origin of each bundle. directions_a (na, 3), directions_b (nb, 3): unit vectors.
-    Returns (points on a (na, nb, 3), points on b (na, nb, 3), position along a (na, nb), position along b (na, nb)).
+    All arguments are (..., 3) and are broadcast against each other; for every ray of one camera against every
+    ray of another: direction_a[:, None], direction_b[None]. Directions are unit vectors.
+    Returns (points on a (..., 3), points on b (..., 3), position along a (...), position along b (...)).
     Parallel rays give NaN. Negative positions are behind the origin.
-
-    bbo.geometry.closest_points_between_lines, for all pairs of the two bundles.
     """
-    return bbo_geometry.closest_points_between_lines(origin_a, directions_a[:, None, :],
-                                                     origin_b, directions_b[None, :, :], normalized=True)
+    return bbo_geometry.closest_points_between_line_pairs(origin_a, direction_a, origin_b, direction_b,
+                                                          normalized=True)
 
 
 def lines_meeting_point(origins, directions):

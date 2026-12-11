@@ -19,8 +19,8 @@ from dataclasses import dataclass, field
 import numpy as np
 
 from multitrackpy import options
-from multitrackpy.geometry import (closest_points_of_rays, cluster_points, kabsch, max_displacement, pairwise_dist,
-                                   rotvec_to_matrix)
+from multitrackpy.geometry import (closest_points_between_line_pairs, cluster_points, kabsch, max_displacement,
+                                   pairwise_dist, rotvec_to_matrix)
 
 # Match kinds per (cam, led)
 MATCH_NONE, MATCH_SINGLE, MATCH_MERGED = 0, 1, 2
@@ -345,7 +345,9 @@ class PoseSolver:
         cams = np.flatnonzero(obs.n > 0)
         for ii, i in enumerate(cams):
             for j in cams[ii + 1:]:
-                p1, p2, s, u = closest_points_of_rays(rig.centers[i], obs.rays[i], rig.centers[j], obs.rays[j])
+                # every ray of camera i with every ray of camera j
+                p1, p2, s, u = closest_points_between_line_pairs(rig.centers[i], obs.rays[i][:, None, :],
+                                                                 rig.centers[j], obs.rays[j][None, :, :])
                 with np.errstate(invalid='ignore'):
                     ok = (np.linalg.norm(p1 - p2, axis=-1) < o['linedist_thres']) & (s > 0) & (u > 0)
                 bi, bj = np.nonzero(ok)

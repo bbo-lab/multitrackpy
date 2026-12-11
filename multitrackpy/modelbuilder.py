@@ -15,7 +15,7 @@ from calibcamlib.helper import triangulate_bundles
 from scipy.spatial import cKDTree
 
 from multitrackpy import objectmodel, options
-from multitrackpy.geometry import closest_points_of_rays, cluster_points, lines_meeting_point
+from multitrackpy.geometry import closest_points_between_line_pairs, cluster_points, lines_meeting_point
 from multitrackpy.pose import PoseSolver
 from multitrackpy.tracker import solve_frames
 
@@ -75,7 +75,9 @@ def triangulate_clean(rig, cam_blobs, linedist_thres=0.1, cluster_dist=0.2, min_
     cams = [i for i in range(rig.n_cams) if len(rays[i])]
     for ii, i in enumerate(cams):
         for j in cams[ii + 1:]:
-            p1, p2, s, u = closest_points_of_rays(rig.centers[i], rays[i], rig.centers[j], rays[j])
+            # every ray of camera i with every ray of camera j
+            p1, p2, s, u = closest_points_between_line_pairs(rig.centers[i], rays[i][:, None, :],
+                                                             rig.centers[j], rays[j][None, :, :])
             with np.errstate(invalid='ignore'):
                 ok = (np.linalg.norm(p1 - p2, axis=-1) < linedist_thres) & (s > 0) & (u > 0)
             # Unambiguous only: one partner in each direction
