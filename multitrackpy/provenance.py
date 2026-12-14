@@ -7,13 +7,16 @@
     # dep-hash_calibration: <sha256 of the file>
     # dep-file_video0: {storage}/.../cam1.ccv
     # dep-size_video0: <bytes>                (videos are too large to be hashed)
-    # header_version: 0.1
+    # dep-file_model: ./run_model.yml         (pose files: a file in the same folder)
+    # header_version: 0.2
 
-Paths are encoded with bbo.path_management. bbo.header.check_header(file) verifies that the files a result depends on
+Paths are encoded with bbo.path_management; files in the folder of the result are named relative to it ("./name"), so
+that model and poses can be moved together (keep their names). bbo.header.check_header(file) verifies that the files a result depends on
 are still the ones it was made from, and warns if it was written by another version of multitrackpy than the one
 installed. The header holds no date, so that running the same again gives the same files.
 """
 from importlib import metadata
+from pathlib import Path
 
 from bbo import header as bbo_header
 
@@ -34,20 +37,39 @@ def versions():
     return result
 
 
-def make_header(hashed=None, sized=None, carry=None):
+def make_header(hashed=None, sized=None, carry=None, relative_to=None):
     """Header entries (dict) of a result file.
 
     hashed: name -> file the result depends on, recorded with path and sha256 hash.
     sized: name -> large file the result depends on (videos), recorded with path and size.
     carry: dependency entries taken over from the header of an earlier result (for files that are not read again).
+    relative_to: folder that the file with this header is written to. Files in the same folder are recorded as
+        "./name": the files of a result can be moved together, and do not depend on where they were written.
     """
     header = bbo_header.make_header_dict({k: str(v) for k, v in (hashed or {}).items()}, generator='multitrackpy',
-                                         size_dep_dict={k: str(v) for k, v in (sized or {}).items()})
+                                         size_dep_dict={k: str(v) for k, v in (sized or {}).items()},
+                                         relative_to=None if relative_to is None else str(relative_to))
     version = header.pop('header_version')
     for key, value in (carry or {}).items():
         header.setdefault(key, value)
     header['header_version'] = version
     return header
+
+
+def move_entries(entries, old_folder, new_folder):
+    """Dependency entries of a header in old_folder, as they have to be written into a file in new_folder: "./name"
+    entries refer to the folder of the file they are in."""
+    from multitrackpy.paths import move_path
+    return {k: move_path(v, old_folder, new_folder) if k.startswith('dep-file_') else v for k, v in entries.items()}
+
+
+def find(file, entry, sha256=None):
+    """Path of a file that the result `file` names (`entry`: path as stored in it), also if it is no longer at that
+    place but next to `file` (accepted if it has the given hash). Raises FileNotFoundError."""
+    found = bbo_header.find_dependency(file, entry, sha256)
+    if found is None:
+        raise FileNotFoundError(f"{entry}, named in {file}, is not found (also not next to it)")
+    return Path(found)
 
 
 def format_header(header):

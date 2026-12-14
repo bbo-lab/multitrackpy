@@ -18,7 +18,7 @@ from multitrackpy import detection, methods, modelbuilder, options, provenance, 
 from multitrackpy.cameras import CameraRig
 from multitrackpy.objectmodel import ObjectModel
 from multitrackpy.observations import ObservationSource
-from multitrackpy.paths import decode_path, encode_path
+from multitrackpy.paths import decode_path, encode_path, move_path
 from multitrackpy.pose import get_default_pose_opts
 from multitrackpy.progress import message
 from multitrackpy.results import TrackingResult
@@ -128,19 +128,21 @@ def run(calibration, videos, out, model=None, frame_offsets=None, time_files=Non
     pose_deps = {'calibration': calibration, 'model': files.model}
     if recording.source is not None:
         pose_deps['detections'] = files.detections
-    header = provenance.make_header(pose_deps, video_deps)
+    # Files in the folder of the poses (the model, possibly the detections) are named relative to it
+    here = files.poses.parent
+    header = provenance.make_header(pose_deps, video_deps, relative_to=here)
     meta = {
         'versions': provenance.versions(),
-        'calibration': encode_path(calibration),
+        'calibration': encode_path(calibration, here),
         'calibration_sha256': header['dep-hash_calibration'],
-        'videos': [encode_path(v) for v in videos],
-        'detections': None if recording.source is None else encode_path(files.detections),
-        'model': encode_path(files.model),
+        'videos': [encode_path(v, here) for v in videos],
+        'detections': None if recording.source is None else encode_path(files.detections, here),
+        'model': encode_path(files.model, here),
         'method': method.name,
         'n_frames': int(framemap.n_frames),
         'frame_offsets': None if frame_offsets is None else [int(v) for v in frame_offsets],
-        'time_files': None if time_files is None else [encode_path(decode_path(f)) for f in time_files],
-        'time_base_file': None if time_base_file is None else encode_path(decode_path(time_base_file)),
+        'time_files': None if time_files is None else [encode_path(decode_path(f), here) for f in time_files],
+        'time_base_file': None if time_base_file is None else encode_path(decode_path(time_base_file), here),
         'interpolate': bool(framemap.interpolate),
         'sensor_offsets': sensor_offsets.tolist(),
         'sensor_offsets_source': offset_source,
@@ -180,12 +182,23 @@ def replace_model(poses, model, out=None, use_old_poses=True, detections=None, c
         raise ValueError(f"{poses} is not named <prefix>{POSES_SUFFIX}")
     files = OutputFiles.for_prefix(poses.parent / poses.name[:-len(POSES_SUFFIX)] if out is None else out)
 
-    det_file = decode_path(meta['detections'] if detections is None else detections)
-    calibration = decode_path(meta['calibration'] if calibration is None else calibration)
+    # Files that the existing result names: relative to its folder, or moved next to it
+    old_header, old_folder, here = old.header or {}, poses.parent, files.poses.parent
+    det_file = decode_path(detections) if detections is not None else provenance.find(
+        poses, meta['detections'], old_header.get('dep-hash_detections'))
+    calibration = decode_path(calibration) if calibration is not None else provenance.find(
+        poses, meta['calibration'], meta.get('calibration_sha256'))
+    time_files = [decode_path(v, old_folder) for v in meta['time_files']] if meta.get('time_files') else None
+    time_base_file = decode_path(meta['time_base_file'], old_folder) if meta.get('time_base_file') else None
+    for key in ('videos', 'time_files'):
+        if meta.get(key):
+            meta[key] = [move_path(v, old_folder, here) for v in meta[key]]
+    if meta.get('time_base_file'):
+        meta['time_base_file'] = move_path(meta['time_base_file'], old_folder, here)
     dets = detection.Detections.load(det_file)
     rig = CameraRig.load(calibration, np.asarray(meta.get('sensor_offsets', dets.sensor_offsets), dtype=float))
-    framemap = make_framemap(dets.n_frames, meta.get('frame_offsets'), meta.get('time_files'),
-                             meta.get('time_base_file'), meta.get('interpolate', True))
+    framemap = make_framemap(dets.n_frames, meta.get('frame_offsets'), time_files, time_base_file,
+                             meta.get('interpolate', True))
     source = ObservationSource(dets, rig, framemap, n_cpu=n_cpu, progress=progress)
 
     model_source = None if isinstance(model, ObjectModel) else decode_path(model)
@@ -205,15 +218,18 @@ def replace_model(poses, model, out=None, use_old_poses=True, detections=None, c
     for key in ('pose_opts', 'tracking_opts', 'detection_opts'):
         meta.pop(key, None)
     # Comment headers. The videos are not read here: their entries are taken over from the existing result.
-    old_header = old.header or {f'dep-file_video{i}': v for i, v in enumerate(meta.get('videos') or [])}
-    video_entries = {k: v for k, v in old_header.items() if k.startswith('dep-') and k.split('_', 1)[-1].startswith(
-        'video')}
+    if old.header:
+        video_entries = provenance.move_entries(
+            {k: v for k, v in old.header.items() if k.startswith('dep-') and k.split('_', 1)[-1].startswith('video')},
+            old_folder, here)
+    else:
+        video_entries = {f'dep-file_video{i}': v for i, v in enumerate(meta.get('videos') or [])}
     _save_model(model_obj, files.model, calibration, model_source, carry=video_entries)
     header = provenance.make_header({'calibration': calibration, 'model': files.model, 'detections': det_file},
-                                    carry=video_entries)
+                                    carry=video_entries, relative_to=here)
     meta.update({'versions': provenance.versions(),
-                 'calibration': encode_path(calibration), 'calibration_sha256': header['dep-hash_calibration'],
-                 'detections': encode_path(det_file), 'model': encode_path(files.model),
+                 'calibration': encode_path(calibration, here), 'calibration_sha256': header['dep-hash_calibration'],
+                 'detections': encode_path(det_file, here), 'model': encode_path(files.model, here),
                  'model_replaced': {'leds_in_common': int(n_common), 'old_poses_used': init is not None}})
     result = tracker.track(source, model_obj, old.fridx, p_opts, t_opts, n_cpu=n_cpu, progress=progress, meta=meta,
                            init=init)
@@ -262,4 +278,4 @@ def _save_model(model, model_file, calibration, model_source=None, sized=None, c
     deps = {'calibration': calibration}
     if model_source is not None and model_source != model_file:
         deps['model_source'] = model_source
-    model.save(model_file, provenance.make_header(deps, sized, carry=carry))
+    model.save(model_file, provenance.make_header(deps, sized, carry=carry, relative_to=Path(model_file).parent))

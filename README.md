@@ -149,16 +149,32 @@ in the format of `bbo.header`:
 # generator_commit: 22e3466               (if run from a git checkout; "+modified": uncommitted changes)
 # dep-file_calibration: {storage}/.../multicam_calibration.yml
 # dep-hash_calibration: 2356bdfe...       (sha256 of the file)
-# dep-file_model: ...                     (pose files: model and detections they were made from, with hash)
+# dep-file_model: ./PREFIX_model.yml      (pose files: model and detections they were made from, with hash)
 # dep-file_video0: {storage}/.../cam1.ccv
 # dep-size_video0: 1117149459268          (videos are too large to be hashed: size in bytes)
-# header_version: 0.1
+# header_version: 0.2
 ```
 
 Paths are encoded with `bbo.path_management`. `bbo.header.check_header(file)` checks that the files a result was
 made from are still the same, and warns if the file was written by another version (or commit) of multitrackpy
 than the one installed. The header holds no date, so the same run gives the same files. `_poses.yml`
 additionally lists the versions of the packages involved (`meta: versions`).
+
+### Moving results
+
+Files in the folder of the result are named relative to it (`./PREFIX_model.yml`), in the headers and in
+`_poses.yml`. So model and pose files do not depend on where they were written, and can be moved, e.g. from a
+temporary result folder into a git repository, if
+
+- they are moved together, and
+- they keep their names (choose the prefix when running, not afterwards).
+
+Everything else is named by its full (encoded) path and should be at its final place when the tracking runs: the
+videos, the calibration, and the detections if they are not kept with the text files (`--detections_dir`, e.g. a
+folder on the storage, while model and poses go into a repository). A file that is not found at its recorded
+place is also accepted next to the result, under the same name, if it has the recorded hash; this way a calibration
+that was moved can be copied along. `check_header` raises `bbo.header.MissingDependencyError` for a file that is
+not found, and another `DependencyError` for one that has changed.
 
 To read the pose table with other tools, skip the comment lines: `pandas.read_csv(file, sep='\t', comment='#')`,
 `numpy.loadtxt(file, skiprows=..., delimiter='\t')`, in MATLAB
