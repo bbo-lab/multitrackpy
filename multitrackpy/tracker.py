@@ -181,19 +181,30 @@ def resolve_ambiguities(solutions, fridxs, model_points, tracking_opts=None):
                 status[i] = STATUS_RESOLVED
                 anchor = i
 
-    # Poses that fit to neither neighbor
+    idx, sel = np.arange(n), np.maximum(selected, 0)
     decided = np.flatnonzero(selected >= 0)
-    for j, i in enumerate(decided):
-        far = []
+    flags[decided[find_jumps(fridxs, s.R[idx, sel], s.t[idx, sel], model_points, decided, o)]] |= FLAG_JUMP
+    return selected, status, flags
+
+
+def find_jumps(fridxs, R, t, model_points, decided, tracking_opts=None, only=None):
+    """Poses that fit to neither neighbor: far from both the previous and the next pose.
+
+    R, t: one pose per frame of fridxs. decided: increasing positions of the frames that have a pose. only: look at
+    these elements of decided (default: all). Returns a bool per element of decided."""
+    o = _tracking_opts(tracking_opts)
+    jumps = np.zeros(len(decided), dtype=bool)
+    for j in range(len(decided)) if only is None else only:
+        i, far = decided[j], []
         for jj in (j - 1, j + 1):
             if 0 <= jj < len(decided):
                 i2 = decided[jj]
-                gap = int(fridxs[i2] - fridxs[i])
-                if abs(gap) <= o['prior_max_gap']:
-                    far.append(distance(i, selected[i], i2, selected[i2]) > limit(gap))
-        if len(far) == 2 and all(far):
-            flags[i] |= FLAG_JUMP
-    return selected, status, flags
+                gap = abs(int(fridxs[i2] - fridxs[i]))
+                if gap <= o['prior_max_gap']:
+                    far.append(max_displacement(model_points, R[i], t[i], R[i2], t[i2]) >
+                               o['max_step_base'] + o['max_step'] * gap)
+        jumps[j] = len(far) == 2 and all(far)
+    return jumps
 
 
 def track(source, model, fridxs=None, pose_opts=None, tracking_opts=None, n_cpu=1, progress=True, meta=None,

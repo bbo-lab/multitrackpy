@@ -14,14 +14,14 @@ from pathlib import Path
 
 import numpy as np
 
-from multitrackpy import detection, methods, modelbuilder, naming, options, provenance, tracker
+from multitrackpy import corrections as corr, detection, methods, modelbuilder, naming, options, provenance, tracker
 from multitrackpy.cameras import CameraRig
 from multitrackpy.objectmodel import ObjectModel
 from multitrackpy.observations import ObservationSource
 from multitrackpy.paths import decode_path, encode_path, move_path
 from multitrackpy.pose import get_default_pose_opts
 from multitrackpy.progress import message
-from multitrackpy.results import TrackingResult
+from multitrackpy.results import STATUS_MANUAL, TrackingResult
 from multitrackpy.timing import make_framemap
 
 logger = logging.getLogger(__name__)
@@ -118,6 +118,7 @@ def run(calibration, videos, out, model=None, frame_offsets=None, time_files=Non
     else:
         model_source = decode_path(model)
         model_obj = ObjectModel.load(model_source)
+    corrected = _carry_corrections(files.poses, files.poses, model_obj)
     video_deps = {f'video{i}': v for i, v in enumerate(videos)}
     _save_model(model_obj, files.model, calibration, model_source, sized=video_deps)
     message(progress, f"Object model with {model_obj.n_leds} LEDs ({model_obj.info.get('source', 'supplied')}), "
@@ -149,6 +150,7 @@ def run(calibration, videos, out, model=None, frame_offsets=None, time_files=Non
     method_opts = {'pose_opts': pose_opts, 'tracking_opts': tracking_opts, 'legacy_opts': legacy_opts}
     result = method.track(recording, model_obj, fridxs, method_opts, n_cpu=n_cpu, progress=progress, meta=meta)
     result.header = header
+    _apply_corrections(result, corrected, files.poses, rig, recording.source, progress)
     result.save(files.poses, output_opts)
     for line in [result.summary()] + method.summary(result) + [f"Saved {files.poses}"]:
         message(progress, line)
@@ -182,27 +184,20 @@ def replace_model(poses, model, out=None, use_old_poses=True, detections=None, c
         raise ValueError(f"{poses} is not named like {naming.tracking_file('<prefix>').name}")
     files = OutputFiles.for_prefix(naming.prefix_of(poses) if out is None else out)
 
+    model_source = None if isinstance(model, ObjectModel) else decode_path(model)
+    model_obj = model if model_source is None else ObjectModel.load(model_source)
+    corrected = _carry_corrections(poses, files.poses, model_obj)
+
     # Files that the existing result names: relative to its folder, or moved next to it
-    old_header, old_folder, here = old.header or {}, poses.parent, files.poses.parent
-    det_file = decode_path(detections) if detections is not None else provenance.find(
-        poses, meta['detections'], old_header.get('dep-hash_detections'))
-    calibration = decode_path(calibration) if calibration is not None else provenance.find(
-        poses, meta['calibration'], meta.get('calibration_sha256'))
-    time_files = [decode_path(v, old_folder) for v in meta['time_files']] if meta.get('time_files') else None
-    time_base_file = decode_path(meta['time_base_file'], old_folder) if meta.get('time_base_file') else None
+    old_folder, here = poses.parent, files.poses.parent
+    calibration, det_file, dets, rig, framemap = _open_recording(old, poses, detections, calibration)
     for key in ('videos', 'time_files'):
         if meta.get(key):
             meta[key] = [move_path(v, old_folder, here) for v in meta[key]]
     if meta.get('time_base_file'):
         meta['time_base_file'] = move_path(meta['time_base_file'], old_folder, here)
-    dets = detection.Detections.load(det_file)
-    rig = CameraRig.load(calibration, np.asarray(meta.get('sensor_offsets', dets.sensor_offsets), dtype=float))
-    framemap = make_framemap(dets.n_frames, meta.get('frame_offsets'), time_files, time_base_file,
-                             meta.get('interpolate', True))
     source = ObservationSource(dets, rig, framemap, n_cpu=n_cpu, progress=progress)
 
-    model_source = None if isinstance(model, ObjectModel) else decode_path(model)
-    model_obj = model if model_source is None else ObjectModel.load(model_source)
     init, n_common = None, 0
     if use_old_poses:
         init, n_common = tracker.transfer_poses(old, model_obj)
@@ -235,13 +230,117 @@ def replace_model(poses, model, out=None, use_old_poses=True, detections=None, c
                            init=init)
     result.header = header
     result.output_opts = old.output_opts  # same table layout and decimal digits as before, unless changed
+    _apply_corrections(result, corrected, files.poses, rig, source, progress)
     result.save(files.poses, output_opts)
     message(progress, result.summary())
     message(progress, f"Saved {files.poses}")
     return result
 
 
+def apply_corrections(poses, track_around=0, detections=None, calibration=None, progress=True):
+    """Puts the corrections file of a result (PREFIX_corrections.csv, see corrections.py) into its poses, e.g. after
+    the file was edited. No video is read.
+
+    poses: the result (<prefix>_transformation_tracking_leds_to_camera_system.yml); it is written again.
+    track_around: follow the pose of each corrected frame for up to this many frames in both directions, where the
+        poses there do not agree with it (0: change the corrected frames only).
+    detections, calibration: files to use if they are no longer where the result says.
+
+    Frames that are marked as set by hand but are no longer in the file are tracked again. (Frames that were
+    rejected cannot be told from failed ones: those stay without pose.) Returns the results.TrackingResult.
+    """
+    poses = decode_path(poses).with_suffix('.yml')
+    file = corr.corrections_file(naming.prefix_of(poses))
+    if not file.is_file():
+        raise FileNotFoundError(f"{file} not found: there are no corrections for {poses.name}")
+    result, corrected = TrackingResult.load(poses), corr.load(file)
+    _, _, dets, rig, framemap = _open_recording(result, poses, detections, calibration)
+    solver = corr.solver_of(result, rig)
+    source = None if dets is None else corr.FrameBlobs(dets, rig, framemap)
+    if source is not None:
+        for fridx in result.fridx[result.status == STATUS_MANUAL].tolist():
+            if fridx not in corrected:
+                corr.track_again(result, fridx, solver, source)
+    failed = corr.apply(result, corrected, solver, source)
+    n_followed = 0
+    if track_around > 0:
+        if source is None:
+            raise ValueError("Tracking around corrections needs the detections")
+        for fridx, c in sorted(corrected.items()):
+            if c.action != corr.REJECT and fridx not in failed:
+                changes = corr.track_around(result, fridx, solver, source, track_around, keep=corrected)
+                corr.set_poses(result, changes)
+                n_followed += len(changes)
+    result.header = corr.add_to_header(result.header, file)
+    result.save(poses)
+    message(progress, f"{len(corrected) - len(failed)} of {len(corrected)} corrections applied"
+                      + (f", {n_followed} frames around them tracked again" if track_around > 0 else ''))
+    for fridx, reason in failed.items():
+        message(progress, f"Frame {fridx} not corrected: {reason}")
+    message(progress, result.summary())
+    message(progress, f"Saved {poses}")
+    return result
+
+
 # ---------------------------------------------------------------------------------------------------------------------
+def _open_recording(result, poses, detections=None, calibration=None):
+    """What an existing result was made from, except for the videos: (calibration file, detections file, detections,
+    rig, frame map). poses: its main file. detections, calibration: files to use instead of those it names. The
+    detections are None if the result was made without."""
+    meta, header, folder = result.meta, result.header or {}, poses.parent
+    calibration = decode_path(calibration) if calibration is not None else provenance.find(
+        poses, meta['calibration'], meta.get('calibration_sha256'))
+    det_file = dets = framemap = None
+    if detections is not None:
+        det_file = decode_path(detections)
+    elif meta.get('detections'):
+        det_file = provenance.find(poses, meta['detections'], header.get('dep-hash_detections'))
+    offsets = meta.get('sensor_offsets')
+    if det_file is not None:
+        dets = detection.Detections.load(det_file)
+        offsets = dets.sensor_offsets if offsets is None else offsets
+        time_files = [decode_path(v, folder) for v in meta['time_files']] if meta.get('time_files') else None
+        time_base_file = decode_path(meta['time_base_file'], folder) if meta.get('time_base_file') else None
+        framemap = make_framemap(dets.n_frames, meta.get('frame_offsets'), time_files, time_base_file,
+                                 meta.get('interpolate', True))
+    rig = CameraRig.load(calibration, None if offsets is None else np.asarray(offsets, dtype=float))
+    return calibration, det_file, dets, rig, framemap
+
+
+def _carry_corrections(old_poses, new_poses, new_model):
+    """The corrections of an existing result, for tracking again with new_model: {} if there are none. To be called
+    before anything is written, because the LEDs of the existing result are needed."""
+    old_prefix, new_prefix = naming.prefix_of(old_poses), naming.prefix_of(new_poses)
+    file, target = corr.corrections_file(old_prefix), corr.corrections_file(new_prefix)
+    if target != file and target.is_file():
+        raise ValueError(f"{target} exists already: it belongs to the result that would be replaced. Remove it, or "
+                         f"use another output prefix.")
+    corrected = corr.load(file)
+    if not corrected:
+        return {}
+    leds = naming.object_file(old_prefix, naming.LEDS)
+    if not leds.is_file():
+        raise ValueError(f"{file} belongs to the LEDs in {leds.name}, which is missing. Move the corrections away to "
+                         f"track without them.")
+    try:
+        corrected, n_lost = corr.transform(corrected, ObjectModel.load(leds), new_model)
+    except ValueError as e:
+        raise ValueError(f"{file} cannot be used with the new LEDs: {e}. Move the corrections away to track without "
+                         f"them.")
+    if n_lost:
+        logger.warning(f"{n_lost} marks of {file.name} are on LEDs that the new model does not have: left out")
+    return corrected
+
+
+def _apply_corrections(result, corrected, poses, rig, source, progress):
+    """Puts corrections into a new result, and writes them next to it."""
+    if not corrected:
+        return
+    failed = corr.apply(result, corrected, corr.solver_of(result, rig), source)
+    file = corr.save_next_to(naming.prefix_of(poses), corrected, result)
+    message(progress, f"{len(corrected) - len(failed)} of {len(corrected)} corrections applied ({file.name})")
+
+
 def _warn_if_too_few_cores(n_cpu):
     if hasattr(os, 'sched_getaffinity') and n_cpu > len(os.sched_getaffinity(0)):
         logger.warning(f"n_cpu is {n_cpu}, but this process may only use {len(os.sched_getaffinity(0))} CPU core(s) "
