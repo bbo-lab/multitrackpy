@@ -14,6 +14,7 @@ MAX_LABELS = 60
 class VideoView(QtWidgets.QWidget):
     hovered = QtCore.Signal(str)  # text for the status bar
     clicked = QtCore.Signal(int, float, float, object)  # camera, x, y (pixels of the video), mouse event
+    closed = QtCore.Signal(object)  # this view
 
     def __init__(self, session, display, i_cam, parent=None):
         super().__init__(parent)
@@ -72,6 +73,11 @@ class VideoView(QtWidgets.QWidget):
         self.graphics.scene().sigMouseMoved.connect(self._on_hover)
         self.graphics.scene().sigMouseClicked.connect(self._on_click)
         display.changed.connect(self.update_overlays)
+
+    def closeEvent(self, event):
+        """Also called when the subwindow is closed."""
+        self.closed.emit(self)
+        super().closeEvent(event)
 
     # -----------------------------------------------------------------------------------------------------------------
     def set_frame(self, fridx):

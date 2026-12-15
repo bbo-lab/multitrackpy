@@ -296,11 +296,83 @@ def test_main_window(screenshots=None):
         assert len(window.video_views) == 5 and window.video_views[-1].fridx == 61
         window.tile()
         shot('3_follow')
+        # Closing single views, and going on with the others
+        n_3d = len(window.views_3d)
+        window.add_3d_view()
+        app.processEvents()
+        for widget in [window.video_views[0]] + window.views_3d[-1:]:
+            next(s for s in window.mdi.subWindowList() if s.widget() is widget).close()
+        for _ in range(3):
+            app.processEvents()
+        assert len(window.video_views) == 4 and len(window.views_3d) == n_3d
+        window.set_frame(62)
+        display.set_shown((sc.SYSTEM, 'world'), 'video', False)
+        assert all(v.fridx == 62 for v in window.video_views + window.views_3d)
         assert window.open(main)
         app.processEvents()
         assert len(window.video_views) == 4 and len(window.mdi.subWindowList()) == 5
         window.close()
         app.processEvents()
+
+
+def test_3d_view_drawing(screenshots=None):
+    """What the 3d view draws, into an off-screen plotter: Qt's offscreen platform has no OpenGL, so the embedding
+    into the window is not tested here."""
+    if not HAVE_GUI:
+        return
+    from multitrackpy import scene as sc
+    from multitrackpy.gui import view3d
+    from multitrackpy.gui.display import Display, VIEW_3D
+    from multitrackpy.gui.session import Session
+    if view3d.available() is not None:
+        print("PyVista is not installed: skipped")
+        return
+    import pyvista as pv
+    app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+    with tempfile.TemporaryDirectory() as tmp:
+        main, rig, result = write_result(tmp)
+        session = Session(main)
+        for i_cam in range(4):
+            session.set_image_size(i_cam, 1440, 1080)
+        display = Display(session.scene)
+        view = view3d.View3D(session, display)
+        view.plotter.close()
+        view.plotter = pv.Plotter(off_screen=True, window_size=(900, 700))
+        view._drawn, view._first = {}, True
+        assert view.base.currentText() == 'world'  # the default, if it is defined
+        view.set_frame(40)
+
+        def drawn(key):
+            return any(name.startswith('/'.join(key) + '/') for name in view._drawn)
+
+        def center(key):
+            return np.array(view.plotter.actors['/'.join(key) + '/0'].center)
+
+        leds, trajectory = (sc.OBJECT, 'leds'), (sc.OBJECT_TRAJECTORY, 'leds')
+        assert drawn(leds) and drawn((sc.CAMERAS, sc.POSITIONS)) and not drawn(trajectory)
+        assert view.plotter.camera.distance < 100  # starts with the plane and the head, not with the far cameras
+        in_world = session.scene.geometry(leds, 'world', 40)[0]['xyz']
+        assert np.allclose(center(leds), (in_world.min(axis=0) + in_world.max(axis=0)) / 2, atol=1e-3)
+        for key in (trajectory, (sc.SYSTEM, 'anat'), (sc.CAMERAS, sc.FIELDS_OF_VIEW)):
+            display.set_shown(key, VIEW_3D, True)
+            assert drawn(key)
+        if screenshots is not None:
+            view.plotter.screenshot(str(Path(screenshots) / "5_3d.png"))
+        distance = view.plotter.camera.distance
+        view.set_frame(60)
+        assert view.plotter.camera.distance == distance and not np.allclose(center(leds), in_world.mean(axis=0), atol=0.1)
+        view.set_frame(7)  # no pose: the head disappears, trajectory and plane stay
+        assert not drawn(leds) and not drawn((sc.SYSTEM, 'anat')) and drawn(trajectory) and drawn((sc.OBJECT, 'xyplane'))
+        assert not any(name.startswith('object/leds') for name in view.plotter.actors)
+        view.set_frame(60)
+        view.base.setCurrentText('anat')  # the head stands still, so it has no trajectory
+        before = center(leds)
+        view.set_frame(80)
+        assert np.allclose(center(leds), before, atol=1e-3) and not drawn(trajectory)
+        view.grid.setChecked(True), view.grid.setChecked(False)
+        view.close()
+        app.processEvents()
+        display.set_shown(leds, VIEW_3D, False)  # a closed view does not listen any more
 
 
 def test_marking_in_the_window(screenshots=None):
@@ -405,5 +477,5 @@ def test_marking_in_the_window(screenshots=None):
 if __name__ == '__main__':
     for name, fun in list(globals().items()):
         if name.startswith('test_'):
-            fun(*sys.argv[1:2]) if 'window' in name else fun()
+            fun(*sys.argv[1:2]) if 'window' in name or '3d' in name else fun()
             print(f"{name}: ok")

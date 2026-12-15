@@ -197,8 +197,6 @@ class MainWindow(QtWidgets.QMainWindow):
     def close_session(self):
         for sub in self.mdi.subWindowList():
             sub.close()
-        for view in self.views_3d:
-            view.close_view()
         self.video_views, self.views_3d = [], []
         if self.source is not None:
             self.source.close()
@@ -296,6 +294,11 @@ class MainWindow(QtWidgets.QMainWindow):
         sub.show()
         return sub
 
+    def _on_view_closed(self, view):
+        for views in (self.video_views, self.views_3d):
+            if view in views:
+                views.remove(view)
+
     def add_video_view(self, i_cam):
         if self.session is None:
             return
@@ -303,7 +306,7 @@ class MainWindow(QtWidgets.QMainWindow):
         view.hovered.connect(self.statusBar().showMessage)
         view.clicked.connect(self._on_video_click)
         view.set_marking(self.marking)
-        view.destroyed.connect(lambda obj=None, v=view: v in self.video_views and self.video_views.remove(v))
+        view.closed.connect(self._on_view_closed)
         self.video_views.append(view)
         name = self.session.videos[i_cam].name if i_cam < len(self.session.videos) else ''
         self._subwindow(view, f"Camera {i_cam + 1}  {name}")
@@ -323,7 +326,7 @@ class MainWindow(QtWidgets.QMainWindow):
             self._subwindow(label, "3d")
             return
         view = view3d.View3D(self.session, self.display)
-        view.destroyed.connect(lambda obj=None, v=view: v in self.views_3d and self.views_3d.remove(v))
+        view.closed.connect(self._on_view_closed)
         self.views_3d.append(view)
         self._subwindow(view, "3d")
         if self.fridx >= 0:

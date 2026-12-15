@@ -4,6 +4,7 @@ from PySide6 import QtCore, QtWidgets
 
 from multitrackpy.gui.display import AXIS_COLORS, VIEW_3D
 from multitrackpy.naming import CAMERA_SYSTEM, WORLD
+from multitrackpy.scene import CAMERAS
 
 
 def available():
@@ -30,8 +31,11 @@ def _polyline_segments(xyz):
 
 
 class View3D(QtWidgets.QWidget):
+    closed = QtCore.Signal(object)  # this view
+
     def __init__(self, session, display, parent=None):
         super().__init__(parent)
+        self._closed = False
         from pyvistaqt import QtInteractor
         self.session, self.display = session, display
         self.fridx = 0
@@ -56,7 +60,7 @@ class View3D(QtWidgets.QWidget):
 
         self.plotter = QtInteractor(self)
         self.plotter.set_background('#202124')
-        self.plotter.add_axes()
+        self.plotter.add_axes(color='white')
         layout = QtWidgets.QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(0)
@@ -83,7 +87,8 @@ class View3D(QtWidgets.QWidget):
 
     def _on_grid(self, on):
         if on:
-            self.plotter.show_grid(color='#9aa0a6')
+            self.plotter.show_grid(color='#9aa0a6', font_size=9, n_xlabels=4, n_ylabels=4, n_zlabels=3,
+                                   xtitle='x', ytitle='y', ztitle='z')
         else:
             self.plotter.remove_bounds_axes()
         self.plotter.render()
@@ -110,10 +115,23 @@ class View3D(QtWidgets.QWidget):
             if self._drawn.get(name) != stamp:
                 self._draw(name, prim, color, stamp)
         if self._first and self._drawn:
-            self.plotter.view_isometric()
-            self.plotter.reset_camera()
+            self.plotter.view_isometric(render=False)
+            self.plotter.camera.is_set = True  # else PyVista shows everything again with the next rendering
+            self.plotter.reset_camera(bounds=self._content_bounds(wanted), render=False)
             self._first = False
         self.plotter.render()
+
+    @staticmethod
+    def _content_bounds(wanted):
+        """Bounds of what is drawn apart from the cameras, which are far away and would make the rest tiny. None
+        (everything) if there is nothing else."""
+        xyz = [np.asarray(prim['xyz'], dtype=float).reshape(-1, 3) for name, (prim, _, _) in wanted.items()
+               if not name.startswith(CAMERAS + '/')]
+        xyz = np.concatenate(xyz) if xyz else np.zeros((0, 3))
+        xyz = xyz[np.all(np.isfinite(xyz), axis=1)]
+        if len(xyz) == 0 or not np.any(np.ptp(xyz, axis=0) > 0):
+            return None
+        return np.stack((xyz.min(axis=0), xyz.max(axis=0)), axis=1).ravel().tolist()
 
     def _mesh(self, name, mesh, stamp, **kwargs):
         self.plotter.add_mesh(mesh, name=name, reset_camera=False, render=False, **kwargs)
@@ -149,5 +167,11 @@ class View3D(QtWidgets.QWidget):
             faces = np.concatenate(([len(xyz)], np.arange(len(xyz))))
             self._mesh(name, pv.PolyData(xyz, faces=faces), stamp, color=rgb, opacity=0.25, show_edges=True)
 
-    def close_view(self):
-        self.plotter.close()
+    def closeEvent(self, event):
+        """Also called when the subwindow is closed. VTK has to be shut down before Qt deletes the widget."""
+        if not self._closed:
+            self._closed = True
+            self.display.changed.disconnect(self._on_display)
+            self.plotter.close()
+            self.closed.emit(self)
+        super().closeEvent(event)
