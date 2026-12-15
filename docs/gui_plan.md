@@ -33,10 +33,14 @@ are written so that it can read them.)
 
 | Transformation | Time | Found by | File |
 |---|---|---|---|
-| `tracking_leds` → `camera_system` | dynamic (per frame) | tracking | `PREFIX_poses.yml` (+ `.csv`) |
-| `camera_system` → `world` | fixed | marking an xy plane | `PREFIX_object_xyplane.yml` |
-| `tracking_leds` → `anat` | fixed | marking eyes and nose | `PREFIX_object_anatomy.yml` |
+| `tracking_leds` → `camera_system` | dynamic (per frame) | tracking | `PREFIX_transformation_tracking_leds_to_camera_system.yml` (+ `.csv`) |
+| `camera_system` → `world` | fixed | a rule, applied to the object `xyplane` | `PREFIX_transformation_camera_system_to_world.yml` |
+| `tracking_leds` → `anat` | fixed | a rule, applied to the object `anatomy` | `PREFIX_transformation_tracking_leds_to_anat.yml` |
 
+- **Objects and transformations are separate files** (`naming.py`): `PREFIX_object_NAME.yml` holds points and
+  nothing else, `PREFIX_transformation_FROM_to_TO.yml` holds a transformation and names what it was made from.
+  The LEDs are `PREFIX_object_leds.yml`; the poses hold no copy of them.
+- `transformations.chain` gives the transformation between any two of the four systems, per frame where needed.
 - The job of **tracking** is to find the LEDs in `tracking_leds` and the transformation `tracking_leds` → `camera_system`.
 - The job of the **GUI** is to let the user mark objects in either of these two systems.
 - **Nothing is stored in `world` or `anat`.** These two depend on rules and manual adjustment and can change
@@ -71,16 +75,17 @@ gui = ["PySide6>=6.6,<7", "pyqtgraph>=0.13.7,<0.15", "pyvista", "pyvistaqt"]
 multitrackpy-gui = "multitrackpy.gui.app:main"
 ```
 
-Start: `multitrackpy-gui [PREFIX_poses.yml]` or `python -m multitrackpy.gui`.
+Start: `multitrackpy-gui [RESULT]` or `python -m multitrackpy.gui`.
 
 To check first, because it is the least certain part: a VTK render window inside an MDI subwindow (several of
 them, resized, maximized, closed and reopened) on the lab's Linux and Windows computers.
 
 ## What is opened
 
-A **result**: `PREFIX_poses.yml` (the csv is accepted, too). From it the program finds the model, the calibration,
-the videos, the detections, the frame map and the marked objects `PREFIX_object_*.yml`, also after the text files
-were moved. What is not found is asked for once and remembered per computer (not in the result files).
+A **result**: `PREFIX_transformation_tracking_leds_to_camera_system.yml` (any other file with the same prefix is
+accepted, too). From it the program finds the calibration, the videos, the detections, the frame map, and all
+objects `PREFIX_object_*.yml` and transformations `PREFIX_transformation_*.yml`, also after the text files were
+moved. What is not found is asked for once and remembered per computer (not in the result files).
 
 | Missing | Effect |
 |---|---|
@@ -200,16 +205,16 @@ v Cameras
 ## Marked objects
 
 An object is a set of named points in a coordinate system. The **LEDs are an object like any other**: fixed in
-time, in `tracking_leds` (which they define), only found by tracking instead of by clicks. The model file
-`PREFIX_model.yml` is therefore written in the same format as marked objects (kind `leds`, no marks table, struts
-in addition), and everything that lists, shows or reads objects treats it the same way.
+time, in `tracking_leds` (which they define), only found by tracking instead of by clicks. They are stored as
+`PREFIX_object_leds.yml`, in the same format as marked objects (kind `leds`, no marks table, struts in addition),
+and everything that lists, shows or reads objects treats them the same way.
 
 A marked object is created by the user, who says
 
 - its **name**,
 - the **coordinate system** it lives in: `camera_system` or `tracking_leds`,
 - whether it is **fixed in time or dynamic**,
-- optionally a **kind** that gives it predefined points and makes it define a coordinate system.
+- optionally a **kind** that gives it predefined points and says which coordinate system is made from it.
 
 A **click** is: *point NAME, seen by camera C at frame F, at pixel (x, y)*. How clicks become points:
 
@@ -221,14 +226,15 @@ A **click** is: *point NAME, seen by camera C at frame F, at pixel (x, y)*. How 
 Points are solved as the point closest to all rays; every click gets back its distance from the reprojected point,
 so a wrong click shows as a large error. Clicks at frames without pose are kept but not used for `tracking_leds`.
 
-Kinds that define a coordinate system (both fixed in time):
+Kinds that a coordinate system is made from (both fixed in time). The object is the measurement, the
+transformation is a rule applied to it and a file of its own, so a rule can change without the object changing:
 
-| Kind | Lives in | Points | Defines |
+| Kind | Lives in | Points | Transformation made from it |
 |---|---|---|---|
 | `xyplane` | `camera_system` | any number ≥ 3, not on a line | `camera_system` → `world`: z is the normal of the plane fitted to all points, pointing up (to the side of the cameras); the origin is the first point; x points from the first to the second point; y = z × x. |
 | `anatomy` | `tracking_leds` | `eye_left`, `eye_right`, `nose`; further points as needed | `tracking_leds` → `anat` (FLU): origin between the eyes; pre-forward from there to the nose; pre-up perpendicular to pre-forward and the line between the eyes; left perpendicular to both; forward and up are pre-forward and pre-up turned around left by the pitch offset. |
 
-**Pitch offset** of `anatomy`: asked for directly when the object is created, with the options
+**Pitch offset** of `anat`: asked for directly when an `anatomy` object is created, with the options
 
 | Choice | Offset |
 |---|---|
@@ -238,9 +244,10 @@ Kinds that define a coordinate system (both fixed in time):
 | custom | an angle to enter |
 
 A positive value pitches the anatomical axes up: forward then points above the line from the eyes to the nose.
-The choice and the angle are stored in the object file (`rule: {pitch_offset: rat, pitch_offset_deg: 30.0}`) and
-are part of the stored transformation. It can be changed later in the object's properties; the transformation and
-everything drawn from it follow at once.
+The choice and the angle belong to the transformation, not to the points, and are stored in
+`PREFIX_transformation_tracking_leds_to_anat.yml` (`rule: {pitch_offset: rat, pitch_offset_deg: 30.0}`). They can
+be changed later in the properties of `anat`; only the transformation file is written again, and everything drawn
+from it follows at once.
 
 ### Marking in the GUI
 
@@ -255,20 +262,26 @@ everything drawn from it follow at once.
 
 ### Files
 
-Next to the pose files, one object per yml file, which is the main file and refers to its tables:
+All files of a result share its prefix and folder. The yml file is the main file and refers to its tables:
 
 ```
-PREFIX_object_NAME.yml          name, kind, coordinate_system, time (fixed / dynamic), unit, rule, point_names,
-                                points (fixed objects: coords, n_views, errors), transformation (from, to, R, t)
+PREFIX_object_NAME.yml          name, kind, coordinate_system, time (fixed / dynamic), unit, point_names,
+                                points (fixed objects: coords, n_views, errors)
 PREFIX_object_NAME_marks.csv    the clicks:  point  fridx  camera  x  y  used  pixel_error
 PREFIX_object_NAME_points.csv   dynamic objects only:  fridx  point  x  y  z  n_views  pixel_error
+
+PREFIX_transformation_FROM_to_TO.yml    from, to, time; fixed: R, t, rule, made_from (the object);
+                                        dynamic (the poses): its tables, columns, options, sources
 ```
 
-- The transformation and the points it comes from are in the same file, because they depend on each other.
-- Header: the calibration (hash), the marks table, and for objects in `tracking_leds` the pose table
-  (`./PREFIX_poses.csv`, hash): such an object is outdated when the poses change, and `check_header` says so.
-- `PREFIX_poses.yml` is the main file of the result. It now has a `transformation` entry (`from: tracking_leds`,
-  `to: camera_system`, `time: dynamic`, `table: PREFIX_poses.csv`), and results can be loaded by the yml.
+- Objects hold no transformation, transformations hold no points. A transformation names the object it was made
+  from in `made_from` and in its header (`./PREFIX_object_NAME.yml`, hash), so it is outdated when the object
+  changes, and `check_header` says so.
+- Header of an object: the calibration (hash), the marks table, and for objects in `tracking_leds` the pose table
+  (hash): such an object is outdated when the poses change.
+- Names of objects and coordinate systems are part of file names: no spaces, and not `object`, `transformation` or
+  `to` between underscores.
+- Files of versions before 3.0 (`PREFIX_model.yml`, `PREFIX_poses.*`) are not read.
 
 Using an object of another result (the xy plane of the same calibration, the anatomy of the same animal and head
 stage) is "import object": it copies the object's files to the current result and solves it there, for `tracking_leds`
@@ -293,7 +306,7 @@ PREFIX_corrections.csv    fridx  action  camera  led  x  y
 ```
 
 - A corrected frame gets the status `manual` (4; already in `results.py`), or `failed` if rejected.
-- `python -m multitrackpy.apply_corrections PREFIX_poses.yml` does the same without the GUI. Tracking again
+- `python -m multitrackpy.apply_corrections RESULT` does the same without the GUI. Tracking again
   (also `replace_model`) applies the corrections file if it is there, so corrections survive.
 - The header of the pose files names the corrections file (`./`, hash).
 

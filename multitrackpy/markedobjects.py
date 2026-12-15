@@ -1,70 +1,45 @@
-"""Marked objects: named points that were clicked in the videos, and what follows from them.
+"""Objects: named points in a coordinate system. Here: those that are marked by clicks in the videos.
 
-In terms of coordinate systems, tracking finds the LEDs in the system of the object model ("tracking_leds") and the
-transformation tracking_leds -> "camera_system" (the system of the calibration) for every frame. A marked object is a set
-of named points that lives in one of these two systems and is either
+Tracking finds the LEDs in their coordinate system (tracking_leds) and, for every frame, the transformation
+tracking_leds -> camera_system (the system of the calibration). A marked object is a set of named points that lives
+in one of these two systems and is either
 
  * fixed in time: every point is one position, solved from all of its clicks, whatever frames they were made in
-   (in tracking_leds, the clicks of many frames are averaged through the poses), or
+   (in tracking_leds, the clicks of many frames are brought together through the poses), or
  * dynamic: every frame with clicks gives its own positions.
 
-Two kinds of object additionally define a coordinate system, as a fixed transformation:
+Objects hold points and nothing else. Coordinate systems that follow from an object (world from an xy plane, anat
+from eyes and nose) are transformations, in files of their own (transformations.py). The kind of an object only
+says what it is meant for, and gives it its first points:
 
-    xyplane   points on a horizontal plane, in camera_system  ->  camera_system -> "world"  (frames.world_from_plane)
-    anatomy   eye_left, eye_right, nose, in tracking_leds          ->  tracking_leds -> "anat"        (frames.anatomy_from_eyes_nose)
+    points    any points
+    xyplane   points on a horizontal plane, fixed in camera_system
+    anatomy   eye_left, eye_right, nose (and further points), fixed in tracking_leds
+    leds      the LEDs: an object like the others, fixed in tracking_leds, but found by tracking instead of by clicks
+              and written by objectmodel.py (with struts, without marks)
 
-Points are always stored in the system they were marked in, never in world or anat: those two depend on rules and
-manual adjustment, and can change without any click changing.
+Files (see naming.py), all with a comment header that names the calibration and, for objects in tracking_leds, the
+poses:
 
-The LEDs themselves are such an object, too: named points, fixed in time, in tracking_leds. They are only found by
-tracking instead of by clicks. The object model (PREFIX_model.yml, objectmodel.py) is therefore stored in the same
-format, as an object of kind 'leds' without marks table, and read_points() reads both.
-
-Files, next to the poses (PREFIX_poses.yml) and moved together with them:
-
-    PREFIX_object_NAME.yml          the object: system, points, transformation; refers to the tables
+    PREFIX_object_NAME.yml          the object: kind, coordinate system, fixed or dynamic, points
     PREFIX_object_NAME_marks.csv    the clicks: point, fridx, camera, x, y (pixels of the video, 0-based)
     PREFIX_object_NAME_points.csv   dynamic objects only: fridx, point, x, y, z, n_views, pixel_error
-
-All start with a comment header (provenance.py) that names the calibration and, for objects in tracking_leds, the poses.
 """
 from dataclasses import dataclass, field
 from pathlib import Path
 
 import numpy as np
 
-from multitrackpy import frames, provenance, textio, triangulate
+from multitrackpy import naming, provenance, textio, triangulate
+from multitrackpy.naming import CAMERA_SYSTEM, TRACKING_LEDS
+from multitrackpy.objectmodel import KIND_LEDS, OBJECT_FORMAT as FORMAT
 
-CAMERA_SYSTEM = 'camera_system'
-TRACKING_LEDS = 'tracking_leds'
-WORLD = 'world'
-ANAT = 'anat'
-
-KIND_POINTS = 'points'  # just points
+KIND_POINTS = 'points'
 KIND_XYPLANE = 'xyplane'
 KIND_ANATOMY = 'anatomy'
 ANATOMY_POINTS = ('eye_left', 'eye_right', 'nose')
-# Pitch offset of the anatomical system (degrees), by species: what is called forward lies this much above the line
-# from the eyes to the nose. The choice is asked for when an anatomy object is created, and stored in its rule.
-PITCH_OFFSETS = {'none': 0.0, 'rat': 30.0, 'mouse': 40.0}
-PITCH_CUSTOM = 'custom'
-
-
-def anatomy_rule(pitch_offset='none', degrees=None):
-    """Rule of an anatomy object: pitch_offset is one of PITCH_OFFSETS, or 'custom' with the angle in degrees."""
-    if pitch_offset == PITCH_CUSTOM:
-        if degrees is None or not np.isfinite(degrees):
-            raise ValueError("A custom pitch offset needs its angle in degrees")
-    elif pitch_offset in PITCH_OFFSETS:
-        if degrees is not None and float(degrees) != PITCH_OFFSETS[pitch_offset]:
-            raise ValueError(f"Pitch offset '{pitch_offset}' is {PITCH_OFFSETS[pitch_offset]} degrees; use "
-                             f"'{PITCH_CUSTOM}' for {degrees}")
-        degrees = PITCH_OFFSETS[pitch_offset]
-    else:
-        raise ValueError(f"Pitch offset is one of {', '.join(PITCH_OFFSETS)}, {PITCH_CUSTOM}; not {pitch_offset!r}")
-    return {'pitch_offset': pitch_offset, 'pitch_offset_deg': float(degrees)}
-
-FORMAT = 'multitrackpy-object'
+# What a kind requires: (coordinate system, dynamic)
+_REQUIRED = {KIND_XYPLANE: (CAMERA_SYSTEM, False), KIND_ANATOMY: (TRACKING_LEDS, False)}
 
 
 @dataclass
@@ -74,7 +49,6 @@ class MarkedObject:
     dynamic: bool = False
     kind: str = KIND_POINTS
     point_names: list = field(default_factory=list)  # in the order in which the points were created
-    rule: dict = field(default_factory=dict)  # options of the kind; anatomy: see anatomy_rule()
     # The clicks, one row each
     click_point: np.ndarray = None  # (m,) index into point_names
     click_fridx: np.ndarray = None  # (m,)
@@ -84,16 +58,16 @@ class MarkedObject:
     solution: dict = None
 
     def __post_init__(self):
+        naming.object_file('x', self.name)  # checks the name
+        if self.name == naming.LEDS or self.kind == KIND_LEDS:
+            raise ValueError(f"The object '{naming.LEDS}' is the object model, it is not marked")
         if self.coordinate_system not in (CAMERA_SYSTEM, TRACKING_LEDS):
             raise ValueError(f"Objects live in {CAMERA_SYSTEM} or {TRACKING_LEDS}, not in {self.coordinate_system!r}")
         if self.kind not in (KIND_POINTS, KIND_XYPLANE, KIND_ANATOMY):
             raise ValueError(f"Unknown kind of object {self.kind!r}")
-        required = {KIND_XYPLANE: (CAMERA_SYSTEM, False), KIND_ANATOMY: (TRACKING_LEDS, False)}.get(self.kind)
-        if required is not None and (self.coordinate_system, self.dynamic) != required:
-            raise ValueError(f"An object of kind {self.kind} is fixed in time and lives in {required[0]}")
+        if self.kind in _REQUIRED and (self.coordinate_system, self.dynamic) != _REQUIRED[self.kind]:
+            raise ValueError(f"An object of kind {self.kind} is fixed in time and lives in {_REQUIRED[self.kind][0]}")
         if self.kind == KIND_ANATOMY:
-            self.rule = {**self.rule, **anatomy_rule(self.rule.get('pitch_offset', 'none'),
-                                                     self.rule.get('pitch_offset_deg'))}
             self.point_names = list(ANATOMY_POINTS) + [n for n in self.point_names if n not in ANATOMY_POINTS]
         if self.click_point is None:
             self.click_point, self.click_fridx = np.zeros(0, dtype=int), np.zeros(0, dtype=np.int64)
@@ -128,16 +102,15 @@ class MarkedObject:
 
     # -----------------------------------------------------------------------------------------------------------------
     def solve(self, rig, result=None):
-        """Computes the points, and the transformation if the object defines one, from the clicks.
+        """Computes the points from the clicks.
 
         rig: cameras.CameraRig of the recording. result: the TrackingResult, needed for objects in tracking_leds.
         Fills and returns self.solution:
             fixed objects:   'points' (n_points, 3), NaN if not solved; per point 'n_views', 'ray_distance' and
-                             'pixel_error' (rms over its clicks); per click 'click_pixel_error', 'click_used'
-            dynamic objects: 'fridx' (k,), 'points' (k, n_points, 3), 'n_views' and 'pixel_error' (k, n_points),
-                             and the same per click
-            'transformation': None, or {'from', 'to', 'R', 't'} with x_to = R @ x_from + t
-            'plane_distance' (xyplane): distance of each point from the fitted plane
+                             'pixel_error' (rms over its clicks)
+            dynamic objects: 'fridx' (k,), 'points' (k, n_points, 3), 'n_views', 'ray_distance' and 'pixel_error'
+                             (k, n_points)
+            both:            per click 'click_pixel_error' and 'click_used'
         """
         m, n_points = len(self.click_point), len(self.point_names)
         if self.coordinate_system == TRACKING_LEDS:
@@ -179,52 +152,37 @@ class MarkedObject:
                     pixel_error[i_frame, i_point] = rms(sol.pixel_error)
                     click_error[sel], click_used[sel] = sol.pixel_error, sol.used
 
-        solution = {'click_pixel_error': click_error, 'click_used': click_used, 'transformation': None}
+        solution = {'click_pixel_error': click_error, 'click_used': click_used}
         if self.dynamic:
             solution.update(fridx=frame_ids, points=points, n_views=n_views, ray_distance=ray_distance,
                             pixel_error=pixel_error)
         else:
             solution.update(points=points[0], n_views=n_views[0], ray_distance=ray_distance[0],
                             pixel_error=pixel_error[0])
-            solved = np.all(np.isfinite(points[0]), axis=1)
-            try:
-                if self.kind == KIND_XYPLANE and np.count_nonzero(solved) >= 3 and np.all(solved[:2]):
-                    frame, plane = frames.world_from_plane(points[0][solved], up=rig.centers.mean(axis=0))
-                    solution['transformation'] = {'from': CAMERA_SYSTEM, 'to': WORLD, 'R': frame.R, 't': frame.t}
-                    solution['plane_distance'] = np.full(n_points, np.nan)
-                    solution['plane_distance'][solved] = plane.distance
-                elif self.kind == KIND_ANATOMY and np.all(solved[:3]):
-                    frame = frames.anatomy_from_eyes_nose(*points[0][:3], np.deg2rad(self.rule['pitch_offset_deg']))
-                    solution['transformation'] = {'from': TRACKING_LEDS, 'to': ANAT, 'R': frame.R, 't': frame.t}
-            except ValueError as e:  # points that define no plane or no directions
-                solution['problem'] = str(e)
         self.solution = solution
         return solution
 
-    def transformation(self):
-        """frames.Frame of the coordinate system that the object defines, None if it defines none (yet)."""
-        tr = (self.solution or {}).get('transformation')
-        return None if tr is None else frames.Frame(tr['R'], tr['t'])
-
     # -----------------------------------------------------------------------------------------------------------------
-    def save(self, poses_file, rig, result=None):
-        """Writes the files of the object next to the pose files (see module docstring), solving it first.
+    def save(self, tracking_file, rig, result=None):
+        """Writes the files of the object next to the result (see module docstring), solving it first.
 
-        poses_file: PREFIX_poses.csv or .yml of the result that the object belongs to. Returns the name of the yml.
+        tracking_file: main file of the result that the object belongs to (naming.tracking_file), or any other file
+        with its prefix. Returns the name of the yml file of the object.
         """
         self.solve(rig, result)
         sol = self.solution
-        yml_file, marks_file, points_file = object_files(poses_file, self.name)
+        prefix = naming.prefix_of(tracking_file)
+        yml_file, marks_file, points_file = object_files(prefix, self.name)
         folder = yml_file.parent
-        # Sources: the calibration (as the poses name it), and the poses for objects that are solved through them
-        poses_csv = Path(poses_file).with_suffix('.csv')
+        # Sources: the calibration (as the result names it), and the poses for objects that are solved through them
+        poses_csv = naming.tracking_file(prefix).with_suffix('.csv')
         poses_header = (result.header if result is not None and result.header else
                         provenance.read_header(poses_csv) if poses_csv.is_file() else None) or {}
         carry = {k: v for k, v in poses_header.items() if k in ('dep-file_calibration', 'dep-hash_calibration')}
         marks_header = provenance.format_header(provenance.make_header(carry=carry, relative_to=folder))
         hashed = {'marks': marks_file}
         if self.coordinate_system == TRACKING_LEDS:
-            hashed['poses'] = poses_csv
+            hashed['tracking'] = poses_csv
 
         fmt_int, fmt_float = textio.format_int, textio.format_float
         names = np.array(self.point_names, dtype=str)
@@ -245,7 +203,6 @@ class MarkedObject:
             'coordinate_system': self.coordinate_system,
             'time': 'dynamic' if self.dynamic else 'fixed',
             'unit': None if result is None else result.model.unit,
-            'rule': self.rule,
             'point_names': list(self.point_names),
             'files': {'marks': marks_file.name},
             'columns': {
@@ -256,8 +213,8 @@ class MarkedObject:
         }
         if self.dynamic:
             info['files']['points'] = points_file.name
-            info['columns']['points'] = (f'one point per row, in {self.coordinate_system}: fridx, point, x, y, z, n_views '
-                                         f'(clicks used), pixel_error (rms over the clicks)')
+            info['columns']['points'] = (f'one point per row, in {self.coordinate_system}: fridx, point, x, y, z, '
+                                         f'n_views (clicks used), pixel_error (rms over the clicks)')
             i_frame, i_point = np.nonzero(sol['n_views'] > 0)
             textio.write_table(points_file, [
                 ('fridx', fmt_int(sol['fridx'][i_frame])), ('point', names[i_point] if len(i_point) else []),
@@ -272,32 +229,22 @@ class MarkedObject:
                 name: {'coords': None if not np.all(np.isfinite(sol['points'][i])) else
                        [round(float(v), 4) for v in sol['points'][i]],
                        'n_views': int(sol['n_views'][i]), 'ray_distance': number(sol['ray_distance'][i], 4),
-                       'pixel_error': number(sol['pixel_error'][i], 2),
-                       **({'plane_distance': number(sol['plane_distance'][i], 4)} if 'plane_distance' in sol else {})}
+                       'pixel_error': number(sol['pixel_error'][i], 2)}
                 for i, name in enumerate(self.point_names)}
-        tr = sol['transformation']
-        if tr is not None:
-            info['transformation'] = {
-                'from': tr['from'], 'to': tr['to'], 'time': 'fixed',
-                'convention': f"x_{tr['to']} = R @ x_{tr['from']} + t",
-                'R': np.round(tr['R'], 10), 't': np.round(tr['t'], 6),
-            }
-        if 'problem' in sol:
-            info['problem'] = sol['problem']
         textio.write_yaml(yml_file, info, header, width=110)
         return yml_file
 
     @staticmethod
     def load(filename):
-        """Reads an object from its yml file (with the clicks from the marks table next to it). The solution is not
-        read but computed again with solve(); stored_transformation() gives what the file says."""
+        """Reads a marked object from its yml file, with the clicks from the marks table next to it. The points are
+        not read but computed again with solve(); read_points() gives what the file says."""
         filename = Path(filename)
         info = textio.read_yaml(filename)
-        if info.get('format') != FORMAT:
-            raise ValueError(f"{filename} does not describe a multitrackpy object")
+        if info.get('format') != FORMAT or 'marks' not in (info.get('files') or {}):
+            raise ValueError(f"{filename} does not describe a marked object of multitrackpy")
         obj = MarkedObject(name=info['name'], coordinate_system=info['coordinate_system'],
                            dynamic=info.get('time') == 'dynamic', kind=info.get('kind', KIND_POINTS),
-                           point_names=list(info.get('point_names') or []), rule=info.get('rule') or {})
+                           point_names=list(info.get('point_names') or []))
         tab = textio.read_table(filename.with_name(info['files']['marks']), text_columns=('point',))
         if len(tab['fridx']):
             for name in tab['point']:
@@ -311,8 +258,7 @@ class MarkedObject:
 
 def read_points(filename):
     """The points of any object file as they are stored, without solving anything: marked objects, and the LEDs
-    (PREFIX_model.yml), which are an object of kind 'leds' in tracking_leds that was found by tracking instead of
-    marking.
+    (PREFIX_object_leds.yml).
 
     Returns a dict: name, kind, coordinate_system, dynamic, unit, point_names, and
         fixed objects:   points (n_points, 3), NaN for points that are not solved
@@ -341,20 +287,8 @@ def read_points(filename):
     return out
 
 
-def stored_transformation(filename):
-    """The transformation that an object file defines, as (from, to, frames.Frame), without solving anything. None
-    if the file defines none."""
-    tr = textio.read_yaml(filename).get('transformation')
-    return None if tr is None else (tr['from'], tr['to'], frames.Frame(tr['R'], tr['t']))
-
-
-def object_files(poses_file, name):
-    """(yml, marks table, points table) of the object `name` of the result with this pose file."""
-    if not name or any(c in name for c in '/\\ \t\n') or name.startswith('.'):
-        raise ValueError(f"Object names are used in file names: no spaces or slashes ({name!r})")
-    poses_file = Path(poses_file)
-    stem = poses_file.stem
-    prefix = stem[:-len('_poses')] if stem.endswith('_poses') else stem
-    base = poses_file.with_name(f"{prefix}_object_{name}")
-    return (base.with_name(base.name + '.yml'), base.with_name(base.name + '_marks.csv'),
-            base.with_name(base.name + '_points.csv'))
+def object_files(prefix, name):
+    """(yml, marks table, points table) of the object `name` of the result with this prefix."""
+    yml_file = naming.object_file(prefix, name)
+    return (yml_file, yml_file.with_name(yml_file.stem + '_marks.csv'),
+            yml_file.with_name(yml_file.stem + '_points.csv'))

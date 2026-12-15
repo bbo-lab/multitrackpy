@@ -270,7 +270,7 @@ def test_result_file_roundtrip(tmp_path=None):
         det.save(Path(tmp) / 'det.h5')
         det2 = detection.Detections.load(Path(tmp) / 'det.h5')
 
-    lines = text.split('\n')
+    lines = [line for line in text.split('\n') if not line.startswith('#')]  # without the comment header
     header = lines[0].split('\t')
     assert header[:5] == ['fridx', 'status', 'flags', 'n_cams', 'x'] and 'match' not in header
     assert lines[1].split('\t')[0] == '0' and len(lines) == 52 and lines[-1] == ''
@@ -406,6 +406,7 @@ def test_results_can_be_moved_together():
     import shutil
     import tempfile
     from pathlib import Path
+    import yaml
     from bbo import header as bbo_header
     from multitrackpy import pipeline, provenance
     from multitrackpy.paths import encode_path, decode_path, move_path
@@ -418,45 +419,64 @@ def test_results_can_be_moved_together():
         calib, video, run, repo = tmp / 'data' / 'calib.yml', tmp / 'data' / 'cam1.ccv', tmp / 'run', tmp / 'repo'
         calib.write_text('calibration\n')
         video.write_bytes(b'0123456789')
-        pipeline._save_model(result.model, run / 'a_model.yml', calib, sized={'video0': video})
-        result.header = provenance.make_header({'calibration': calib, 'model': run / 'a_model.yml'},
-                                               {'video0': video}, relative_to=run)
-        result.meta['model'] = encode_path(run / 'a_model.yml', run)
-        result.save(run / 'a_poses.csv')
-        head = provenance.read_header(run / 'a_poses.csv')
-        assert head['dep-file_model'] == './a_model.yml' and head['header_version'] == '0.2'
+        from multitrackpy import naming
+        leds, poses = naming.object_file(run / 'a', 'leds'), naming.tracking_file(run / 'a')
+        assert (leds.name, poses.name) == ('a_object_leds.yml', 'a_transformation_tracking_leds_to_camera_system.yml')
+        assert naming.prefix_of(leds) == naming.prefix_of(poses.with_suffix('.csv')) == run / 'a'
+        pipeline._save_model(result.model, leds, calib, sized={'video0': video})
+        result.header = provenance.make_header({'calibration': calib, 'leds': leds}, {'video0': video},
+                                               relative_to=run)
+        result.meta['leds'] = encode_path(leds, run)
+        result.save(poses)
+        assert sorted(f.name for f in run.iterdir()) == [
+            leds.name, poses.with_suffix('.csv').name, poses.name, poses.stem + '_candidates.csv']
+        head = provenance.read_header(poses)
+        assert head['dep-file_leds'] == './a_object_leds.yml' and head['header_version'] == '0.2'
         assert head['dep-file_calibration'] == encode_path(calib) and not head['dep-file_calibration'].startswith('.')
-        assert encode_path(run / 'a_model.yml', run) == './a_model.yml'
-        assert decode_path('./a_model.yml', repo) == repo / 'a_model.yml'
-        assert move_path('./a_model.yml', run, repo) == encode_path(run / 'a_model.yml')
+        assert encode_path(leds, run) == './a_object_leds.yml'
+        assert decode_path('./a_object_leds.yml', repo) == repo / leds.name
+        assert move_path('./a_object_leds.yml', run, repo) == encode_path(leds)
         assert move_path('{storage}/cam1.ccv', run, repo) == '{storage}/cam1.ccv'
+        # The poses are a transformation per frame; the LEDs are not repeated in them
+        info = yaml.safe_load(poses.read_text())
+        assert (info['format'], info['from'], info['to'], info['time']) == (
+            'multitrackpy-transformation', 'tracking_leds', 'camera_system', 'dynamic')
+        assert 'model' not in info and info['meta']['leds'] == './a_object_leds.yml'
 
         # Moved together: still valid, also recursively, and from any working directory
         for file in sorted(run.iterdir()):
             shutil.move(file, repo / file.name)
-        for name in ('a_poses.csv', 'a_poses.yml', 'a_poses_candidates.csv', 'a_model.yml'):
-            assert bbo_header.check_header(repo / name, recursive=True), name
-        assert provenance.find(repo / 'a_poses.csv', './a_model.yml') == repo / 'a_model.yml'
-        assert results.TrackingResult.load(repo / 'a_poses.csv').meta['model'] == './a_model.yml'
+        leds, poses = repo / leds.name, repo / poses.name
+        for file in sorted(repo.iterdir()):
+            assert bbo_header.check_header(file, recursive=True), file
+        assert provenance.find(poses, './a_object_leds.yml') == leds
+        loaded = results.TrackingResult.load(poses)
+        assert loaded.meta['leds'] == './a_object_leds.yml' and np.allclose(loaded.model.space_coords, MODEL)
+        assert np.array_equal(results.TrackingResult.load(poses.with_suffix('.csv')).fridx, loaded.fridx)
 
-        # Model moved away from the poses: missing, which is told apart from changed
-        shutil.move(repo / 'a_model.yml', tmp / 'elsewhere' / 'a_model.yml')
+        # LEDs moved away from the poses: missing, which is told apart from changed
+        shutil.move(leds, tmp / 'elsewhere' / leds.name)
         try:
-            bbo_header.check_header(repo / 'a_poses.csv')
+            bbo_header.check_header(poses)
             raise AssertionError("missing model was not noticed")
         except bbo_header.MissingDependencyError:
             pass
-        shutil.move(tmp / 'elsewhere' / 'a_model.yml', repo / 'a_model.yml')
+        try:
+            results.TrackingResult.load(poses)
+            raise AssertionError("poses were loaded without their LEDs")
+        except FileNotFoundError:
+            pass
+        shutil.move(tmp / 'elsewhere' / leds.name, leds)
 
         # A moved calibration is found next to the result if it is the same file, but not if it is another one
         shutil.move(calib, repo / 'calib.yml')
-        assert bbo_header.check_header(repo / 'a_poses.csv')
-        assert provenance.find(repo / 'a_poses.csv', head['dep-file_calibration'],
+        assert bbo_header.check_header(poses)
+        assert provenance.find(poses, head['dep-file_calibration'],
                                head['dep-hash_calibration']) == repo / 'calib.yml'
         for kwargs, text in (({'search_next_to_file': False}, 'calibration\n'), ({}, 'another calibration\n')):
             (repo / 'calib.yml').write_text(text)
             try:
-                bbo_header.check_header(repo / 'a_poses.csv', **kwargs)
+                bbo_header.check_header(poses, **kwargs)
                 raise AssertionError("missing calibration was not noticed")
             except bbo_header.MissingDependencyError:
                 pass
@@ -464,7 +484,7 @@ def test_results_can_be_moved_together():
         (repo / 'calib.yml').write_text('calibration\n')
         shutil.move(video, repo / 'cam1.ccv')
         try:
-            bbo_header.check_header(repo / 'a_poses.csv')
+            bbo_header.check_header(poses)
             raise AssertionError("missing video was not noticed")
         except bbo_header.MissingDependencyError as e:
             assert 'video0' in e.msg

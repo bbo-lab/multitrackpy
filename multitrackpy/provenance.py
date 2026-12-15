@@ -7,7 +7,7 @@
     # dep-hash_calibration: <sha256 of the file>
     # dep-file_video0: {storage}/.../cam1.ccv
     # dep-size_video0: <bytes>                (videos are too large to be hashed)
-    # dep-file_model: ./run_model.yml         (pose files: a file in the same folder)
+    # dep-file_leds: ./run_object_leds.yml    (pose files: a file in the same folder)
     # header_version: 0.2
 
 Paths are encoded with bbo.path_management; files in the folder of the result are named relative to it ("./name"), so

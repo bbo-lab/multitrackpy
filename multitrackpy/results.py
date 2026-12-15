@@ -8,8 +8,10 @@ from typing import NamedTuple
 
 import numpy as np
 
-from multitrackpy import geometry, options, provenance, textio
+from multitrackpy import geometry, naming, options, provenance, textio
 from multitrackpy.objectmodel import ObjectModel
+
+TRANSFORMATION_FORMAT = 'multitrackpy-transformation'  # shared with transformations.py
 
 # Frame status
 STATUS_FAILED = 0  # No pose (R, t are NaN)
@@ -68,8 +70,8 @@ def column_descriptions():
                   '4: set by hand',
         'flags': 'bit mask, 1: frame was ambiguous, 2: pose jumps relative to both neighboring frames',
         'n_cams': 'cameras with a usable frame',
-        'x, y, z': 'position of the model origin in world coordinates (calibration units)',
-        'rx, ry, rz': 'rotation vector model -> world (rad)',
+        'x, y, z': 'position of the origin of tracking_leds in camera_system (calibration units)',
+        'rx, ry, rz': 'rotation vector tracking_leds -> camera_system (rad)',
         **{name: column.description for name, column in QUALITY_COLUMNS.items()},
         'match': 'optional; per camera (separated by |) one digit per LED, 0: not found, 1: found, 2: found in a '
                  'blob shared with other LEDs',
@@ -155,16 +157,29 @@ class TrackingResult:
         return f"{n} frames - " + ", ".join(parts) + f", jump flags: {np.count_nonzero(self.flags & FLAG_JUMP)}"
 
     def save(self, filename, output_opts=None):
-        """Writes the poses as tab separated text, such that results can be kept under version control.
+        """Writes the poses as text, such that results can be kept under version control.
 
-        filename: the pose table (e.g. X_poses.csv). Next to it, X_poses.yml (description of the table, object model,
-        options and sources) and X_poses_candidates.csv (candidate poses of ambiguous frames) are written.
-        All three start with the comment header (lines starting with #, see provenance.py), if the result has one.
+        The poses are the transformation tracking_leds -> camera_system per frame, and are stored as such (see
+        naming.py): filename is the main file, PREFIX_transformation_tracking_leds_to_camera_system.yml (what the
+        table holds, options and sources). Next to it its tables are written, tab separated: .csv with one pose per
+        frame, and _candidates.csv with the candidate poses of ambiguous frames. All three start with the comment
+        header (lines starting with #, see provenance.py), if the result has one.
+
+        The LEDs are not part of these files: they are the object PREFIX_object_leds.yml, which meta['leds'] names.
+        A result that does not say where its LEDs are stored gets them written there.
         """
-        header = provenance.format_header(self.header)
         o = options.merge(options.merge(get_default_output_opts(), self.output_opts, strict=False), output_opts,
                           name='output options')
         csv_file, info_file, cand_file = result_files(filename)
+        if not self.meta.get('leds'):
+            leds_file = naming.object_file(naming.prefix_of(info_file), naming.LEDS)
+            folder, old = leds_file.parent, self.header or {}
+            calibration = {k: v for k, v in old.items() if k in ('dep-file_calibration', 'dep-hash_calibration')}
+            self.model.save(leds_file, provenance.make_header(carry=calibration, relative_to=folder))
+            named = provenance.make_header({'leds': leds_file}, relative_to=folder)
+            self.header = {**(old or named), **{k: v for k, v in named.items() if k.endswith('_leds')}}
+            self.meta = {**self.meta, 'leds': f'./{leds_file.name}'}
+        header = provenance.format_header(self.header)
         dp, dr = int(o['decimals_position']), int(o['decimals_rotation'])
         fmt_int, fmt_float = textio.format_int, textio.format_float
 
@@ -201,36 +216,40 @@ class TrackingResult:
         textio.write_table(cand_file, columns, header)
 
         info = {
-            'format': 'multitrackpy-poses',
-            'version': 2,
-            'files': {'poses': csv_file.name, 'candidates': cand_file.name},
-            # The result in terms of coordinate systems: this file is the transformation, its table is in 'poses'
-            'transformation': {
-                'from': 'tracking_leds', 'to': 'camera_system', 'time': 'dynamic', 'table': csv_file.name,
-                'convention': 'x_camera_system = R @ x_tracking_leds + t, per row of the table: t = (x, y, z), R = '
-                              'rotation matrix of the rotation vector (rx, ry, rz). tracking_leds: coordinate system of '
-                              'the object model, camera_system: that of the calibration.',
-            },
-            'convention': 'X_world = R @ x_model + t, with t = (x, y, z) and R = rotation matrix of the rotation '
-                          'vector (rx, ry, rz) (axis * angle in rad, as in cv2.Rodrigues or '
-                          'scipy.spatial.transform.Rotation.from_rotvec). World: calibration coordinate system and '
-                          'units. fridx is 0-based. Frames without pose are nan.',
+            'format': TRANSFORMATION_FORMAT,
+            'version': 1,
+            'from': naming.TRACKING_LEDS,
+            'to': naming.CAMERA_SYSTEM,
+            'time': 'dynamic',
+            'unit': self.model.unit,
+            'files': {'table': csv_file.name, 'candidates': cand_file.name},
+            'convention': f'x_{naming.CAMERA_SYSTEM} = R @ x_{naming.TRACKING_LEDS} + t, per row of the table, with '
+                          f't = (x, y, z) and R = rotation matrix of the rotation vector (rx, ry, rz) (axis * angle '
+                          f'in rad, as in cv2.Rodrigues or scipy.spatial.transform.Rotation.from_rotvec). '
+                          f'{naming.TRACKING_LEDS}: coordinate system of the LEDs (object {naming.LEDS}), '
+                          f'{naming.CAMERA_SYSTEM}: that of the calibration, in its units. fridx is 0-based. Frames '
+                          f'without pose are nan.',
             'columns': column_descriptions(),
             'status': dict(STATUS_NAMES),
             'flag_bits': {'ambiguous': FLAG_AMBIGUOUS, 'jump': FLAG_JUMP},
             'output_opts': o,
-            'model': self.model.to_dict(),
             'meta': self.meta,
         }
         textio.write_yaml(info_file, info, header, width=110)
 
     @staticmethod
     def load(filename):
+        """Reads a result from its main file (PREFIX_transformation_tracking_leds_to_camera_system.yml), its tables
+        and the LEDs that it names."""
         csv_file, info_file, cand_file = result_files(filename)
         info = textio.read_yaml(info_file)
-        if info.get('format') != 'multitrackpy-poses':
-            raise ValueError(f"{info_file} does not describe a multitrackpy pose file")
-        model = ObjectModel.from_dict(info['model'])
+        if (info.get('format'), info.get('time')) != (TRANSFORMATION_FORMAT, 'dynamic'):
+            raise ValueError(f"{info_file} does not describe poses (a transformation per frame) of multitrackpy")
+        file_header = provenance.read_header(info_file) or {}
+        leds = (info.get('meta') or {}).get('leds')
+        if not leds:
+            raise ValueError(f"{info_file} does not name its LEDs (meta: leds)")
+        model = ObjectModel.load(provenance.find(info_file, leds, file_header.get('dep-hash_leds')))
         tab = textio.read_table(csv_file, text_columns=('match',))
         n = len(tab['fridx'])
         known = set(('fridx', 'time', 'status', 'flags', 'n_cams', 'match') + POSITION_COLUMNS + ROTATION_COLUMNS +
@@ -264,14 +283,13 @@ class TrackingResult:
                      for key in list(STANDARD_QUALITY) + [k for k in tab if k not in known]},
             match=match, n_cams=tab['n_cams'].astype(np.int8), model=model, times=tab.get('time'),
             candidates=candidates, meta=info.get('meta') or {}, output_opts=info.get('output_opts'),
-            header=provenance.read_header(csv_file))
+            header=file_header or None)
 
 
 def result_files(filename):
-    """(pose table, description, candidate table) for the name of a pose table, or of its description (yml)."""
-    filename = Path(filename)
-    if filename.suffix == '.yml':
-        filename = filename.with_suffix('.csv')
+    """(pose table, main file, candidate table) for the name of the main file (yml) of a result, or of its pose
+    table (csv)."""
+    filename = Path(filename).with_suffix('.csv')
     return filename, filename.with_suffix('.yml'), filename.with_name(filename.stem + '_candidates.csv')
 
 

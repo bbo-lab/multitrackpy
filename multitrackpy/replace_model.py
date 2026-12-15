@@ -15,7 +15,8 @@ def main():
         description="Track again with another object model. The detections of the existing result are reused, no "
                     "video is read. If the new model fits to the old one (other coordinate system, LEDs added, "
                     "removed or corrected), the old poses are converted and only refined.")
-    parser.add_argument('poses', help="Pose table of the existing result (PREFIX_poses.csv)")
+    parser.add_argument('poses', help="The existing result "
+                                      "(PREFIX_transformation_tracking_leds_to_camera_system.yml)")
     parser.add_argument('model', help="New object model file")
     parser.add_argument('--out', default=None,
                         help="Prefix of the new model and pose files (default: replace the existing ones)")

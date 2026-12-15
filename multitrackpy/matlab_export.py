@@ -1,4 +1,6 @@
-"""python -m multitrackpy.matlab_export POSES: write model and poses as a .mat file for MATLAB (multitrack / MTT).
+"""python -m multitrackpy.matlab_export RESULT: write model and poses as a .mat file for MATLAB (multitrack / MTT).
+
+RESULT is PREFIX_transformation_tracking_leds_to_camera_system.yml; the .mat file is PREFIX_poses.mat.
 
 The .mat file is read by matlab/import_multitrackpy.m, which puts model and poses into an MTT file. It holds the
 poses in the conventions of the MATLAB tool:
@@ -24,6 +26,7 @@ from pathlib import Path
 import numpy as np
 import scipy.io
 
+from multitrackpy import naming
 from multitrackpy.methods.legacy import matrices_to_eas
 from multitrackpy.paths import decode_path
 from multitrackpy.results import TrackingResult
@@ -32,9 +35,11 @@ DETECTION_TYPE_MULTITRACKPY = 5
 
 
 def export(poses, out=None, detection_type=DETECTION_TYPE_MULTITRACKPY):
-    """Writes <poses without .csv>.mat (or `out`). Returns the file name."""
-    poses = decode_path(poses)
-    out = poses.with_suffix('.mat') if out is None else decode_path(out)
+    """poses: the result (PREFIX_transformation_tracking_leds_to_camera_system.yml). Writes PREFIX_poses.mat (or
+    `out`). Returns the file name."""
+    poses = decode_path(poses).with_suffix('.yml')
+    prefix = naming.prefix_of(poses)
+    out = prefix.with_name(prefix.name + '_poses.mat') if out is None else decode_path(out)
     res = TrackingResult.load(poses)
     ok = np.all(np.isfinite(res.t), axis=1) & np.all(np.isfinite(res.R), axis=(1, 2))
     n = int(np.count_nonzero(ok))
@@ -70,7 +75,7 @@ def main():
         prog='python -m multitrackpy.matlab_export',
         description="Write object model and poses of a result as .mat file, to be imported into an MTT file with "
                     "matlab/import_multitrackpy.m.")
-    parser.add_argument('poses', help="Pose table (PREFIX_poses.csv)")
+    parser.add_argument('poses', help="The result (PREFIX_transformation_tracking_leds_to_camera_system.yml)")
     parser.add_argument('--out', default=None, help="Output file (default: PREFIX_poses.mat)")
     parser.add_argument('--detection_type', type=int, default=DETECTION_TYPE_MULTITRACKPY,
                         help="Detection type that poses of the new method get in the MTT file")

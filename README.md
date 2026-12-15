@@ -52,11 +52,19 @@ result = pipeline.run(calibration, videos, out, n_cpu=8)
 
 ## Output
 
+Everything that is stored about a recording is either an **object** (named points in a coordinate system,
+`PREFIX_object_NAME.yml`) or a **transformation** from one coordinate system into another
+(`PREFIX_transformation_FROM_to_TO.yml`). Both have a yml file as main file, and tables (csv) next to it where there
+is one row per frame. Tracking gives one of each: the LEDs in their own coordinate system `tracking_leds`, and for
+every frame the transformation from there into `camera_system`, the coordinate system of the calibration.
+
  * `PREFIX_detections.h5`: LED blobs of every processed camera frame. Reused by later runs, so videos are only read
    once; only frames that are not yet in the file are read.
- * `PREFIX_model.yml`: the object model that was used.
- * `PREFIX_poses.csv`: the result, a tab separated text table with one line per frame, made to be kept under
-   version control (fixed number of decimal digits, same input gives the same file):
+ * `PREFIX_object_leds.yml`: the object `leds`, i.e. the object model that was used.
+ * `PREFIX_transformation_tracking_leds_to_camera_system.yml`: the result. It says what its table holds, all
+   options and the (encoded) source paths, and names the LEDs (it holds no copy of them).
+ * `PREFIX_transformation_tracking_leds_to_camera_system.csv`: its table, tab separated text with one line per
+   frame, made to be kept under version control (fixed number of decimal digits, same input gives the same file):
 
 | column | |
 |---|---|
@@ -65,8 +73,8 @@ result = pipeline.run(calibration, videos, out, n_cpu=8)
 | `status` | 0: failed, 1: ok, 2: ambiguous frame decided by its neighbors, 3: ambiguous and undecided |
 | `flags` | bit 1: frame was ambiguous, bit 2: pose jumps relative to both neighboring frames |
 | `n_cams` | cameras with a usable frame |
-| `x`, `y`, `z` | position `t` of the model origin in the calibration coordinate system. **`nan` for failed frames** |
-| `rx`, `ry`, `rz` | rotation vector (axis × angle in rad, as `cv2.Rodrigues`) of `R`. Pose: `X_world = R @ x_model + t` |
+| `x`, `y`, `z` | position `t` of the origin of `tracking_leds` in `camera_system`. **`nan` for failed frames** |
+| `rx`, `ry`, `rz` | rotation vector (axis × angle in rad, as `cv2.Rodrigues`) of `R`. Pose: `x_camera_system = R @ x_tracking_leds + t` |
 | `score` | number of LED views (LED × camera) explained by the pose, weighted by their fit |
 | `n_obs`, `n_single` | LED views matched; of these with a blob of their own |
 | `n_leds`, `n_leds_multi` | different LEDs matched; matched in at least two cameras |
@@ -74,9 +82,10 @@ result = pipeline.run(calibration, videos, out, n_cpu=8)
 | `n_unexplained` | blobs near the head stage that the pose does not explain |
 | `match` | only with `--out_match`: per camera (separated by `\|`) one digit per LED, 0: LED not found, 1: found, 2: found in a blob shared with other LEDs |
 
- * `PREFIX_poses.yml`: description of the table, the object model, all options and the (encoded) source paths.
- * `PREFIX_poses_candidates.csv`: all candidate poses of ambiguous frames (`fridx`, `candidate`, `selected`, pose,
-   `score`).
+ * `PREFIX_transformation_tracking_leds_to_camera_system_candidates.csv`: all candidate poses of ambiguous frames
+   (`fridx`, `candidate`, `selected`, pose, `score`).
+
+Files of versions before 3.0 (`PREFIX_model.yml`, `PREFIX_poses.*`) are not read.
 
 Positions are written with 4 and rotation vectors with 5 decimal digits (1 µm for a calibration in cm); change this
 with `--out_decimals_position N` and `--out_decimals_rotation N`. A recording of 700,000 frames gives a table of
@@ -84,8 +93,9 @@ about 60 MB.
 
 ```python
 from multitrackpy.results import TrackingResult
-result = TrackingResult.load('PREFIX_poses.csv')  # result.R, result.t, result.status, result.led_positions(), ...
-poses = result.transforms()  # the same as bbo.geometry.RigidTransform (model -> world), NaN for frames without pose
+result = TrackingResult.load('PREFIX_transformation_tracking_leds_to_camera_system.yml')
+# result.R, result.t, result.status, result.model (the LEDs), result.led_positions(), ...
+poses = result.transforms()  # the same as bbo.geometry.RigidTransform, NaN for frames without pose
 ```
 
 Paths stored in the files are encoded with `bbo.path_management`, so results can be used on any computer.
@@ -93,10 +103,10 @@ Paths stored in the files are encoded with `bbo.path_management`, so results can
 ## Replacing the object model
 
 ```
-python -m multitrackpy.replace_model PREFIX_poses.csv NEW_MODEL.yml [--out NEW_PREFIX] [--n_cpu N]
+python -m multitrackpy.replace_model RESULT NEW_MODEL.yml [--out NEW_PREFIX] [--n_cpu N]
 ```
 
-tracks again with another object model (e.g. a corrected one, or one in another coordinate system). The detections
+(`RESULT`: `PREFIX_transformation_tracking_leds_to_camera_system.yml`) tracks again with another object model (e.g. a corrected one, or one in another coordinate system). The detections
 are reused, no video is read. If at least four LEDs of the new model are at the same place as in the old one (in
 whatever coordinate system and order), the old poses are converted to the new model and only refined, which is
 about three times faster and keeps the decisions of the old tracking; frames where a converted pose does not hold
@@ -125,8 +135,10 @@ switches it off).
 ## Import into MATLAB (MTT files)
 
 ```
-python -m multitrackpy.matlab_export PREFIX_poses.csv        # writes PREFIX_poses.mat
+python -m multitrackpy.matlab_export PREFIX_transformation_tracking_leds_to_camera_system.yml
 ```
+
+writes `PREFIX_poses.mat`,
 
 and in MATLAB, with bboanalysis_m and the folder `matlab` of this repository on the path:
 
@@ -140,16 +152,15 @@ method), which multitrack does not overwrite. See `help import_multitrackpy` for
 
 ## Where a result comes from
 
-The model file and the pose files (`_poses.csv`, `_poses.yml`, `_poses_candidates.csv`) start with a comment header
-in the format of `bbo.header`:
+All object and transformation files, and their tables, start with a comment header in the format of `bbo.header`:
 
 ```
 # generator: multitrackpy
-# generator_version: 2.0.0
+# generator_version: 3.0.0
 # generator_commit: 22e3466               (if run from a git checkout; "+modified": uncommitted changes)
 # dep-file_calibration: {storage}/.../multicam_calibration.yml
 # dep-hash_calibration: 2356bdfe...       (sha256 of the file)
-# dep-file_model: ./PREFIX_model.yml      (pose files: model and detections they were made from, with hash)
+# dep-file_leds: ./PREFIX_object_leds.yml (poses: LEDs and detections they were made from, with hash)
 # dep-file_video0: {storage}/.../cam1.ccv
 # dep-size_video0: 1117149459268          (videos are too large to be hashed: size in bytes)
 # header_version: 0.2
@@ -157,14 +168,14 @@ in the format of `bbo.header`:
 
 Paths are encoded with `bbo.path_management`. `bbo.header.check_header(file)` checks that the files a result was
 made from are still the same, and warns if the file was written by another version (or commit) of multitrackpy
-than the one installed. The header holds no date, so the same run gives the same files. `_poses.yml`
-additionally lists the versions of the packages involved (`meta: versions`).
+than the one installed. The header holds no date, so the same run gives the same files. The main file of the
+result additionally lists the versions of the packages involved (`meta: versions`).
 
 ### Moving results
 
-Files in the folder of the result are named relative to it (`./PREFIX_model.yml`), in the headers and in
-`_poses.yml`. So model and pose files do not depend on where they were written, and can be moved, e.g. from a
-temporary result folder into a git repository, if
+Files in the folder of the result are named relative to it (`./PREFIX_object_leds.yml`), in the headers and in
+the yml files. So objects and transformations do not depend on where they were written, and can be moved, e.g.
+from a temporary result folder into a git repository, if
 
 - they are moved together, and
 - they keep their names (choose the prefix when running, not afterwards).
@@ -185,7 +196,7 @@ To read the pose table with other tools, skip the comment lines: `pandas.read_cs
 Calibrations refer to the full camera sensor, while videos may store a cropped region of it. The position of the
 crop is taken from the video metadata as provided by svidreader (for ccv files, `sensor.offset` of the file header)
 and applied whenever pixels are converted to viewing directions or back. The offsets that were used are printed at
-the start and stored in `PREFIX_poses.yml`. For videos that do not carry this information, give
+the start and stored in the main file of the result. For videos that do not carry this information, give
 `--sensor_offsets X Y` (one pair for all cameras, or one pair per camera).
 
 # How it works

@@ -31,7 +31,7 @@ from dataclasses import dataclass, field
 
 import numpy as np
 
-from multitrackpy import options, textio
+from multitrackpy import naming, options, textio
 from multitrackpy.geometry import kabsch, line_fit, lines_meeting_point, pairwise_dist
 from multitrackpy.pose import noncollinear_triples, register_points
 
@@ -68,9 +68,9 @@ class ObjectModel:
         return {
             'format': OBJECT_FORMAT,
             'version': 1,
-            'name': 'leds',
+            'name': naming.LEDS,
             'kind': KIND_LEDS,
-            'coordinate_system': 'tracking_leds',
+            'coordinate_system': naming.TRACKING_LEDS,
             'time': 'fixed',
             'unit': self.unit,
             'point_names': names,
@@ -81,7 +81,7 @@ class ObjectModel:
 
     @staticmethod
     def from_dict(data):
-        if 'space_coords' in data:  # files of multitrackpy up to 2.1 (format multitrackpy-objectmodel)
+        if 'space_coords' in data:  # a model written by hand: just the positions, see README
             coords, names = data['space_coords'], data.get('led_names')
         elif data.get('format') == OBJECT_FORMAT and data.get('kind') == KIND_LEDS:
             names = [str(name) for name in data['point_names']]

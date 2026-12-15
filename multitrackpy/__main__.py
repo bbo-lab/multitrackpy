@@ -14,9 +14,10 @@ from multitrackpy.tracker import get_default_tracking_opts
 def main():
     parser = argparse.ArgumentParser(
         prog='python -m multitrackpy',
-        description="Track an LED head stage in multi camera videos. Writes <out>_detections.h5, <out>_model.yml "
-                    "and <out>_poses.csv (tab separated, with <out>_poses.yml and <out>_poses_candidates.csv). "
-                    "Frame indices are 0-based. The MTT based tracker of earlier versions is "
+        description="Track an LED head stage in multi camera videos. Writes <out>_detections.h5, the LEDs as "
+                    "<out>_object_leds.yml, and the poses as "
+                    "<out>_transformation_tracking_leds_to_camera_system.yml with its tables (.csv, tab separated, "
+                    "and _candidates.csv). Frame indices are 0-based. The MTT based tracker of earlier versions is "
                     "available as 'python -m multitrackpy.v1'.")
     parser.add_argument('calibration', help="calibcam calibration file (yml)")
     parser.add_argument('videos', nargs='+', help="One video per camera, in the order of the calibration")

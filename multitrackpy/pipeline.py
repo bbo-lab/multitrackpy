@@ -14,7 +14,7 @@ from pathlib import Path
 
 import numpy as np
 
-from multitrackpy import detection, methods, modelbuilder, options, provenance, tracker
+from multitrackpy import detection, methods, modelbuilder, naming, options, provenance, tracker
 from multitrackpy.cameras import CameraRig
 from multitrackpy.objectmodel import ObjectModel
 from multitrackpy.observations import ObservationSource
@@ -26,17 +26,15 @@ from multitrackpy.timing import make_framemap
 
 logger = logging.getLogger(__name__)
 
-POSES_SUFFIX = '_poses.csv'
-
-
 @dataclass
 class OutputFiles:
-    """The files of a run with output prefix `out`."""
+    """The files of a run with output prefix `out` (see naming.py)."""
     name: str  # last part of the prefix
     detections_dir: Path
     detections: Path  # <name>_detections.h5 (large, binary)
-    model: Path  # <out>_model.yml
-    poses: Path  # <out>_poses.csv (with <out>_poses.yml and <out>_poses_candidates.csv)
+    model: Path  # <out>_object_leds.yml: the object model
+    poses: Path  # <out>_transformation_tracking_leds_to_camera_system.yml: the poses (with its tables, .csv and
+    #              _candidates.csv)
 
     @staticmethod
     def for_prefix(out, detections_dir=None):
@@ -45,7 +43,7 @@ class OutputFiles:
         det_dir = out.parent if detections_dir is None else decode_path(detections_dir)
         det_dir.mkdir(parents=True, exist_ok=True)
         return OutputFiles(out.name, det_dir, det_dir / f"{out.name}_detections.h5",
-                           out.parent / f"{out.name}_model.yml", out.parent / f"{out.name}{POSES_SUFFIX}")
+                           naming.object_file(out, naming.LEDS), naming.tracking_file(out))
 
 
 def run(calibration, videos, out, model=None, frame_offsets=None, time_files=None, time_base_file=None,
@@ -56,8 +54,9 @@ def run(calibration, videos, out, model=None, frame_offsets=None, time_files=Non
 
     calibration: calibcam calibration file (yml).
     videos: one video per calibrated camera, in the order of the calibration.
-    out: prefix of the output files: <out>_detections.h5 (reused if present), <out>_model.yml, <out>_poses.csv
-        (tab separated; with <out>_poses.yml and <out>_poses_candidates.csv, see results.TrackingResult.save).
+    out: prefix of the output files (see naming.py): <out>_detections.h5 (reused if present), the LEDs as
+        <out>_object_leds.yml, and the poses as <out>_transformation_tracking_leds_to_camera_system.yml with its
+        tables (.csv and _candidates.csv, tab separated; see results.TrackingResult.save).
     model: object model file. If None, the model is built automatically.
     frame_offsets: per camera, number of frames that the camera started late.
     time_files: per camera, a file with the time of each video frame (instead of frame_offsets).
@@ -125,7 +124,7 @@ def run(calibration, videos, out, model=None, frame_offsets=None, time_files=Non
                       f"struts: {model_obj.struts}")
 
     # 3. Poses
-    pose_deps = {'calibration': calibration, 'model': files.model}
+    pose_deps = {'calibration': calibration, 'leds': files.model}
     if recording.source is not None:
         pose_deps['detections'] = files.detections
     # Files in the folder of the poses (the model, possibly the detections) are named relative to it
@@ -137,7 +136,7 @@ def run(calibration, videos, out, model=None, frame_offsets=None, time_files=Non
         'calibration_sha256': header['dep-hash_calibration'],
         'videos': [encode_path(v, here) for v in videos],
         'detections': None if recording.source is None else encode_path(files.detections, here),
-        'model': encode_path(files.model, here),
+        'leds': encode_path(files.model, here),
         'method': method.name,
         'n_frames': int(framemap.n_frames),
         'frame_offsets': None if frame_offsets is None else [int(v) for v in frame_offsets],
@@ -160,10 +159,11 @@ def replace_model(poses, model, out=None, use_old_poses=True, detections=None, c
                   tracking_opts=None, output_opts=None, n_cpu=1, progress=True):
     """Tracks again with another object model, reusing the detections of an existing result. No video is read.
 
-    poses: pose table of the existing result (<prefix>_poses.csv).
+    poses: the existing result (<prefix>_transformation_tracking_leds_to_camera_system.yml).
     model: new object model (file or objectmodel.ObjectModel), e.g. a corrected or re-oriented one.
-    out: prefix of the new <out>_model.yml and <out>_poses.csv. Default: the prefix of `poses`, i.e. the existing
-        model and poses are replaced (keep them under version control).
+    out: prefix of the new files (<out>_object_leds.yml, <out>_transformation_tracking_leds_to_camera_system.*).
+        Default: the prefix of `poses`, i.e. the existing model and poses are replaced (keep them under version
+        control).
     use_old_poses: if the new model is the old one in another coordinate system and/or with LEDs changed (at least
         four LEDs have to be at the same place in both), the old poses are converted and only refined, which is
         faster and keeps the decisions of the old tracking. Frames where that does not hold are searched as usual.
@@ -172,15 +172,15 @@ def replace_model(poses, model, out=None, use_old_poses=True, detections=None, c
 
     Returns a results.TrackingResult.
     """
-    poses = decode_path(poses)
+    poses = decode_path(poses).with_suffix('.yml')
     old = TrackingResult.load(poses)
     meta = dict(old.meta)
     if not methods.get(meta.get('method', 'new')).uses_blobs:
         raise ValueError(f"This result was made with the {meta['method']} method, which works on the videos and "
                          f"has no detections to reuse. Run the tracking again with the new model instead.")
-    if not poses.name.endswith(POSES_SUFFIX):
-        raise ValueError(f"{poses} is not named <prefix>{POSES_SUFFIX}")
-    files = OutputFiles.for_prefix(poses.parent / poses.name[:-len(POSES_SUFFIX)] if out is None else out)
+    if naming.tracking_file(naming.prefix_of(poses)) != poses:
+        raise ValueError(f"{poses} is not named like {naming.tracking_file('<prefix>').name}")
+    files = OutputFiles.for_prefix(naming.prefix_of(poses) if out is None else out)
 
     # Files that the existing result names: relative to its folder, or moved next to it
     old_header, old_folder, here = old.header or {}, poses.parent, files.poses.parent
@@ -225,11 +225,11 @@ def replace_model(poses, model, out=None, use_old_poses=True, detections=None, c
     else:
         video_entries = {f'dep-file_video{i}': v for i, v in enumerate(meta.get('videos') or [])}
     _save_model(model_obj, files.model, calibration, model_source, carry=video_entries)
-    header = provenance.make_header({'calibration': calibration, 'model': files.model, 'detections': det_file},
+    header = provenance.make_header({'calibration': calibration, 'leds': files.model, 'detections': det_file},
                                     carry=video_entries, relative_to=here)
     meta.update({'versions': provenance.versions(),
                  'calibration': encode_path(calibration, here), 'calibration_sha256': header['dep-hash_calibration'],
-                 'detections': encode_path(det_file, here), 'model': encode_path(files.model, here),
+                 'detections': encode_path(det_file, here), 'leds': encode_path(files.model, here),
                  'model_replaced': {'leds_in_common': int(n_common), 'old_poses_used': init is not None}})
     result = tracker.track(source, model_obj, old.fridx, p_opts, t_opts, n_cpu=n_cpu, progress=progress, meta=meta,
                            init=init)
@@ -277,5 +277,5 @@ def _save_model(model, model_file, calibration, model_source=None, sized=None, c
     from."""
     deps = {'calibration': calibration}
     if model_source is not None and model_source != model_file:
-        deps['model_source'] = model_source
+        deps['leds_source'] = model_source
     model.save(model_file, provenance.make_header(deps, sized, carry=carry, relative_to=Path(model_file).parent))

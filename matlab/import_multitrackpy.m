@@ -7,7 +7,7 @@ function mt = import_multitrackpy(mt, posefile, opts)
 %       works on an mt struct (as loaded with mtt_load).
 %
 %   PREFIX_poses.mat is written by
-%       python -m multitrackpy.matlab_export PREFIX_poses.csv
+%       python -m multitrackpy.matlab_export PREFIX_transformation_tracking_leds_to_camera_system.yml
 %
 %   The MTT has to have the videos, the calibration and the time base set (in multitrack: add the cameras, load
 %   the calibration, assign the time base, save). Frame index fridx of multitrackpy is time point fridx + 1 of the

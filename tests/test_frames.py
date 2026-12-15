@@ -159,8 +159,9 @@ def test_poses_in_world_and_anatomy():
 def test_marked_objects_and_their_files():
     import shutil
     import tempfile
+    import warnings
     from bbo import header as bbo_header
-    from multitrackpy import markedobjects as mo, objectmodel, provenance, results
+    from multitrackpy import markedobjects as mo, naming, objectmodel, provenance, results, transformations as tf
     from test_synthetic import MODEL
     rig, rng = make_rig(), np.random.default_rng(6)
     n = 400
@@ -175,56 +176,67 @@ def test_marked_objects_and_their_files():
         for cam in cams:
             obj.set_click(name, fridx, cam, xy[cam] + rng.normal(scale=noise, size=2))
 
-    # xy plane: points on a tilted floor, clicked at whatever frame; defines camera_system -> world
+    def fails(fun, *args, error=ValueError):
+        try:
+            fun(*args)
+        except error:
+            return True
+        raise AssertionError(f"no error for {args}")
+
+    # xy plane: points on a tilted floor, clicked at whatever frame. The object is the points only;
+    # camera_system -> world is made from it
     tilt = Rotation.from_euler('xy', [0.2, -0.15]).as_matrix()
     on_floor = np.array([[0, 0, 0], [10, 0, 0], [0, 8, 0], [-7, -6, 0], [5, -9, 0.0]])
     floor = on_floor @ tilt.T + [1.0, 2.0, -3.0]
     plane = mo.MarkedObject('xyplane', mo.CAMERA_SYSTEM, kind=mo.KIND_XYPLANE)
+    fails(tf.world_from_xyplane, plane, rig)  # not solved
     for i, p in enumerate(floor):
         click_all(plane, f'p{i}', p, fridx=10 * i, cams=(i % 4, (i + 1) % 4, (i + 2) % 4))
     sol = plane.solve(rig)
-    assert sol['transformation']['to'] == 'world' and np.abs(plane.transformation().apply(floor) - on_floor).max() < 0.1
-    assert np.all(sol['n_views'] == 3) and np.nanmax(np.abs(sol['plane_distance'])) < 0.05 and sol['click_used'].all()
-    # Two points define no plane: points are solved, but there is no transformation
+    assert 'transformation' not in sol and np.all(sol['n_views'] == 3) and sol['click_used'].all()
+    to_world = tf.world_from_xyplane(plane, rig)
+    assert (to_world.source, to_world.target, to_world.dynamic, to_world.made_from) == (
+        'camera_system', 'world', False, 'xyplane')
+    assert np.abs(to_world.apply(floor) - on_floor).max() < 0.1 and to_world.quality['plane_rms'] < 0.05
+    assert to_world.rule['origin'] == 'p0' and to_world.rule['x_towards'] == 'p1'
+    # Three points define a plane, two do not: the points are solved, but there is no transformation
     plane.remove_click('p2'), plane.remove_click('p3'), plane.remove_click('p4', camera=0)
-    assert plane.solve(rig)['transformation'] is not None and plane.solution['n_views'].tolist() == [3, 3, 0, 0, 2]
+    assert plane.solve(rig)['n_views'].tolist() == [3, 3, 0, 0, 2] and tf.world_from_xyplane(plane, rig) is not None
     plane.remove_click('p4', fridx=40)
-    assert plane.solve(rig)['transformation'] is None and plane.solution['n_views'].tolist() == [3, 3, 0, 0, 0]
+    assert plane.solve(rig)['n_views'].tolist() == [3, 3, 0, 0, 0] and fails(tf.world_from_xyplane, plane, rig)
     for i in (2, 3, 4):
         click_all(plane, f'p{i}', floor[i], fridx=5)
-    assert plane.solution is None and plane.transformation() is None  # clicks changed: has to be solved again
+    assert plane.solution is None  # clicks changed: has to be solved again
     plane.solve(rig)
+    to_world = tf.world_from_xyplane(plane, rig)
 
-    # Anatomy: eyes and nose in tracking_leds, each clicked at a few frames in one or two cameras; defines tracking_leds -> anat
+    # Anatomy: eyes and nose in tracking_leds, each clicked at a few frames in one or two cameras. The pitch offset
+    # is not part of the object, but of tracking_leds -> anat
     anat_points = {'eye_left': [0.3, 0.6, 1.5], 'eye_right': [0.3, -0.6, 1.5], 'nose': [1.6, 0.0, 1.9], 'ear_left': [-0.5, 0.9, 1.2]}
-    anatomy = mo.MarkedObject('anatomy', mo.TRACKING_LEDS, kind=mo.KIND_ANATOMY, point_names=['ear_left'],
-                              rule=mo.anatomy_rule('rat'))
+    anatomy = mo.MarkedObject('anatomy', mo.TRACKING_LEDS, kind=mo.KIND_ANATOMY, point_names=['ear_left'])
     assert anatomy.point_names == ['eye_left', 'eye_right', 'nose', 'ear_left']
-    assert anatomy.rule == {'pitch_offset': 'rat', 'pitch_offset_deg': 30.0}
-    assert mo.anatomy_rule('custom', 12.5) == {'pitch_offset': 'custom', 'pitch_offset_deg': 12.5}
-    assert mo.MarkedObject('a', mo.TRACKING_LEDS, kind=mo.KIND_ANATOMY).rule == {'pitch_offset': 'none', 'pitch_offset_deg': 0.0}
-    assert mo.anatomy_rule('mouse')['pitch_offset_deg'] == 40.0
+    assert tf.pitch_rule('rat') == {'pitch_offset': 'rat', 'pitch_offset_deg': 30.0}
+    assert tf.pitch_rule('custom', 12.5) == {'pitch_offset': 'custom', 'pitch_offset_deg': 12.5}
+    assert tf.pitch_rule() == {'pitch_offset': 'none', 'pitch_offset_deg': 0.0}
+    assert tf.pitch_rule('mouse')['pitch_offset_deg'] == 40.0
     for bad in (('cat', None), ('custom', None), ('rat', 10.0)):
-        try:
-            mo.anatomy_rule(*bad)
-            raise AssertionError(bad)
-        except ValueError:
-            pass
+        fails(tf.pitch_rule, *bad)
     for name, x in anat_points.items():
         for k, fridx in enumerate((20, 130, 250, 380)):  # 130 has no pose
             click_all(anatomy, name, R[fridx] @ x + t[fridx] if fridx != 130 else [0, 0, 0.0], fridx, cams=(k % 4, (k + 2) % 4))
     sol = anatomy.solve(rig, result)
     assert np.abs(sol['points'] - np.array(list(anat_points.values()))).max() < 0.05, sol['points']
     assert sol['n_views'].tolist() == [6, 6, 6, 6] and np.count_nonzero(~sol['click_used']) == 8
-    frame = anatomy.transformation()
-    a = frame.apply(sol['points'])
+    to_anat = tf.anat_from_anatomy(anatomy, 'rat')
+    assert (to_anat.source, to_anat.target, to_anat.made_from) == ('tracking_leds', 'anat', 'anatomy')
+    assert to_anat.rule['pitch_offset'] == 'rat' and to_anat.rule['pitch_offset_deg'] == 30.0
+    a = to_anat.apply(sol['points'])
     assert a[0, 1] > 0 > a[1, 1] and np.allclose(a[0] + a[1], 0, atol=1e-9)  # FLU, origin between the eyes
     assert np.isclose(np.rad2deg(np.arctan2(-a[2, 2], a[2, 0])), 30)  # forward is 30 degrees above the eyes-nose line
-    try:
-        anatomy.solve(rig)
-        raise AssertionError("no error for an object in tracking_leds without poses")
-    except ValueError:
-        pass
+    flat = tf.anat_from_anatomy(anatomy).apply(sol['points'])
+    assert abs(flat[2, 2]) < 1e-9 and np.allclose(flat[:, 1], a[:, 1], atol=1e-9)  # same origin and left, other pitch
+    fails(anatomy.solve, rig)  # an object in tracking_leds needs the poses
+    fails(tf.anat_from_anatomy, plane), fails(tf.world_from_xyplane, anatomy, rig)  # wrong kind
 
     # A moving target: its own position in every frame
     target = mo.MarkedObject('target', mo.CAMERA_SYSTEM, dynamic=True)
@@ -235,79 +247,113 @@ def test_marked_objects_and_their_files():
     sol = target.solve(rig)
     assert sol['fridx'].tolist() == [40, 41, 45, 50] and np.all(np.isnan(sol['points'][3]))
     assert np.abs(sol['points'][:3, 0] - np.array(list(path.values()))).max() < 0.05
+    fails(mo.MarkedObject, 'leds', mo.TRACKING_LEDS)  # the LEDs are not marked
 
-    # Poses in anat -> world
-    R2, t2 = frames.apply(R, t, world=plane.transformation(), anatomy=frame)
-    eye_world = plane.transformation().apply(R[20] @ np.array(anat_points['eye_left']) + t[20])
-    assert np.linalg.norm(R2[20] @ frame.apply(anat_points['eye_left']) + t2[20] - eye_world) < 1e-9
+    # Between any two coordinate systems
+    tracked = tf.Transformation('tracking_leds', 'camera_system', R, t, fridx=result.fridx)
+    known = [to_world, to_anat, tracked]
+    eye = np.array(anat_points['eye_left'])
+    eye_world = to_world.apply(R[20] @ eye + t[20])
+    anat_to_world = tf.chain(known, 'anat', 'world')
+    assert anat_to_world.dynamic and (anat_to_world.source, anat_to_world.target) == ('anat', 'world')
+    assert np.linalg.norm(anat_to_world.apply(to_anat.apply(eye))[20] - eye_world) < 1e-9
+    assert np.all(np.isnan(anat_to_world.apply(to_anat.apply(eye))[130]))  # no pose
+    assert anat_to_world.apply(np.zeros((5, 3))).shape == (n, 5, 3)
+    R2, t2 = frames.apply(R, t, world=to_world.frame(), anatomy=to_anat.frame())
+    assert np.allclose(R2[20], anat_to_world.R[20]) and np.allclose(t2[20], anat_to_world.t[20])
+    back = tf.chain(known, 'world', 'tracking_leds')
+    assert np.linalg.norm(back.apply(eye_world)[20] - eye) < 1e-9
+    same = tf.chain(known, 'anat', 'anat')
+    assert not same.dynamic and np.allclose(same.R, np.eye(3)) and np.allclose(same.t, 0)
+    assert np.allclose(tf.chain(known, 'anat', 'tracking_leds').apply(to_anat.apply(eye)), eye)
+    fails(tf.chain, [to_world, tracked], 'anat', 'world')
 
     # Files: next to the poses, readable again, valid after moving everything together
     with tempfile.TemporaryDirectory() as tmp:
         tmp = Path(tmp)
         (tmp / 'run').mkdir(), (tmp / 'repo').mkdir()
         (tmp / 'calib.yml').write_text('calibration\n')
-        poses = tmp / 'run' / 'a_poses.csv'
+        poses = naming.tracking_file(tmp / 'run' / 'a')
         result.header = provenance.make_header({'calibration': tmp / 'calib.yml'}, relative_to=poses.parent)
-        result.save(poses)
-        assert results.TrackingResult.load(poses.with_suffix('.yml')).fridx.shape == (n,)  # the yml is the main file
-        info = yaml_of(poses.with_suffix('.yml'))
-        assert info['transformation'] == {**info['transformation'], 'from': 'tracking_leds', 'to': 'camera_system',
-                                          'time': 'dynamic', 'table': 'a_poses.csv'}
+        result.save(poses)  # names no LEDs yet: they are written as an object next to it
+        assert result.meta['leds'] == './a_object_leds.yml'
         files = [obj.save(poses, rig, result) for obj in (plane, anatomy, target)]
         assert [f.name for f in files] == ['a_object_xyplane.yml', 'a_object_anatomy.yml', 'a_object_target.yml']
-        assert sorted(f.name for f in (tmp / 'run').iterdir() if 'object' in f.name) == [
-            'a_object_anatomy.yml', 'a_object_anatomy_marks.csv', 'a_object_target.yml', 'a_object_target_marks.csv',
-            'a_object_target_points.csv', 'a_object_xyplane.yml', 'a_object_xyplane_marks.csv']
+        made = [tf.save(to_world, poses), tf.save(to_anat, files[1])]  # any file of the result gives the prefix
+        assert sorted(f.name for f in (tmp / 'run').iterdir()) == [
+            'a_object_anatomy.yml', 'a_object_anatomy_marks.csv', 'a_object_leds.yml', 'a_object_target.yml',
+            'a_object_target_marks.csv', 'a_object_target_points.csv', 'a_object_xyplane.yml',
+            'a_object_xyplane_marks.csv', 'a_transformation_camera_system_to_world.yml',
+            'a_transformation_tracking_leds_to_anat.yml', 'a_transformation_tracking_leds_to_camera_system.csv',
+            'a_transformation_tracking_leds_to_camera_system.yml',
+            'a_transformation_tracking_leds_to_camera_system_candidates.csv']
         head = provenance.read_header(files[1])
-        assert head['dep-file_poses'] == './a_poses.csv' and head['dep-file_marks'] == './a_object_anatomy_marks.csv'
-        assert 'dep-hash_calibration' in head and 'dep-file_poses' not in provenance.read_header(files[0])
+        assert head['dep-file_tracking'] == './a_transformation_tracking_leds_to_camera_system.csv'
+        assert head['dep-file_marks'] == './a_object_anatomy_marks.csv'
+        assert 'dep-hash_calibration' in head and 'dep-file_tracking' not in provenance.read_header(files[0])
+        head = provenance.read_header(made[1])
+        assert head['dep-file_object'] == './a_object_anatomy.yml' and 'dep-hash_object' in head
         for file in sorted((tmp / 'run').iterdir()):
             shutil.move(file, tmp / 'repo' / file.name)
-        import warnings
+        repo = tmp / 'repo'
         with warnings.catch_warnings():
             warnings.simplefilter('ignore', bbo_header.GeneratorMismatchWarning)
-            for file in sorted((tmp / 'repo').iterdir()):
+            for file in sorted(repo.iterdir()):
                 assert bbo_header.check_header(file, recursive=True), file
-        info = yaml_of(tmp / 'repo' / 'a_object_anatomy.yml')
-        assert info['coordinate_system'] == 'tracking_leds' and info['time'] == 'fixed' and info['unit'] == 'cm'
-        assert info['transformation']['from'] == 'tracking_leds' and info['transformation']['to'] == 'anat'
+
+        # Objects hold points, transformations hold the rule and what they were made from
+        info = yaml_of(repo / 'a_object_anatomy.yml')
+        assert (info['format'], info['coordinate_system'], info['time'], info['unit']) == (
+            'multitrackpy-object', 'tracking_leds', 'fixed', 'cm')
+        assert 'transformation' not in info and 'rule' not in info
         assert info['points']['nose']['n_views'] == 6 and len(info['points']['nose']['coords']) == 3
+        info = yaml_of(repo / 'a_transformation_tracking_leds_to_anat.yml')
+        assert (info['format'], info['from'], info['to'], info['time'], info['made_from']) == (
+            'multitrackpy-transformation', 'tracking_leds', 'anat', 'fixed', './a_object_anatomy.yml')
+        assert info['rule']['pitch_offset'] == 'rat' and info['rule']['pitch_offset_deg'] == 30.0
+        for tr in (to_world, to_anat):
+            stored = tf.read(naming.transformation_file(repo / 'a', tr.source, tr.target))
+            assert (stored.source, stored.target, stored.made_from, stored.rule) == (
+                tr.source, tr.target, tr.made_from, tr.rule)
+            assert np.allclose(stored.R, tr.R, atol=1e-9) and np.allclose(stored.t, tr.t, atol=1e-5)
+        stored = tf.read(naming.tracking_file(repo / 'a'))
+        assert stored.dynamic and (stored.source, stored.target) == ('tracking_leds', 'camera_system')
+        assert np.allclose(stored.t, t, atol=1e-3, equal_nan=True)
         for obj, name in ((plane, 'xyplane'), (anatomy, 'anatomy'), (target, 'target')):
-            file = tmp / 'repo' / f'a_object_{name}.yml'
+            file = naming.object_file(repo / 'a', name)
             loaded = mo.MarkedObject.load(file)
-            assert (loaded.kind, loaded.coordinate_system, loaded.dynamic, loaded.point_names, loaded.rule) == (
-                obj.kind, obj.coordinate_system, obj.dynamic, obj.point_names, obj.rule)
+            assert (loaded.kind, loaded.coordinate_system, loaded.dynamic, loaded.point_names) == (
+                obj.kind, obj.coordinate_system, obj.dynamic, obj.point_names)
             loaded.solve(rig, result)
             assert np.allclose(loaded.solution['points'], obj.solution['points'], atol=0.02, equal_nan=True)
-            if obj.transformation() is not None:
-                source, target_system, stored = mo.stored_transformation(file)
-                assert np.allclose(stored.R, obj.transformation().R, atol=1e-9)
-                assert np.allclose(stored.t, obj.transformation().t, atol=1e-5)
-                assert np.allclose(loaded.transformation().R, stored.R, atol=1e-3)
             stored = mo.read_points(file)
             assert (stored['kind'], stored['coordinate_system'], stored['dynamic']) == (obj.kind, obj.coordinate_system, obj.dynamic)
             assert np.allclose(stored['points'], obj.solution['points'], atol=1e-4, equal_nan=True)
+        # A transformation can be made again from the stored points, e.g. with another pitch offset
+        again = tf.anat_from_anatomy(mo.read_points(repo / 'a_object_anatomy.yml'), 'rat')
+        assert np.allclose(again.R, to_anat.R, atol=1e-3) and np.allclose(again.t, to_anat.t, atol=1e-3)
+        assert tf.anat_from_anatomy(mo.read_points(repo / 'a_object_anatomy.yml'), 'mouse').rule['pitch_offset_deg'] == 40
+
         # The LEDs are an object in the same format: fixed points in tracking_leds, found by tracking
-        result.model.save(tmp / 'repo' / 'a_model.yml')
-        leds = mo.read_points(tmp / 'repo' / 'a_model.yml')
-        assert (leds['kind'], leds['coordinate_system'], leds['dynamic'], leds['unit']) == ('leds', 'tracking_leds', False, 'cm')
+        leds_file = naming.object_file(repo / 'a', 'leds')
+        leds = mo.read_points(leds_file)
+        assert (leds['name'], leds['kind'], leds['coordinate_system'], leds['dynamic'], leds['unit']) == (
+            'leds', 'leds', 'tracking_leds', False, 'cm')
         assert leds['point_names'] == result.model.led_names and np.allclose(leds['points'], MODEL)
-        again = objectmodel.ObjectModel.load(tmp / 'repo' / 'a_model.yml')
+        again = objectmodel.ObjectModel.load(leds_file)
         assert np.allclose(again.space_coords, MODEL) and again.led_names == result.model.led_names
-        assert results.TrackingResult.load(tmp / 'repo' / 'a_poses.yml').model.n_leds == len(MODEL)
-        # Model files of earlier versions, and hand written ones, are still read
-        old = objectmodel.ObjectModel.from_dict({'format': 'multitrackpy-objectmodel', 'space_coords': MODEL.tolist(),
-                                                 'led_names': [f'l{i}' for i in range(len(MODEL))]})
-        assert np.allclose(old.space_coords, MODEL) and old.led_names[1] == 'l1'
+        fails(mo.MarkedObject.load, leds_file)  # not marked
+        assert results.TrackingResult.load(naming.tracking_file(repo / 'a')).model.n_leds == len(MODEL)
+        fails(results.TrackingResult.load, repo / 'a_transformation_tracking_leds_to_anat.yml')  # no poses
+        # A model written by hand needs just the positions
         assert objectmodel.ObjectModel.from_dict({'space_coords': MODEL.tolist()}).n_leds == len(MODEL)
-        table = np.loadtxt(tmp / 'repo' / 'a_object_target_points.csv', comments='#', skiprows=0, dtype=str, delimiter='\t')
+        table = np.loadtxt(repo / 'a_object_target_points.csv', comments='#', skiprows=0, dtype=str, delimiter='\t')
         assert table[0].tolist() == ['fridx', 'point', 'x', 'y', 'z', 'n_views', 'pixel_error'] and len(table) == 5
-    for bad in ('a b', 'a/b', ''):
-        try:
-            mo.object_files('x_poses.csv', bad)
-            raise AssertionError(bad)
-        except ValueError:
-            pass
+    for bad in ('a b', 'a/b', '', 'my_object_2', 'object_a', 'a_to_b'):
+        fails(mo.object_files, 'x', bad)
+    assert naming.object_name('./my_object_run_object_left_ear.yml') == 'left_ear'
+    assert naming.prefix_of('d/my_transformation_run_object_left_ear_marks.csv') == Path('d/my_transformation_run')
+    assert naming.prefix_of(naming.tracking_file('d/my_object_run').with_suffix('.csv')) == Path('d/my_object_run')
 
 
 def yaml_of(file):
