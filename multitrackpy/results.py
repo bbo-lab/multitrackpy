@@ -16,7 +16,9 @@ STATUS_FAILED = 0  # No pose (R, t are NaN)
 STATUS_OK = 1  # Unambiguous pose
 STATUS_RESOLVED = 2  # Ambiguous frame, decided by neighboring frames
 STATUS_AMBIGUOUS = 3  # Ambiguous frame that could not be decided (R, t are NaN, candidates are kept)
-STATUS_NAMES = {STATUS_FAILED: 'failed', STATUS_OK: 'ok', STATUS_RESOLVED: 'resolved', STATUS_AMBIGUOUS: 'ambiguous'}
+STATUS_MANUAL = 4  # Pose set by hand (from marked LEDs, or by choosing among the candidates of an ambiguous frame)
+STATUS_NAMES = {STATUS_FAILED: 'failed', STATUS_OK: 'ok', STATUS_RESOLVED: 'resolved', STATUS_AMBIGUOUS: 'ambiguous',
+                STATUS_MANUAL: 'manual'}
 
 # Flags (bit mask)
 FLAG_AMBIGUOUS = 1  # Several clearly different poses explained the frame about equally well
@@ -62,7 +64,8 @@ def column_descriptions():
     return {
         'fridx': 'frame index, 0-based',
         'time': 'frame time (only if frame times were given)',
-        'status': '0: failed, 1: ok, 2: ambiguous frame decided by its neighbors, 3: ambiguous and undecided',
+        'status': '0: failed, 1: ok, 2: ambiguous frame decided by its neighbors, 3: ambiguous and undecided, '
+                  '4: set by hand',
         'flags': 'bit mask, 1: frame was ambiguous, 2: pose jumps relative to both neighboring frames',
         'n_cams': 'cameras with a usable frame',
         'x, y, z': 'position of the model origin in world coordinates (calibration units)',
@@ -201,6 +204,13 @@ class TrackingResult:
             'format': 'multitrackpy-poses',
             'version': 2,
             'files': {'poses': csv_file.name, 'candidates': cand_file.name},
+            # The result in terms of coordinate systems: this file is the transformation, its table is in 'poses'
+            'transformation': {
+                'from': 'head_led', 'to': 'camera_system', 'time': 'dynamic', 'table': csv_file.name,
+                'convention': 'x_camera_system = R @ x_head_led + t, per row of the table: t = (x, y, z), R = '
+                              'rotation matrix of the rotation vector (rx, ry, rz). head_led: coordinate system of '
+                              'the object model, camera_system: that of the calibration.',
+            },
             'convention': 'X_world = R @ x_model + t, with t = (x, y, z) and R = rotation matrix of the rotation '
                           'vector (rx, ry, rz) (axis * angle in rad, as in cv2.Rodrigues or '
                           'scipy.spatial.transform.Rotation.from_rotvec). World: calibration coordinate system and '
@@ -258,8 +268,10 @@ class TrackingResult:
 
 
 def result_files(filename):
-    """(pose table, description, candidate table) for the name of a pose table."""
+    """(pose table, description, candidate table) for the name of a pose table, or of its description (yml)."""
     filename = Path(filename)
+    if filename.suffix == '.yml':
+        filename = filename.with_suffix('.csv')
     return filename, filename.with_suffix('.yml'), filename.with_name(filename.stem + '_candidates.csv')
 
 

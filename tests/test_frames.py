@@ -73,22 +73,21 @@ def test_world_from_horizontal_plane():
     assert np.abs(solved - points).max() < 0.05
     up = rig.centers.mean(axis=0)
 
-    frame, plane = frames.world_from_plane(solved, up, origin=solved[0], x_point=solved[1])
+    # z up, origin at the first point, x from the first to the second point
+    frame, plane = frames.world_from_plane(solved, up)
     assert plane.rms < 0.03 and np.allclose(np.cross(frame.R[0], frame.R[1]), frame.R[2])
     assert np.allclose(frame.R @ frame.R.T, np.eye(3), atol=1e-12)
     in_world = frame.apply(points)
     assert np.abs(in_world - on_floor).max() < 0.08, np.abs(in_world - on_floor).max()  # the marked system is recovered
     assert np.all(frame.apply(rig.centers)[:, 2] > 50)  # cameras are above the floor
     assert np.allclose(frame.inverse().apply(in_world), points)
-
-    # z down: same origin and x, cameras at negative z
-    down, _ = frames.world_from_plane(solved, up, origin=solved[0], x_point=solved[1], z_up=False)
-    assert np.all(down.apply(rig.centers)[:, 2] < -50) and np.allclose(down.R[0], frame.R[0])
-    assert np.allclose(np.cross(down.R[0], down.R[1]), down.R[2])
-    # Defaults: origin in the centroid, x along the x axis of camera 0; origin and x points off the plane are projected
-    default, plane = frames.world_from_plane(solved, up)
-    assert np.allclose(default.apply(solved.mean(axis=0)), 0, atol=1e-9)
-    assert default.R[0] @ np.array([1.0, 0, 0]) > 0.9 and abs(default.R[1] @ np.array([1.0, 0, 0])) < 1e-9
+    first, second = frame.apply(solved[0]), frame.apply(solved[1])
+    assert np.allclose(first[:2], 0, atol=1e-9) and second[0] > 9 and abs(second[1]) < 1e-9
+    # Whatever the order of the other points and the side that "up" is given from the fit as
+    assert np.allclose(frames.world_from_plane(solved[[0, 1, 5, 4, 3, 2]], up)[0].R, frame.R, atol=1e-9)
+    # Other origin and x; points off the plane are projected onto it
+    other, _ = frames.world_from_plane(solved, up, origin=solved[2], x_point=solved[3])
+    assert np.allclose(other.apply(solved[2])[:2], 0, atol=1e-9) and np.allclose(other.R[2], frame.R[2])
     lifted, _ = frames.world_from_plane(solved, up, origin=solved[0] + 5 * plane.normal, x_point=solved[1] + 2 * plane.normal)
     assert np.allclose(lifted.R, frame.R, atol=1e-9) and np.allclose(lifted.t, frame.t, atol=1e-9)
     # Points on a line give no plane
@@ -102,15 +101,26 @@ def test_world_from_horizontal_plane():
 
 def test_anatomy_from_eyes_and_nose():
     rng = np.random.default_rng(4)
-    # Anatomical points in an anatomical system (x forward, y right, z down; eyes and nose are in the plane z = 0 by
-    # definition), placed somewhere in model coordinates
-    eye_left, eye_right, nose, ear = np.array([[0, -0.5, 0], [0, 0.5, 0], [1.2, 0.1, 0], [-0.8, 0.9, -0.3]])
+    # Anatomical points in an anatomical system (FLU: x forward, y left, z up; without offset, the nose is straight
+    # ahead of the point between the eyes), placed somewhere in model coordinates
+    eye_left, eye_right, nose, ear = np.array([[0, 0.5, 0], [0, -0.5, 0], [1.2, 0, 0], [-0.8, 0.9, 0.3]])
     model_from_anat = Rotation.from_rotvec(rng.normal(size=3)).as_matrix()
     shift = np.array([-1.0, 0.3, 2.0])
     in_model = np.array([eye_left, eye_right, nose, ear]) @ model_from_anat.T + shift
     frame = frames.anatomy_from_eyes_nose(*in_model[:3])
     assert np.allclose(frame.apply(in_model), [eye_left, eye_right, nose, ear], atol=1e-12)
     assert np.allclose(np.cross(frame.R[0], frame.R[1]), frame.R[2])
+    # Eyes that are not symmetric to the nose: left stays perpendicular to forward, the eyes are at +-y on average
+    skewed = in_model[:3] + np.array([[0, 0, 0], [0, 0, 0], [0.0, 0.2, 0.1]]) @ model_from_anat.T
+    f = frames.anatomy_from_eyes_nose(*skewed)
+    a = f.apply(skewed)
+    assert np.allclose(a[2, 1:], 0, atol=1e-12) and a[0, 1] > 0 > a[1, 1] and np.allclose(a[0] + a[1], 0, atol=1e-12)
+    assert np.allclose(a[:2, 2], 0, atol=1e-12)  # up is perpendicular to the line between the eyes
+    # Species offset: forward is turned towards up, so the nose is below forward; left stays
+    turned = frames.anatomy_from_eyes_nose(*in_model[:3], pitch_offset=np.deg2rad(20))
+    n = turned.apply(in_model[2])
+    assert np.allclose(turned.R[1], frame.R[1]) and np.isclose(np.rad2deg(np.arctan2(-n[2], n[0])), 20)
+    assert np.isclose(np.linalg.det(turned.R), 1)
     # The general rule: all pairs of axes give right handed systems with the points where they are asked for
     for first in 'xyz':
         for second in 'xyz':
@@ -144,6 +154,138 @@ def test_poses_in_world_and_anatomy():
         ok = np.isfinite(t[:, 0])
         assert np.allclose(got[ok], expected[ok], atol=1e-9) and np.all(np.isnan(got[~ok]))
         assert np.allclose(np.linalg.det(R2[ok]), 1)
+
+
+def test_marked_objects_and_their_files():
+    import shutil
+    import tempfile
+    from bbo import header as bbo_header
+    from multitrackpy import markedobjects as mo, objectmodel, provenance, results
+    from test_synthetic import MODEL
+    rig, rng = make_rig(), np.random.default_rng(6)
+    n = 400
+    R, t = make_poses(n, rng)
+    R[130], t[130] = np.nan, np.nan
+    result = results.TrackingResult(
+        fridx=np.arange(n), R=R, t=t, status=np.ones(n, dtype=np.int8), flags=np.zeros(n, dtype=np.uint8), quality={},
+        match=None, n_cams=np.full(n, 4, dtype=np.int8), model=objectmodel.ObjectModel(MODEL, unit='cm'))
+
+    def click_all(obj, name, world_point, fridx, cams=(0, 1, 2, 3), noise=0.2):
+        xy = rig.project_pixels(np.asarray(world_point, dtype=float)[None])[:, 0]
+        for cam in cams:
+            obj.set_click(name, fridx, cam, xy[cam] + rng.normal(scale=noise, size=2))
+
+    # xy plane: points on a tilted floor, clicked at whatever frame; defines camera_system -> world
+    tilt = Rotation.from_euler('xy', [0.2, -0.15]).as_matrix()
+    on_floor = np.array([[0, 0, 0], [10, 0, 0], [0, 8, 0], [-7, -6, 0], [5, -9, 0.0]])
+    floor = on_floor @ tilt.T + [1.0, 2.0, -3.0]
+    plane = mo.MarkedObject('xyplane', mo.CAMERA_SYSTEM, kind=mo.KIND_XYPLANE)
+    for i, p in enumerate(floor):
+        click_all(plane, f'p{i}', p, fridx=10 * i, cams=(i % 4, (i + 1) % 4, (i + 2) % 4))
+    sol = plane.solve(rig)
+    assert sol['transformation']['to'] == 'world' and np.abs(plane.transformation().apply(floor) - on_floor).max() < 0.1
+    assert np.all(sol['n_views'] == 3) and np.nanmax(np.abs(sol['plane_distance'])) < 0.05 and sol['click_used'].all()
+    # Two points define no plane: points are solved, but there is no transformation
+    plane.remove_click('p2'), plane.remove_click('p3'), plane.remove_click('p4', camera=0)
+    assert plane.solve(rig)['transformation'] is not None and plane.solution['n_views'].tolist() == [3, 3, 0, 0, 2]
+    plane.remove_click('p4', fridx=40)
+    assert plane.solve(rig)['transformation'] is None and plane.solution['n_views'].tolist() == [3, 3, 0, 0, 0]
+    for i in (2, 3, 4):
+        click_all(plane, f'p{i}', floor[i], fridx=5)
+    assert plane.solution is None and plane.transformation() is None  # clicks changed: has to be solved again
+    plane.solve(rig)
+
+    # Anatomy: eyes and nose in head_led, each clicked at a few frames in one or two cameras; defines head_led -> anat
+    anat_points = {'eye_left': [0.3, 0.6, 1.5], 'eye_right': [0.3, -0.6, 1.5], 'nose': [1.6, 0.0, 1.9], 'ear_left': [-0.5, 0.9, 1.2]}
+    anatomy = mo.MarkedObject('anatomy', mo.HEAD_LED, kind=mo.KIND_ANATOMY, point_names=['ear_left'],
+                              rule={'pitch_offset': 0.1})
+    assert anatomy.point_names == ['eye_left', 'eye_right', 'nose', 'ear_left']
+    for name, x in anat_points.items():
+        for k, fridx in enumerate((20, 130, 250, 380)):  # 130 has no pose
+            click_all(anatomy, name, R[fridx] @ x + t[fridx] if fridx != 130 else [0, 0, 0.0], fridx, cams=(k % 4, (k + 2) % 4))
+    sol = anatomy.solve(rig, result)
+    assert np.abs(sol['points'] - np.array(list(anat_points.values()))).max() < 0.05, sol['points']
+    assert sol['n_views'].tolist() == [6, 6, 6, 6] and np.count_nonzero(~sol['click_used']) == 8
+    frame = anatomy.transformation()
+    a = frame.apply(sol['points'])
+    assert a[0, 1] > 0 > a[1, 1] and np.allclose(a[0] + a[1], 0, atol=1e-9) and a[2, 0] > 0 > a[2, 2]  # FLU, nose below forward
+    try:
+        anatomy.solve(rig)
+        raise AssertionError("no error for an object in head_led without poses")
+    except ValueError:
+        pass
+
+    # A moving target: its own position in every frame
+    target = mo.MarkedObject('target', mo.CAMERA_SYSTEM, dynamic=True)
+    path = {fridx: np.array([0.05 * fridx - 5, 3.0, 2.0]) for fridx in (40, 41, 45)}
+    for fridx, p in path.items():
+        click_all(target, 'center', p, fridx, cams=(0, 2))
+    click_all(target, 'center', [0, 0, 0.0], 50, cams=(1,))  # one view: no position
+    sol = target.solve(rig)
+    assert sol['fridx'].tolist() == [40, 41, 45, 50] and np.all(np.isnan(sol['points'][3]))
+    assert np.abs(sol['points'][:3, 0] - np.array(list(path.values()))).max() < 0.05
+
+    # Poses in anat -> world
+    R2, t2 = frames.apply(R, t, world=plane.transformation(), anatomy=frame)
+    eye_world = plane.transformation().apply(R[20] @ np.array(anat_points['eye_left']) + t[20])
+    assert np.linalg.norm(R2[20] @ frame.apply(anat_points['eye_left']) + t2[20] - eye_world) < 1e-9
+
+    # Files: next to the poses, readable again, valid after moving everything together
+    with tempfile.TemporaryDirectory() as tmp:
+        tmp = Path(tmp)
+        (tmp / 'run').mkdir(), (tmp / 'repo').mkdir()
+        (tmp / 'calib.yml').write_text('calibration\n')
+        poses = tmp / 'run' / 'a_poses.csv'
+        result.header = provenance.make_header({'calibration': tmp / 'calib.yml'}, relative_to=poses.parent)
+        result.save(poses)
+        assert results.TrackingResult.load(poses.with_suffix('.yml')).fridx.shape == (n,)  # the yml is the main file
+        info = yaml_of(poses.with_suffix('.yml'))
+        assert info['transformation'] == {**info['transformation'], 'from': 'head_led', 'to': 'camera_system',
+                                          'time': 'dynamic', 'table': 'a_poses.csv'}
+        files = [obj.save(poses, rig, result) for obj in (plane, anatomy, target)]
+        assert [f.name for f in files] == ['a_object_xyplane.yml', 'a_object_anatomy.yml', 'a_object_target.yml']
+        assert sorted(f.name for f in (tmp / 'run').iterdir() if 'object' in f.name) == [
+            'a_object_anatomy.yml', 'a_object_anatomy_marks.csv', 'a_object_target.yml', 'a_object_target_marks.csv',
+            'a_object_target_points.csv', 'a_object_xyplane.yml', 'a_object_xyplane_marks.csv']
+        head = provenance.read_header(files[1])
+        assert head['dep-file_poses'] == './a_poses.csv' and head['dep-file_marks'] == './a_object_anatomy_marks.csv'
+        assert 'dep-hash_calibration' in head and 'dep-file_poses' not in provenance.read_header(files[0])
+        for file in sorted((tmp / 'run').iterdir()):
+            shutil.move(file, tmp / 'repo' / file.name)
+        import warnings
+        with warnings.catch_warnings():
+            warnings.simplefilter('ignore', bbo_header.GeneratorMismatchWarning)
+            for file in sorted((tmp / 'repo').iterdir()):
+                assert bbo_header.check_header(file, recursive=True), file
+        info = yaml_of(tmp / 'repo' / 'a_object_anatomy.yml')
+        assert info['coordinate_system'] == 'head_led' and info['time'] == 'fixed' and info['unit'] == 'cm'
+        assert info['transformation']['from'] == 'head_led' and info['transformation']['to'] == 'anat'
+        assert info['points']['nose']['n_views'] == 6 and len(info['points']['nose']['coords']) == 3
+        for obj, name in ((plane, 'xyplane'), (anatomy, 'anatomy'), (target, 'target')):
+            file = tmp / 'repo' / f'a_object_{name}.yml'
+            loaded = mo.MarkedObject.load(file)
+            assert (loaded.kind, loaded.coordinate_system, loaded.dynamic, loaded.point_names, loaded.rule) == (
+                obj.kind, obj.coordinate_system, obj.dynamic, obj.point_names, obj.rule)
+            loaded.solve(rig, result)
+            assert np.allclose(loaded.solution['points'], obj.solution['points'], atol=0.02, equal_nan=True)
+            if obj.transformation() is not None:
+                source, target_system, stored = mo.stored_transformation(file)
+                assert np.allclose(stored.R, obj.transformation().R, atol=1e-9)
+                assert np.allclose(stored.t, obj.transformation().t, atol=1e-5)
+                assert np.allclose(loaded.transformation().R, stored.R, atol=1e-3)
+        table = np.loadtxt(tmp / 'repo' / 'a_object_target_points.csv', comments='#', skiprows=0, dtype=str, delimiter='\t')
+        assert table[0].tolist() == ['fridx', 'point', 'x', 'y', 'z', 'n_views', 'pixel_error'] and len(table) == 5
+    for bad in ('a b', 'a/b', ''):
+        try:
+            mo.object_files('x_poses.csv', bad)
+            raise AssertionError(bad)
+        except ValueError:
+            pass
+
+
+def yaml_of(file):
+    from multitrackpy import textio
+    return textio.read_yaml(file)
 
 
 if __name__ == '__main__':

@@ -1,15 +1,16 @@
 """Coordinate systems from marked points (see docs/gui_plan.md).
 
-Tracking gives poses of the object model in calibration coordinates: X_cal = R_pose @ x_model + t_pose. Both
-coordinate systems are technical: the calibration one is that of camera 0, the model one is defined by the LEDs.
-This module derives the two that analyses want, each as a rigid transformation (Frame):
+Tracking gives poses of the object model in calibration coordinates: X_cal = R_pose @ x_model + t_pose, i.e. the
+transformation head_led -> camera_system. Both coordinate systems are technical: camera_system is that of camera 0,
+head_led is defined by the LEDs. This module derives the two that analyses want, each as a rigid transformation
+(Frame):
 
- * world: calibration coordinates -> a system with z along gravity, from points on a horizontal plane
-   (world_from_plane),
- * anatomy: model coordinates -> a system of the head, from anatomical points in model coordinates
-   (anatomy_from_eyes_nose, frame_from_three_points),
+ * world: camera_system -> a system with z up along gravity, from points on a horizontal plane (world_from_plane),
+ * anat: head_led -> a system of the head (x forward, y left, z up), from anatomical points in head_led
+   (anatomy_from_eyes_nose; frame_from_three_points for other rules),
 
-and applies them to poses (apply). The points come from triangulate.py.
+and applies them to poses (apply). The points come from triangulate.py; markedobjects.py connects both with the
+clicks and the files.
 """
 from dataclasses import dataclass
 
@@ -78,27 +79,26 @@ def fit_plane(points):
     return Plane(centroid, normal, (points - centroid) @ normal)
 
 
-def world_from_plane(plane_points, up, origin=None, x_point=None, x_direction=(1.0, 0.0, 0.0), z_up=True):
-    """World system with z along gravity, from points on a horizontal plane.
+def world_from_plane(plane_points, up, origin=None, x_point=None):
+    """World system with z along gravity, from points on a horizontal plane (the xy plane of the world).
 
-    plane_points (n, 3): points on the plane, in calibration coordinates.
+    plane_points (n, 3): points on the plane, in the order in which they were marked, in calibration coordinates.
+        The plane is fitted to all of them.
     up: a point on the upper side of the plane, e.g. a camera position for cameras above the arena (the plane fit
         itself cannot tell up from down).
-    origin: point that becomes the origin after projection onto the plane (i.e. the plane is z = 0 and the origin is
-        below or above this point). Default: centroid of the plane points.
-    x_point: +x points from the origin towards this point (projected onto the plane). Default: x_direction.
-    x_direction: direction in calibration coordinates whose projection onto the plane is +x, if there is no x_point
-        (default: x axis of camera 0).
-    z_up: z points up (True) or down (False). y completes the right handed system.
+    origin: point that becomes the origin after projection onto the plane. Default: the first plane point.
+    x_point: +x points from the origin towards this point (projected onto the plane). Default: the second plane
+        point.
 
-    Returns (Frame calibration -> world, Plane with its normal pointing up).
+    z points up, y = z cross x. Returns (Frame calibration -> world, Plane with its normal pointing up).
     """
+    plane_points = np.asarray(plane_points, dtype=float).reshape(-1, 3)
     plane = fit_plane(plane_points)
     if (np.asarray(up, dtype=float) - plane.point) @ plane.normal < 0:
         plane = Plane(plane.point, -plane.normal, -plane.distance)
-    z = plane.normal if z_up else -plane.normal
-    o = plane.project(plane.point if origin is None else origin)
-    x = np.asarray(x_direction, dtype=float) if x_point is None else np.asarray(x_point, dtype=float) - o
+    z = plane.normal
+    o = plane.project(plane_points[0] if origin is None else origin)
+    x = np.asarray(plane_points[1] if x_point is None else x_point, dtype=float) - o
     x = _unit(x - (x @ z) * z, "The x axis")
     return Frame.from_axes(o, x, np.cross(z, x), z), plane
 
@@ -123,12 +123,26 @@ def frame_from_three_points(origin, towards, third, first='x', second='y'):
     return Frame.from_axes(origin, *axes)
 
 
-def anatomy_from_eyes_nose(eye_left, eye_right, nose):
-    """Anatomical system of the head from the two eyes and the nose (in model coordinates): origin at the midpoint
-    of the eyes, y from the left to the right eye, x towards the nose (perpendicular to y), z = x cross y, which
-    points down. Returns the Frame model -> anatomy."""
+def anatomy_from_eyes_nose(eye_left, eye_right, nose, pitch_offset=0.0):
+    """Anatomical system of the head (FLU: x forward, y left, z up) from the two eyes and the nose, given in model
+    coordinates. Origin: the point between the eyes.
+
+     * pre-forward: from the point between the eyes to the nose,
+     * pre-up: perpendicular to pre-forward and to the line between the eyes,
+     * left: perpendicular to pre-forward and pre-up,
+     * forward and up: pre-forward and pre-up, turned around the left axis by pitch_offset (rad; species specific:
+       the line from the eyes to the nose is not what is called forward in every species). Positive values turn
+       forward towards pre-up, i.e. the nose is then below the forward direction.
+
+    Returns the Frame model -> anatomy.
+    """
     eye_left, eye_right = np.asarray(eye_left, dtype=float), np.asarray(eye_right, dtype=float)
-    return frame_from_three_points(0.5 * (eye_left + eye_right), eye_right, nose, first='y', second='x')
+    origin = 0.5 * (eye_left + eye_right)
+    pre_forward = _unit(np.asarray(nose, dtype=float) - origin, "The forward direction")
+    pre_up = _unit(np.cross(pre_forward, eye_left - eye_right), "The up direction")
+    left = np.cross(pre_up, pre_forward)
+    c, s = np.cos(pitch_offset), np.sin(pitch_offset)
+    return Frame.from_axes(origin, c * pre_forward + s * pre_up, left, c * pre_up - s * pre_forward)
 
 
 def apply(R, t, world=None, anatomy=None):
