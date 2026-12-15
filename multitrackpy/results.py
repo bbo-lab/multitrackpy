@@ -206,9 +206,9 @@ class TrackingResult:
             'files': {'poses': csv_file.name, 'candidates': cand_file.name},
             # The result in terms of coordinate systems: this file is the transformation, its table is in 'poses'
             'transformation': {
-                'from': 'head_led', 'to': 'camera_system', 'time': 'dynamic', 'table': csv_file.name,
-                'convention': 'x_camera_system = R @ x_head_led + t, per row of the table: t = (x, y, z), R = '
-                              'rotation matrix of the rotation vector (rx, ry, rz). head_led: coordinate system of '
+                'from': 'tracking_leds', 'to': 'camera_system', 'time': 'dynamic', 'table': csv_file.name,
+                'convention': 'x_camera_system = R @ x_tracking_leds + t, per row of the table: t = (x, y, z), R = '
+                              'rotation matrix of the rotation vector (rx, ry, rz). tracking_leds: coordinate system of '
                               'the object model, camera_system: that of the calibration.',
             },
             'convention': 'X_world = R @ x_model + t, with t = (x, y, z) and R = rotation matrix of the rotation '

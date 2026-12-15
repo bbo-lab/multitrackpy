@@ -27,17 +27,17 @@ are written so that it can read them.)
 | Coordinate system | What | Defined by |
 |---|---|---|
 | `camera_system` | system of the calibration (camera 0) | calibcam |
-| `head_led` | system of the object model | the LEDs (canonical rule of `objectmodel.py`) |
+| `tracking_leds` | system of the object model | the LEDs (canonical rule of `objectmodel.py`) |
 | `world` | gravity based: z up | a marked xy plane |
 | `anat` | head of the animal: x forward, y left, z up | marked eyes and nose |
 
 | Transformation | Time | Found by | File |
 |---|---|---|---|
-| `head_led` → `camera_system` | dynamic (per frame) | tracking | `PREFIX_poses.yml` (+ `.csv`) |
+| `tracking_leds` → `camera_system` | dynamic (per frame) | tracking | `PREFIX_poses.yml` (+ `.csv`) |
 | `camera_system` → `world` | fixed | marking an xy plane | `PREFIX_object_xyplane.yml` |
-| `head_led` → `anat` | fixed | marking eyes and nose | `PREFIX_object_anatomy.yml` |
+| `tracking_leds` → `anat` | fixed | marking eyes and nose | `PREFIX_object_anatomy.yml` |
 
-- The job of **tracking** is to find the LEDs in `head_led` and the transformation `head_led` → `camera_system`.
+- The job of **tracking** is to find the LEDs in `tracking_leds` and the transformation `tracking_leds` → `camera_system`.
 - The job of the **GUI** is to let the user mark objects in either of these two systems.
 - **Nothing is stored in `world` or `anat`.** These two depend on rules and manual adjustment and can change
   without any click changing. Marked points are stored in the system they were marked in; `world` and `anat`
@@ -123,18 +123,36 @@ were moved. What is not found is asked for once and remembered per computer (not
   - detected blobs,
   - projected LEDs of the current pose with names, coloured by match, with the line to their blob,
   - the alternative poses of an ambiguous frame,
-  - the points of all marked objects: clicks, and the solved points projected back (the line between them is the
-    error of the click),
+  - the clicks of the marked objects, with the line to their solved point projected back (the error of the click),
   - the epipolar line of the point that is being marked, from the views where it is already clicked,
-  - axes of the coordinate systems and a grid of the xy plane,
+  - everything that is selected for projection in the content tree of the 3d view (objects, trajectories,
+    coordinate systems, see below),
   - a 3d model (mesh) projected into the image, if one is loaded and placed.
 - Pixel position and value under the cursor in the status bar.
 
 ### 3d view
 
-- Cameras, LEDs of the current pose with struts, a decimated trajectory (coloured by time or status), the points
-  of marked objects, the xy plane as a grid, axis triads of all coordinate systems, meshes.
-- Axes with ticks in calibration units; shown in `camera_system` or in `world` (z up), switchable.
+- **Base coordinate system**: selectable per 3d view among all coordinate systems that are known
+  (`camera_system`, `world`, `tracking_leds`, `anat`). The scene is drawn in it, with ticks in calibration units.
+  `world` is what users will mostly want (z up); with `tracking_leds` or `anat` as base, the head stands still and
+  the room moves around it. A system that is not defined yet (no xy plane, no anatomy) cannot be chosen.
+- **Content**: selectable from a tree with check boxes, per 3d view. Everything is converted into the base system
+  through the chain of transformations, per frame where a dynamic one is involved.
+
+  | Content | Shown as |
+  |---|---|
+  | any object, at the current frame | its points with names; LEDs with struts; an `xyplane` as a semitransparent rectangle (around its points, with a margin); cameras as frustums |
+  | the trajectory of any object | lines through the positions of its points over time (decimated; coloured by time or status) |
+  | any coordinate system | three axes from its origin, red, green, blue for x, y, z, with its name |
+  | the trajectory of the origin of any coordinate system | a line (e.g. origin of `anat` in `world`: the path of the head) |
+
+  "Object" here includes what is not marked: the LEDs (object model, in `tracking_leds`) and the cameras (in
+  `camera_system`). A trajectory only exists where something moves in the base system: a fixed object in
+  `tracking_leds` has one in `world`, an object fixed in `camera_system` has none in `world`.
+- **Projection into the videos**: one switch per content entry ("also in videos"). The same content is then drawn
+  into every video view by projecting it with the calibration: points, trajectories, the rectangle of the xy
+  plane, axes of coordinate systems. So a selection is made once and seen in 3d and in all cameras.
+- Trajectories take a range: everything, or a window around the current frame (e.g. ± 2 s).
 - Orbit, pan, zoom; "view from camera N"; "centre on object".
 - Picking: clicking a trajectory point jumps to its frame; clicking a marked point selects it.
 
@@ -150,7 +168,7 @@ were moved. What is not found is asked for once and remembered per computer (not
 A marked object is a set of named points. On creation, the user says
 
 - its **name**,
-- the **coordinate system** it lives in: `camera_system` or `head_led`,
+- the **coordinate system** it lives in: `camera_system` or `tracking_leds`,
 - whether it is **fixed in time or dynamic**,
 - optionally a **kind** that gives it predefined points and makes it define a coordinate system.
 
@@ -159,20 +177,31 @@ A **click** is: *point NAME, seen by camera C at frame F, at pixel (x, y)*. How 
 | | fixed | dynamic |
 |---|---|---|
 | `camera_system` | One position per point, from the rays of all its clicks. The frames do not matter, so the views can be taken at different times. *xy plane, arena, screens.* | One position per point and frame, from the clicks of that frame. *A manually tracked target.* |
-| `head_led` | One position per point: every click's ray is brought into `head_led` with the pose of its frame, and all of them are solved together. Clicks from many frames and cameras add up, and average the pose noise. *Anatomical features, parts of the implant.* | One position per point and frame, in `head_led`. *Something that moves relative to the head, e.g. a pupil.* |
+| `tracking_leds` | One position per point: every click's ray is brought into `tracking_leds` with the pose of its frame, and all of them are solved together. Clicks from many frames and cameras add up, and average the pose noise. *Anatomical features, parts of the implant.* | One position per point and frame, in `tracking_leds`. *Something that moves relative to the head, e.g. a pupil.* |
 
 Points are solved as the point closest to all rays; every click gets back its distance from the reprojected point,
-so a wrong click shows as a large error. Clicks at frames without pose are kept but not used for `head_led`.
+so a wrong click shows as a large error. Clicks at frames without pose are kept but not used for `tracking_leds`.
 
 Kinds that define a coordinate system (both fixed in time):
 
 | Kind | Lives in | Points | Defines |
 |---|---|---|---|
 | `xyplane` | `camera_system` | any number ≥ 3, not on a line | `camera_system` → `world`: z is the normal of the plane fitted to all points, pointing up (to the side of the cameras); the origin is the first point; x points from the first to the second point; y = z × x. |
-| `anatomy` | `head_led` | `eye_left`, `eye_right`, `nose`; further points as needed | `head_led` → `anat` (FLU): origin between the eyes; pre-forward from there to the nose; pre-up perpendicular to pre-forward and the line between the eyes; left perpendicular to both; forward and up are pre-forward and pre-up turned around left by a species specific offset. |
+| `anatomy` | `tracking_leds` | `eye_left`, `eye_right`, `nose`; further points as needed | `tracking_leds` → `anat` (FLU): origin between the eyes; pre-forward from there to the nose; pre-up perpendicular to pre-forward and the line between the eyes; left perpendicular to both; forward and up are pre-forward and pre-up turned around left by the pitch offset. |
 
-Open point: the offset is implemented as an angle (`rule: pitch_offset`, rad, positive turns forward towards
-pre-up). The exact definition of the species specific factor in the existing analyses still has to be taken over.
+**Pitch offset** of `anatomy`: asked for directly when the object is created, with the options
+
+| Choice | Offset |
+|---|---|
+| none | 0° |
+| rat | 30° |
+| mouse | 40° |
+| custom | an angle to enter |
+
+A positive value pitches the anatomical axes up: forward then points above the line from the eyes to the nose.
+The choice and the angle are stored in the object file (`rule: {pitch_offset: rat, pitch_offset_deg: 30.0}`) and
+are part of the stored transformation. It can be changed later in the object's properties; the transformation and
+everything drawn from it follow at once.
 
 ### Marking in the GUI
 
@@ -197,13 +226,13 @@ PREFIX_object_NAME_points.csv   dynamic objects only:  fridx  point  x  y  z  n_
 ```
 
 - The transformation and the points it comes from are in the same file, because they depend on each other.
-- Header: the calibration (hash), the marks table, and for objects in `head_led` the pose table
+- Header: the calibration (hash), the marks table, and for objects in `tracking_leds` the pose table
   (`./PREFIX_poses.csv`, hash): such an object is outdated when the poses change, and `check_header` says so.
-- `PREFIX_poses.yml` is the main file of the result. It now has a `transformation` entry (`from: head_led`,
+- `PREFIX_poses.yml` is the main file of the result. It now has a `transformation` entry (`from: tracking_leds`,
   `to: camera_system`, `time: dynamic`, `table: PREFIX_poses.csv`), and results can be loaded by the yml.
 
 Using an object of another result (the xy plane of the same calibration, the anatomy of the same animal and head
-stage) is "import object": it copies the object's files to the current result and solves it there, for `head_led`
+stage) is "import object": it copies the object's files to the current result and solves it there, for `tracking_leds`
 after checking that the object models agree.
 
 ## Correcting poses
@@ -239,7 +268,7 @@ With the same objects, by further kinds or plain points: screens and other recta
 
 ```
 multitrackpy/
-  triangulate.py     clicks -> points, in camera_system or in head_led                              (done)
+  triangulate.py     clicks -> points, in camera_system or in tracking_leds                              (done)
   frames.py          plane fit, rules of world and anat, applying transformations to poses           (done)
   markedobjects.py   objects, clicks, solving, files                                                 (done)
   corrections.py     corrections file, pose from marked LED views, applying corrections to a result
@@ -282,16 +311,17 @@ correction are independent of each other.
 |---|---|---|
 | Core for objects | clicks → points, coordinate systems, object files | done |
 | Viewer | open a result, MDI video views with overlays, 3d view, timeline, navigation | – |
-| Marking | tool, objects dock, epipolar lines, errors, undo, saving; kinds `xyplane` and `anatomy` with their axes drawn; dynamic objects; import of objects | viewer |
+| Content and systems | content tree, base coordinate system, objects / trajectories / coordinate systems in 3d and projected into the videos | viewer |
+| Marking | tool, objects dock, epipolar lines, errors, undo, saving; kinds `xyplane` and `anatomy` (with the pitch offset dialog); dynamic objects; import of objects | viewer |
 | Correction | candidates, marking LEDs, solving, `corrections.py`, tracking again around corrections | viewer |
-| Export | `matlab_export` with `world` and `anat` (xy plane of MTT files, anatomical rotation) | core |
 | Further markings | rectangles / screens, regions, meshes; opening a recording without poses | marking |
 
 ## Open points
 
-1. The species specific offset of `anat`: exact definition and the values in use.
-2. `matlab_export`: which MTT fields `world` and `anat` should fill (`xyplane.R/T/Rinv/Tinv/p/markpts`,
-   `objmodel.strut_anat_R`?), and whether MATLAB's convention for the xy plane agrees with z up (the function
-   `zeroplane` that defines it was not found in `bboanalysis_m`).
-3. Names of the coordinate systems (`camera_system`, `head_led`, `world`, `anat`) are constants in
-   `markedobjects.py`; `head_led` assumes that the tracked object is a head.
+1. Origin of `world`: taken as the first clicked point, projected onto the fitted plane.
+2. The transformations between any two coordinate systems (chains, per frame) are needed by the 3d view and the
+   projections. Until the general framework exists, a small function in the core does this for the four systems
+   here.
+
+Not planned: export of `world` and `anat` to MATLAB. Whoever needs them works in Python, or through thin MATLAB
+wrappers around it. (`matlab_export` of the poses stays as it is.)

@@ -195,11 +195,21 @@ def test_marked_objects_and_their_files():
     assert plane.solution is None and plane.transformation() is None  # clicks changed: has to be solved again
     plane.solve(rig)
 
-    # Anatomy: eyes and nose in head_led, each clicked at a few frames in one or two cameras; defines head_led -> anat
+    # Anatomy: eyes and nose in tracking_leds, each clicked at a few frames in one or two cameras; defines tracking_leds -> anat
     anat_points = {'eye_left': [0.3, 0.6, 1.5], 'eye_right': [0.3, -0.6, 1.5], 'nose': [1.6, 0.0, 1.9], 'ear_left': [-0.5, 0.9, 1.2]}
-    anatomy = mo.MarkedObject('anatomy', mo.HEAD_LED, kind=mo.KIND_ANATOMY, point_names=['ear_left'],
-                              rule={'pitch_offset': 0.1})
+    anatomy = mo.MarkedObject('anatomy', mo.TRACKING_LEDS, kind=mo.KIND_ANATOMY, point_names=['ear_left'],
+                              rule=mo.anatomy_rule('rat'))
     assert anatomy.point_names == ['eye_left', 'eye_right', 'nose', 'ear_left']
+    assert anatomy.rule == {'pitch_offset': 'rat', 'pitch_offset_deg': 30.0}
+    assert mo.anatomy_rule('custom', 12.5) == {'pitch_offset': 'custom', 'pitch_offset_deg': 12.5}
+    assert mo.MarkedObject('a', mo.TRACKING_LEDS, kind=mo.KIND_ANATOMY).rule == {'pitch_offset': 'none', 'pitch_offset_deg': 0.0}
+    assert mo.anatomy_rule('mouse')['pitch_offset_deg'] == 40.0
+    for bad in (('cat', None), ('custom', None), ('rat', 10.0)):
+        try:
+            mo.anatomy_rule(*bad)
+            raise AssertionError(bad)
+        except ValueError:
+            pass
     for name, x in anat_points.items():
         for k, fridx in enumerate((20, 130, 250, 380)):  # 130 has no pose
             click_all(anatomy, name, R[fridx] @ x + t[fridx] if fridx != 130 else [0, 0, 0.0], fridx, cams=(k % 4, (k + 2) % 4))
@@ -208,10 +218,11 @@ def test_marked_objects_and_their_files():
     assert sol['n_views'].tolist() == [6, 6, 6, 6] and np.count_nonzero(~sol['click_used']) == 8
     frame = anatomy.transformation()
     a = frame.apply(sol['points'])
-    assert a[0, 1] > 0 > a[1, 1] and np.allclose(a[0] + a[1], 0, atol=1e-9) and a[2, 0] > 0 > a[2, 2]  # FLU, nose below forward
+    assert a[0, 1] > 0 > a[1, 1] and np.allclose(a[0] + a[1], 0, atol=1e-9)  # FLU, origin between the eyes
+    assert np.isclose(np.rad2deg(np.arctan2(-a[2, 2], a[2, 0])), 30)  # forward is 30 degrees above the eyes-nose line
     try:
         anatomy.solve(rig)
-        raise AssertionError("no error for an object in head_led without poses")
+        raise AssertionError("no error for an object in tracking_leds without poses")
     except ValueError:
         pass
 
@@ -240,7 +251,7 @@ def test_marked_objects_and_their_files():
         result.save(poses)
         assert results.TrackingResult.load(poses.with_suffix('.yml')).fridx.shape == (n,)  # the yml is the main file
         info = yaml_of(poses.with_suffix('.yml'))
-        assert info['transformation'] == {**info['transformation'], 'from': 'head_led', 'to': 'camera_system',
+        assert info['transformation'] == {**info['transformation'], 'from': 'tracking_leds', 'to': 'camera_system',
                                           'time': 'dynamic', 'table': 'a_poses.csv'}
         files = [obj.save(poses, rig, result) for obj in (plane, anatomy, target)]
         assert [f.name for f in files] == ['a_object_xyplane.yml', 'a_object_anatomy.yml', 'a_object_target.yml']
@@ -258,8 +269,8 @@ def test_marked_objects_and_their_files():
             for file in sorted((tmp / 'repo').iterdir()):
                 assert bbo_header.check_header(file, recursive=True), file
         info = yaml_of(tmp / 'repo' / 'a_object_anatomy.yml')
-        assert info['coordinate_system'] == 'head_led' and info['time'] == 'fixed' and info['unit'] == 'cm'
-        assert info['transformation']['from'] == 'head_led' and info['transformation']['to'] == 'anat'
+        assert info['coordinate_system'] == 'tracking_leds' and info['time'] == 'fixed' and info['unit'] == 'cm'
+        assert info['transformation']['from'] == 'tracking_leds' and info['transformation']['to'] == 'anat'
         assert info['points']['nose']['n_views'] == 6 and len(info['points']['nose']['coords']) == 3
         for obj, name in ((plane, 'xyplane'), (anatomy, 'anatomy'), (target, 'target')):
             file = tmp / 'repo' / f'a_object_{name}.yml'

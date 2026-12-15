@@ -1,17 +1,17 @@
 """Marked objects: named points that were clicked in the videos, and what follows from them.
 
-In terms of coordinate systems, tracking finds the LEDs in the system of the object model ("head_led") and the
-transformation head_led -> "camera_system" (the system of the calibration) for every frame. A marked object is a set
+In terms of coordinate systems, tracking finds the LEDs in the system of the object model ("tracking_leds") and the
+transformation tracking_leds -> "camera_system" (the system of the calibration) for every frame. A marked object is a set
 of named points that lives in one of these two systems and is either
 
  * fixed in time: every point is one position, solved from all of its clicks, whatever frames they were made in
-   (in head_led, the clicks of many frames are averaged through the poses), or
+   (in tracking_leds, the clicks of many frames are averaged through the poses), or
  * dynamic: every frame with clicks gives its own positions.
 
 Two kinds of object additionally define a coordinate system, as a fixed transformation:
 
     xyplane   points on a horizontal plane, in camera_system  ->  camera_system -> "world"  (frames.world_from_plane)
-    anatomy   eye_left, eye_right, nose, in head_led          ->  head_led -> "anat"        (frames.anatomy_from_eyes_nose)
+    anatomy   eye_left, eye_right, nose, in tracking_leds          ->  tracking_leds -> "anat"        (frames.anatomy_from_eyes_nose)
 
 Points are always stored in the system they were marked in, never in world or anat: those two depend on rules and
 manual adjustment, and can change without any click changing.
@@ -22,7 +22,7 @@ Files, next to the poses (PREFIX_poses.yml) and moved together with them:
     PREFIX_object_NAME_marks.csv    the clicks: point, fridx, camera, x, y (pixels of the video, 0-based)
     PREFIX_object_NAME_points.csv   dynamic objects only: fridx, point, x, y, z, n_views, pixel_error
 
-All start with a comment header (provenance.py) that names the calibration and, for objects in head_led, the poses.
+All start with a comment header (provenance.py) that names the calibration and, for objects in tracking_leds, the poses.
 """
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -32,7 +32,7 @@ import numpy as np
 from multitrackpy import frames, provenance, textio, triangulate
 
 CAMERA_SYSTEM = 'camera_system'
-HEAD_LED = 'head_led'
+TRACKING_LEDS = 'tracking_leds'
 WORLD = 'world'
 ANAT = 'anat'
 
@@ -40,6 +40,25 @@ KIND_POINTS = 'points'  # just points
 KIND_XYPLANE = 'xyplane'
 KIND_ANATOMY = 'anatomy'
 ANATOMY_POINTS = ('eye_left', 'eye_right', 'nose')
+# Pitch offset of the anatomical system (degrees), by species: what is called forward lies this much above the line
+# from the eyes to the nose. The choice is asked for when an anatomy object is created, and stored in its rule.
+PITCH_OFFSETS = {'none': 0.0, 'rat': 30.0, 'mouse': 40.0}
+PITCH_CUSTOM = 'custom'
+
+
+def anatomy_rule(pitch_offset='none', degrees=None):
+    """Rule of an anatomy object: pitch_offset is one of PITCH_OFFSETS, or 'custom' with the angle in degrees."""
+    if pitch_offset == PITCH_CUSTOM:
+        if degrees is None or not np.isfinite(degrees):
+            raise ValueError("A custom pitch offset needs its angle in degrees")
+    elif pitch_offset in PITCH_OFFSETS:
+        if degrees is not None and float(degrees) != PITCH_OFFSETS[pitch_offset]:
+            raise ValueError(f"Pitch offset '{pitch_offset}' is {PITCH_OFFSETS[pitch_offset]} degrees; use "
+                             f"'{PITCH_CUSTOM}' for {degrees}")
+        degrees = PITCH_OFFSETS[pitch_offset]
+    else:
+        raise ValueError(f"Pitch offset is one of {', '.join(PITCH_OFFSETS)}, {PITCH_CUSTOM}; not {pitch_offset!r}")
+    return {'pitch_offset': pitch_offset, 'pitch_offset_deg': float(degrees)}
 
 FORMAT = 'multitrackpy-object'
 
@@ -47,11 +66,11 @@ FORMAT = 'multitrackpy-object'
 @dataclass
 class MarkedObject:
     name: str
-    coordinate_system: str  # CAMERA_SYSTEM or HEAD_LED
+    coordinate_system: str  # CAMERA_SYSTEM or TRACKING_LEDS
     dynamic: bool = False
     kind: str = KIND_POINTS
     point_names: list = field(default_factory=list)  # in the order in which the points were created
-    rule: dict = field(default_factory=dict)  # options of the kind, e.g. {'pitch_offset': 0.1} for anatomy
+    rule: dict = field(default_factory=dict)  # options of the kind; anatomy: see anatomy_rule()
     # The clicks, one row each
     click_point: np.ndarray = None  # (m,) index into point_names
     click_fridx: np.ndarray = None  # (m,)
@@ -61,14 +80,16 @@ class MarkedObject:
     solution: dict = None
 
     def __post_init__(self):
-        if self.coordinate_system not in (CAMERA_SYSTEM, HEAD_LED):
-            raise ValueError(f"Objects live in {CAMERA_SYSTEM} or {HEAD_LED}, not in {self.coordinate_system!r}")
+        if self.coordinate_system not in (CAMERA_SYSTEM, TRACKING_LEDS):
+            raise ValueError(f"Objects live in {CAMERA_SYSTEM} or {TRACKING_LEDS}, not in {self.coordinate_system!r}")
         if self.kind not in (KIND_POINTS, KIND_XYPLANE, KIND_ANATOMY):
             raise ValueError(f"Unknown kind of object {self.kind!r}")
-        required = {KIND_XYPLANE: (CAMERA_SYSTEM, False), KIND_ANATOMY: (HEAD_LED, False)}.get(self.kind)
+        required = {KIND_XYPLANE: (CAMERA_SYSTEM, False), KIND_ANATOMY: (TRACKING_LEDS, False)}.get(self.kind)
         if required is not None and (self.coordinate_system, self.dynamic) != required:
             raise ValueError(f"An object of kind {self.kind} is fixed in time and lives in {required[0]}")
         if self.kind == KIND_ANATOMY:
+            self.rule = {**self.rule, **anatomy_rule(self.rule.get('pitch_offset', 'none'),
+                                                     self.rule.get('pitch_offset_deg'))}
             self.point_names = list(ANATOMY_POINTS) + [n for n in self.point_names if n not in ANATOMY_POINTS]
         if self.click_point is None:
             self.click_point, self.click_fridx = np.zeros(0, dtype=int), np.zeros(0, dtype=np.int64)
@@ -105,7 +126,7 @@ class MarkedObject:
     def solve(self, rig, result=None):
         """Computes the points, and the transformation if the object defines one, from the clicks.
 
-        rig: cameras.CameraRig of the recording. result: the TrackingResult, needed for objects in head_led.
+        rig: cameras.CameraRig of the recording. result: the TrackingResult, needed for objects in tracking_leds.
         Fills and returns self.solution:
             fixed objects:   'points' (n_points, 3), NaN if not solved; per point 'n_views', 'ray_distance' and
                              'pixel_error' (rms over its clicks); per click 'click_pixel_error', 'click_used'
@@ -115,9 +136,9 @@ class MarkedObject:
             'plane_distance' (xyplane): distance of each point from the fitted plane
         """
         m, n_points = len(self.click_point), len(self.point_names)
-        if self.coordinate_system == HEAD_LED:
+        if self.coordinate_system == TRACKING_LEDS:
             if result is None:
-                raise ValueError(f"Objects in {HEAD_LED} need the poses")
+                raise ValueError(f"Objects in {TRACKING_LEDS} need the poses")
             R, t = np.full((m, 3, 3), np.nan), np.full((m, 3), np.nan)
             if m and len(result.fridx):
                 pos = np.searchsorted(result.fridx, self.click_fridx)
@@ -126,7 +147,7 @@ class MarkedObject:
                 R[has_frame], t[has_frame] = result.R[pos[has_frame]], result.t[pos[has_frame]]
 
         def solve_point(sel):
-            if self.coordinate_system == HEAD_LED:
+            if self.coordinate_system == TRACKING_LEDS:
                 return triangulate.object_point(rig, self.click_camera[sel], self.click_xy[sel], R[sel], t[sel])
             return triangulate.world_point(rig, self.click_camera[sel], self.click_xy[sel])
 
@@ -169,8 +190,8 @@ class MarkedObject:
                     solution['plane_distance'] = np.full(n_points, np.nan)
                     solution['plane_distance'][solved] = plane.distance
                 elif self.kind == KIND_ANATOMY and np.all(solved[:3]):
-                    frame = frames.anatomy_from_eyes_nose(*points[0][:3], float(self.rule.get('pitch_offset', 0.0)))
-                    solution['transformation'] = {'from': HEAD_LED, 'to': ANAT, 'R': frame.R, 't': frame.t}
+                    frame = frames.anatomy_from_eyes_nose(*points[0][:3], np.deg2rad(self.rule['pitch_offset_deg']))
+                    solution['transformation'] = {'from': TRACKING_LEDS, 'to': ANAT, 'R': frame.R, 't': frame.t}
             except ValueError as e:  # points that define no plane or no directions
                 solution['problem'] = str(e)
         self.solution = solution
@@ -198,7 +219,7 @@ class MarkedObject:
         carry = {k: v for k, v in poses_header.items() if k in ('dep-file_calibration', 'dep-hash_calibration')}
         marks_header = provenance.format_header(provenance.make_header(carry=carry, relative_to=folder))
         hashed = {'marks': marks_file}
-        if self.coordinate_system == HEAD_LED:
+        if self.coordinate_system == TRACKING_LEDS:
             hashed['poses'] = poses_csv
 
         fmt_int, fmt_float = textio.format_int, textio.format_float

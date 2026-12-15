@@ -1,12 +1,12 @@
 """Coordinate systems from marked points (see docs/gui_plan.md).
 
 Tracking gives poses of the object model in calibration coordinates: X_cal = R_pose @ x_model + t_pose, i.e. the
-transformation head_led -> camera_system. Both coordinate systems are technical: camera_system is that of camera 0,
-head_led is defined by the LEDs. This module derives the two that analyses want, each as a rigid transformation
+transformation tracking_leds -> camera_system. Both coordinate systems are technical: camera_system is that of camera 0,
+tracking_leds is defined by the LEDs. This module derives the two that analyses want, each as a rigid transformation
 (Frame):
 
  * world: camera_system -> a system with z up along gravity, from points on a horizontal plane (world_from_plane),
- * anat: head_led -> a system of the head (x forward, y left, z up), from anatomical points in head_led
+ * anat: tracking_leds -> a system of the head (x forward, y left, z up), from anatomical points in tracking_leds
    (anatomy_from_eyes_nose; frame_from_three_points for other rules),
 
 and applies them to poses (apply). The points come from triangulate.py; markedobjects.py connects both with the
@@ -131,8 +131,8 @@ def anatomy_from_eyes_nose(eye_left, eye_right, nose, pitch_offset=0.0):
      * pre-up: perpendicular to pre-forward and to the line between the eyes,
      * left: perpendicular to pre-forward and pre-up,
      * forward and up: pre-forward and pre-up, turned around the left axis by pitch_offset (rad; species specific:
-       the line from the eyes to the nose is not what is called forward in every species). Positive values turn
-       forward towards pre-up, i.e. the nose is then below the forward direction.
+       the line from the eyes to the nose is not what is called forward). A positive value pitches the anatomical
+       axes up: forward then points above the line from the eyes to the nose.
 
     Returns the Frame model -> anatomy.
     """
