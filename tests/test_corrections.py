@@ -73,6 +73,19 @@ def test_unmarked_leds_are_matched_to_blobs():
     assert cand.n_obs > 15 and displacement(cand.R, cand.t, R[30], t[30]) < 0.1  # more exact than the clicks
     alone = corr.solve(corr.Correction(corr.LED, marks), solver, result.model)
     assert np.isnan(alone.score) and 0 < alone.rms < 3  # without detections: from the marks
+    # Marks at the centres of blobs, also of blobs that several LEDs share: as exact as tracking, in every frame
+    n_shared = 0
+    for i in np.flatnonzero(result.status == results.STATUS_OK):
+        xy = rig.project_pixels(result.led_positions()[i])
+        views = [(cam, led) for cam in range(3) for led in (0, 3, 5) if result.match[i, cam, led]]
+        blobs = [source.detections.get(cam, i)[:, :2] for cam in range(3)]
+        marks = {(cam, NAMES[led]): tuple(blobs[cam][np.linalg.norm(blobs[cam] - xy[cam, led], axis=1).argmin()])
+                 for cam, led in views}
+        if corr.marks_problem(marks, result.model) is None:
+            n_shared += np.count_nonzero([result.match[i, cam, led] == 2 for cam, led in views])
+            cand = corr.solve(corr.Correction(corr.LED, marks), solver, result.model, source.observations(i))
+            assert displacement(cand.R, cand.t, R[i], t[i]) < 0.1, i
+    assert n_shared > 10
     # The marks count: blobs of another pose nearby do not pull the pose away from them
     shifted = t[30] + [0.35, 0, 0]
     marks = marks_of(rig, R[30], shifted, few)

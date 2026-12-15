@@ -9,6 +9,7 @@ from multitrackpy.naming import CAMERA_SYSTEM, LEDS
 
 LEVELS = {'full range': None, 'LEDs': (0, 255), 'anatomy': (0, 60), 'dark': (0, 20)}
 MAX_LABELS = 60
+MARK_COLOR, PREVIEW_COLOR = (200, 140, 255), (255, 120, 60)  # LEDs marked by hand; a candidate pose
 
 
 class VideoView(QtWidgets.QWidget):
@@ -23,7 +24,7 @@ class VideoView(QtWidgets.QWidget):
         self._image = None
         self._fitted = False
         self._overlay = []
-        self.marking = None
+        self.marking, self.correcting = None, None
 
         self.graphics = pg.GraphicsLayoutWidget()
         self.box = self.graphics.addViewBox(lockAspect=True, invertY=True)
@@ -143,19 +144,40 @@ class VideoView(QtWidgets.QWidget):
                     center = np.nanmean(xy, axis=0)
         if self.marking is not None and self.marking.current_object() is not None:
             self._draw_marking()
+        if self.correcting is not None:
+            self._draw_correction()
         if self.follow.isChecked() and center is not None:
             (x0, x1), (y0, y1) = self.box.viewRange()
             w, h = x1 - x0, y1 - y0
             self.box.setRange(xRange=(center[0] - w / 2, center[0] + w / 2),
                               yRange=(center[1] - h / 2, center[1] + h / 2), padding=0)
 
-    def set_marking(self, panel):
-        """The marking panel whose object is drawn with its clicks (None: no marking)."""
-        self.marking = panel
+    def set_marking(self, marking, correcting=None):
+        """The panels of the tools: the marking panel whose object is drawn with its clicks, and the correction panel
+        for the marked LEDs (None: without)."""
+        self.marking, self.correcting = marking, correcting
         self.update_marking()
 
+    def _draw_correction(self):
+        """The LEDs that are marked in this frame, and the candidate pose that is selected."""
+        marks = self.session.led_marks(self.fridx, self.i_cam)
+        if marks:
+            xy = np.array([p for _, p in marks])
+            self._add(pg.ScatterPlotItem(pos=xy, symbol='s', size=16, pen=pg.mkPen(MARK_COLOR, width=2), brush=None,
+                                         pxMode=True), 14)
+            for led, p in marks:
+                text = pg.TextItem(led, color=MARK_COLOR, anchor=(1.15, 0.0))
+                text.setPos(*p)
+                self._add(text, 15)
+        pose = self.correcting.preview() if self.correcting.fridx == self.fridx else None
+        if pose is not None:
+            xy = sc.project(self.session.rig, self.i_cam, self.session.result.model.space_coords @ pose[0].T + pose[1])
+            xy = xy[np.isfinite(xy[:, 0])]
+            self._add(pg.ScatterPlotItem(pos=xy, symbol='d', size=13, pen=pg.mkPen(PREVIEW_COLOR, width=1.5), brush=None,
+                                         pxMode=True), 13)
+
     def update_marking(self):
-        active = self.marking is not None and self.marking.active()
+        active = any(panel is not None and panel.active() for panel in (self.marking, self.correcting))
         self.graphics.setCursor(QtCore.Qt.CrossCursor if active else QtCore.Qt.ArrowCursor)
         self.update_overlays()
 

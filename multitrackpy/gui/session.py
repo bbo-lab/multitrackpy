@@ -4,13 +4,15 @@ from pathlib import Path
 
 import numpy as np
 
-from multitrackpy import detection, markedobjects, naming, provenance, results, timing, transformations
+from multitrackpy import (corrections as corr, detection, markedobjects, naming, provenance, results, timing,
+                          transformations)
 from multitrackpy.cameras import CameraRig
 from multitrackpy.naming import ANAT, CAMERA_SYSTEM, TRACKING_LEDS, WORLD
 from multitrackpy.paths import decode_path
 from multitrackpy.scene import Scene
 
 logger = logging.getLogger(__name__)
+CORRECTED = 'corrected poses'  # what was changed, in modified and undo(); no object can have this name (spaces)
 
 
 class Session:
@@ -24,6 +26,8 @@ class Session:
     framemap                timing.FrameMap: which frame of each video belongs to a frame index
     objects                 name -> markedobjects.MarkedObject (solved), without the LEDs
     scene                   scene.Scene with the LEDs, the objects and the transformations
+    corrections             frame index -> corrections.Correction; marks that do not suffice for a pose (yet) are in
+                            here, too
     notes                   what was not found, for the user
     """
 
@@ -81,8 +85,17 @@ class Session:
         anat = self.scene.fixed.get(ANAT)
         self.pitch = (anat.rule.get('pitch_offset', 'none'), anat.rule.get('pitch_offset_deg', 0.0)) if anat else (
             'none', 0.0)
-        self.modified = set()  # names of objects, and of coordinate systems (their transformation)
+        self.modified = set()  # names of objects, of coordinate systems (their transformation), CORRECTED
         self._undo = []
+        # Correcting
+        self.corrections = {}
+        try:
+            self.corrections = corr.load(corr.corrections_file(self.prefix))
+        except Exception as e:
+            self.notes.append(f"{corr.corrections_file(self.prefix).name} could not be read: {e}")
+        self._tracked = {}  # frame index -> its row of the result before it was corrected in this session
+        self.solver = corr.solver_of(self.result, self.rig)
+        self.source = None if self.detections is None else corr.FrameBlobs(self.detections, self.rig, self.framemap)
 
     def _framemap(self, meta, folder):
         last = int(self.result.fridx.max()) + 1 if len(self.result.fridx) else 1
@@ -186,11 +199,19 @@ class Session:
         return bool(self._undo)
 
     def undo(self):
-        """Takes back the last change of an object. Returns its name, None if there is nothing to take back."""
+        """Takes back the last change of an object or of the poses. Returns the name of the object, CORRECTED for
+        poses, None if there is nothing to take back."""
         if not self._undo:
             return None
         name, state = self._undo.pop()
-        if state is None:  # the object was new
+        if name == CORRECTED:
+            fridx, correction, tracked, rows = state
+            for values, old in ((self.corrections, correction), (self._tracked, tracked)):
+                values.pop(fridx, None)
+                if old is not None:
+                    values[fridx] = old
+            self._restore(rows)
+        elif state is None:  # the object was new
             del self.objects[name]
             self.scene.remove_object(name)
             self.modified.discard(name)
@@ -321,9 +342,185 @@ class Session:
             lines.append((int(obj.click_camera[k]), ray))
         return lines
 
+    # -----------------------------------------------------------------------------------------------------------------
+    # Correcting poses (corrections.py). Like marking, this changes the session only, until save().
+    def set_led_mark(self, fridx, i_cam, led, xy):
+        """Marks where a camera sees an LED at a frame. The pose is solved as soon as the marks suffice: see
+        correction_problem()."""
+        if led not in self.result.model.led_names:
+            raise ValueError(f"There is no LED '{led}'")
+        old = self.corrections.get(fridx)
+        new = old.copy() if old is not None and old.action == corr.LED else corr.Correction(corr.LED)
+        new.marks[(i_cam, led)] = (float(xy[0]), float(xy[1]))
+        self._correct(fridx, new)
+
+    def remove_led_mark(self, fridx, i_cam, led):
+        old = self.corrections.get(fridx)
+        if old is None or (i_cam, led) not in old.marks:
+            return
+        new = old.copy()
+        del new.marks[(i_cam, led)]
+        self._correct(fridx, new if new.marks else None)
+
+    def choose_candidate(self, fridx, k):
+        """Takes one of the candidate poses of an ambiguous frame. Raises ValueError if it does not hold."""
+        R, t, _, _ = self.candidates(fridx)[k]
+        self._correct(fridx, corr.Correction(corr.POSE, R=R.copy(), t=t.copy()))
+
+    def reject(self, fridx):
+        """The frame has no pose."""
+        self._correct(fridx, corr.Correction(corr.REJECT))
+
+    def remove_correction(self, fridx):
+        """Takes the correction of a frame back; it gets the pose that tracking gives it."""
+        if fridx in self.corrections:
+            self._correct(fridx, None)
+
+    def _correct(self, fridx, correction):
+        i = self.index(fridx)
+        if i is None:
+            raise ValueError("This frame was not tracked")
+        before = (fridx, self.corrections.get(fridx), self._tracked.get(fridx), {i: self._row(i)})
+        applied = self._is_applied(fridx)
+        if correction is not None and (correction.action != corr.LED or
+                                       corr.marks_problem(correction.marks, self.result.model) is None):
+            corr.apply_frame(self.result, fridx, correction, self.solver, self.source)  # ValueError: nothing changed
+            if not applied:
+                self._tracked[fridx] = before[3][i]
+        elif applied:  # no longer corrected (or too few marks are left): back to what tracking gave
+            tracked = self._tracked.pop(fridx, None)
+            if tracked is not None:
+                self._restore({i: tracked}, notify=False)
+            elif self.source is not None:
+                corr.track_again(self.result, fridx, self.solver, self.source)
+            else:
+                corr.set_frame(self.result, i, None, results.STATUS_FAILED)
+                corr.update_jumps(self.result, [i])
+        self.corrections.pop(fridx, None)
+        if correction is not None:
+            self.corrections[fridx] = correction
+        self._undo.append((CORRECTED, before))
+        del self._undo[:-200]
+        self._poses_changed()
+
+    def _is_applied(self, fridx):
+        c = self.corrections.get(fridx)
+        return c is not None and (c.action != corr.LED or corr.marks_problem(c.marks, self.result.model) is None)
+
+    def track_around(self, fridx, max_frames, cancelled=lambda: False):
+        """Follows the pose of a frame into the frames around it: the changes for set_poses(). Changes nothing
+        itself, so it can run in another thread while nothing else is corrected."""
+        if self.source is None:
+            raise ValueError("Tracking needs the detections, which were not found")
+        return corr.track_around(self.result, fridx, self.solver, self.source, max_frames, self.corrections,
+                                 cancelled=cancelled)
+
+    def set_poses(self, fridx, changes):
+        """Takes over the changes of track_around() from a frame."""
+        if changes:
+            rows = {i: self._row(i) for i in changes}
+            corr.set_poses(self.result, changes)
+            self._undo.append((CORRECTED, (fridx, self.corrections.get(fridx), self._tracked.get(fridx), rows)))
+            del self._undo[:-200]
+            self._poses_changed()
+
+    def _row(self, i):
+        """Everything that a correction changes at a position of the result."""
+        r = self.result
+        k = np.flatnonzero(r.candidates.index == i) if r.candidates is not None and len(r.candidates) else []
+        return (r.R[i].copy(), r.t[i].copy(), r.status[i], {name: v[i] for name, v in r.quality.items()},
+                None if r.match is None else r.match[i].copy(), (k[0], r.candidates.selected[k[0]]) if len(k) else None)
+
+    def _restore(self, rows, notify=True):
+        r = self.result
+        for i, (R, t, status, quality, match, selected) in rows.items():
+            r.R[i], r.t[i], r.status[i] = R, t, status
+            for name, value in quality.items():
+                r.quality[name][i] = value
+            if match is not None:
+                r.match[i] = match
+            if selected is not None:
+                r.candidates.selected[selected[0]] = selected[1]
+        corr.update_jumps(r, sorted(rows))
+        if notify:
+            self._poses_changed()
+
+    def _poses_changed(self):
+        """What follows from the poses: the scene, and objects that were marked on the moving head."""
+        self.modified.add(CORRECTED)
+        self.scene.poses_changed()
+        for name, obj in self.objects.items():
+            if obj.coordinate_system == TRACKING_LEDS:
+                self._resolve(name)
+
+    def candidates(self, fridx):
+        """The candidate poses of an ambiguous frame: [(R, t, score, whether it is the pose of the frame)]."""
+        c = self.result.candidates
+        k = np.flatnonzero(c.fridx == fridx) if c is not None and len(c) else []
+        if not len(k):
+            return []
+        k = k[0]
+        return [(c.R[k, j], c.t[k, j], float(c.score[k, j]), j == c.selected[k]) for j in range(c.t.shape[1])
+                if np.isfinite(c.t[k, j, 0])]
+
+    def correction_problem(self, fridx):
+        """Why the marks of a frame do not give a pose, as text; None if they do or if there are none."""
+        c = self.corrections.get(fridx)
+        return corr.marks_problem(c.marks, self.result.model) if c is not None and c.action == corr.LED else None
+
+    def correction_text(self, fridx):
+        c = self.corrections.get(fridx)
+        if c is None:
+            return "not corrected"
+        if c.action == corr.LED:
+            problem = self.correction_problem(fridx)
+            return f"{len(c.marks)} LED views marked" + ('' if problem is None else f", not enough: {problem}")
+        return "rejected: no pose" if c.action == corr.REJECT else "pose chosen among the candidates"
+
+    def led_marks(self, fridx, i_cam):
+        """Marked LEDs in the view of a camera at a frame: [(LED name, (x, y))]."""
+        c = self.corrections.get(fridx)
+        return [] if c is None else [(led, xy) for (cam, led), xy in c.marks.items() if cam == i_cam]
+
+    def led_mark_at(self, fridx, i_cam, xy, max_distance):
+        """The marked LED closest to a pixel position, None if there is none within max_distance."""
+        near = [(np.hypot(p[0] - xy[0], p[1] - xy[1]), led) for led, p in self.led_marks(fridx, i_cam)]
+        return min(near)[1] if near and min(near)[0] <= max_distance else None
+
+    def led_table(self, fridx):
+        """Per LED: (name, cameras it is marked in, rms distance of the marks from the pose in pixels)."""
+        model, i, c = self.result.model, self.index(fridx), self.corrections.get(fridx)
+        marks = {} if c is None else c.marks
+        projected = None
+        if i is not None and marks and np.isfinite(self.result.t[i, 0]):
+            projected = self.rig.project_pixels(model.space_coords @ self.result.R[i].T + self.result.t[i])
+        rows = []
+        for k, led in enumerate(model.led_names):
+            cams = sorted(cam for cam, name in marks if name == led)
+            rms = np.nan
+            if cams and projected is not None:
+                rms = float(np.sqrt(np.mean([np.sum((projected[cam, k] - marks[(cam, led)]) ** 2) for cam in cams])))
+            rows.append((led, cams, rms))
+        return rows
+
+    def snap(self, fridx, i_cam, xy, max_distance):
+        """The centre of the blob closest to a pixel position, or the position itself if there is none within
+        max_distance."""
+        blobs = self.blobs(fridx, i_cam)
+        if blobs is None or len(blobs) == 0:
+            return tuple(xy)
+        distance = np.linalg.norm(blobs - np.asarray(xy, dtype=float), axis=1)
+        best = int(np.argmin(distance))
+        return tuple(float(v) for v in blobs[best]) if distance[best] <= max_distance else tuple(xy)
+
+    # -----------------------------------------------------------------------------------------------------------------
     def save(self):
-        """Writes the objects and transformations that were changed. Returns the names of the files written."""
+        """Writes what was changed: corrections and poses, objects, transformations. Returns the files written."""
         written = []
+        if CORRECTED in self.modified:  # before the objects: their headers hold the hash of the poses
+            written.append(corr.save_next_to(self.prefix, self.corrections, self.result))
+            self.result.save(self.tracking_file)
+            written.append(self.tracking_file)
         for name in [n for n in self.objects if n in self.modified]:
             written.append(self.objects[name].save(self.tracking_file, self.rig, self.result))
         # Transformations after their objects: their headers hold the hash of the object file
@@ -362,11 +559,14 @@ class Session:
             if len(k):
                 scores = r.candidates.score[k[0]]
                 lines.append("candidates: " + ", ".join(f"{s:.1f}" for s in scores[np.isfinite(scores)]))
+        if fridx in self.corrections:
+            lines.append("correction: " + self.correction_text(fridx))
         return lines
 
     def problem_frames(self):
-        """Frame indices that deserve a look: failed, undecided, or flagged as jump."""
+        """Frame indices that deserve a look: failed, undecided, or flagged as jump. Not those rejected by hand."""
         r = self.result
         bad = (r.status == results.STATUS_FAILED) | (r.status == results.STATUS_AMBIGUOUS) | (
             (r.flags & results.FLAG_JUMP) > 0)
-        return np.asarray(r.fridx)[bad]
+        rejected = [fridx for fridx, c in self.corrections.items() if c.action == corr.REJECT]
+        return np.setdiff1d(np.asarray(r.fridx)[bad], rejected)

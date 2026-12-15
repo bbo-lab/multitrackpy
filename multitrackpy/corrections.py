@@ -24,7 +24,8 @@ from scipy.spatial.transform import Rotation
 
 from multitrackpy import detection, geometry, options, provenance, results, textio, tracker
 from multitrackpy.observations import CameraBlobs, ObservationSource
-from multitrackpy.pose import PoseCandidate, PoseSolver, get_default_pose_opts, noncollinear_triples
+from multitrackpy.pose import (MATCH_MERGED, PoseCandidate, PoseSolver, get_default_pose_opts,
+                               noncollinear_triples)
 
 logger = logging.getLogger(__name__)
 LED, POSE, REJECT = 'led', 'pose', 'reject'
@@ -210,11 +211,16 @@ def solve(correction, solver, model, obs=None, initial=()):
     refined = None if obs is None else solver.refine(R, t, obs, wide=False)
     if refined is not None and error is not None:
         names = list(model.led_names)
-        moved = np.array([np.linalg.norm(
-            solver.rig.project_pixels((refined[0] @ model.space_coords[names.index(led)] + refined[1])[None])[cam, 0]
-            - np.asarray(xy)) for (cam, led), xy in correction.marks.items()])
-        if np.any(moved > np.maximum(gate, error + 1.0)):
-            refined = None  # other blobs pull the pose away from what was marked: the marks count
+        match = solver.evaluate(*refined, obs).match
+        projected = solver.rig.project_virtual(model.space_coords @ refined[0].T + refined[1])[0]
+        for ((cam, led), xy), e in zip(correction.marks.items(), error):
+            k, uv, limit = names.index(led), solver.rig.pixels_to_virtual(cam, xy), max(gate, e + 1.0)
+            if match[cam, k] == MATCH_MERGED:  # marked at the centre of a blob that it shares with other LEDs
+                blob = np.nanargmin(np.linalg.norm(obs.uv[cam] - uv, axis=1))
+                limit += obs.rad[cam, blob] + solver.opts['merge_slack']
+            if np.linalg.norm(projected[cam, k] - uv) > limit:
+                refined = None  # other blobs pull the pose away from what was marked: the marks count
+                break
     if refined is not None:
         R, t = refined
     elif correction.action == POSE and obs is not None:

@@ -117,6 +117,10 @@ class Timeline(QtWidgets.QWidget):
         self.strip.setImage(colors[None, :, :], autoLevels=False, levels=(0, 255))
         self.strip.setRect(QtCore.QRectF(first - 0.5, self._strip_y[0], len(colors) * per_column, self._strip_y[1]))
 
+    def refresh(self):
+        """Shows the poses of the result as they are now."""
+        self._plot_measure(self.measure.currentText())
+
     def set_frame(self, fridx):
         self.cursor.blockSignals(True)
         self.cursor.setValue(fridx)

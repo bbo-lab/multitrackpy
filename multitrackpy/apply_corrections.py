@@ -10,7 +10,7 @@ def main():
         prog='python -m multitrackpy.apply_corrections',
         description="Put the corrections made by hand (PREFIX_corrections.csv) into the poses of a result, e.g. after "
                     "the file was edited. The poses are written again; no video is read. Tracking again "
-                    "(multitrackpy.run, multitrackpy.replace_model) applies the corrections by itself.")
+                    "(multitrackpy, multitrackpy.replace_model) applies the corrections by itself.")
     parser.add_argument('poses', help="The result (PREFIX_transformation_tracking_leds_to_camera_system.yml)")
     parser.add_argument('--track_around', type=int, default=0, metavar='N',
                         help="Also follow the pose of each corrected frame for up to N frames in both directions, "

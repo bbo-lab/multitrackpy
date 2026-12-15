@@ -5,10 +5,11 @@ import numpy as np
 from PySide6 import QtCore, QtGui, QtWidgets
 
 from multitrackpy.gui import view3d
+from multitrackpy.gui.correcting import CorrectionPanel
 from multitrackpy.gui.display import Display
 from multitrackpy.gui.marking import MarkingPanel
 from multitrackpy.gui.scenelist import SceneList
-from multitrackpy.gui.session import Session
+from multitrackpy.gui.session import CORRECTED, Session
 from multitrackpy.gui.timeline import Timeline
 from multitrackpy.gui.video import FrameSource
 from multitrackpy.gui.videoview import VideoView
@@ -31,7 +32,10 @@ class MainWindow(QtWidgets.QMainWindow):
         self.setCentralWidget(self.mdi)
         self.scene_dock = self._dock("Scene", QtCore.Qt.LeftDockWidgetArea)
         self.marking_dock = self._dock("Marking", QtCore.Qt.LeftDockWidgetArea)
-        self.marking = None
+        self.correction_dock = self._dock("Correction", QtCore.Qt.LeftDockWidgetArea)
+        self.tabifyDockWidget(self.marking_dock, self.correction_dock)
+        self.marking_dock.raise_()
+        self.marking, self.correcting = None, None
         self.frame_dock = self._dock("Frame", QtCore.Qt.RightDockWidgetArea)
         self.timeline_dock = self._dock("Timeline", QtCore.Qt.BottomDockWidgetArea)
         self.frame_text = QtWidgets.QLabel("No result is open")
@@ -89,8 +93,9 @@ class MainWindow(QtWidgets.QMainWindow):
     def _make_actions(self):
         file_menu = self.menuBar().addMenu("&File")
         file_menu.addAction(self._action("&Open result...", self.open_dialog, QtGui.QKeySequence.Open))
-        self.save_action = self._action("&Save objects", self.save, QtGui.QKeySequence.Save,
-                                        "Write the marked objects and the transformations made from them")
+        self.save_action = self._action("&Save", self.save, QtGui.QKeySequence.Save,
+                                        "Write what was changed: marked objects and the transformations made from "
+                                        "them, corrections and corrected poses")
         file_menu.addAction(self.save_action)
         file_menu.addSeparator()
         file_menu.addAction(self._action("&Quit", self.close, QtGui.QKeySequence.Quit))
@@ -98,11 +103,26 @@ class MainWindow(QtWidgets.QMainWindow):
         mark = self.menuBar().addMenu("&Mark")
         mark.addAction(self._action("&New object...", lambda: self.marking and self.marking.new_object()))
         mark.addAction(self._action("&Marking tool on / off", lambda: self.marking and self.marking.mark.toggle(), "M"))
-        mark.addAction(self._action("Next point", lambda: self.marking and self.marking.select_next_point(1), "."))
-        mark.addAction(self._action("Previous point", lambda: self.marking and self.marking.select_next_point(-1), ","))
+        mark.addAction(self._action("Next point or LED", lambda: self.select_next(1), "."))
+        mark.addAction(self._action("Previous point or LED", lambda: self.select_next(-1), ","))
         mark.addSeparator()
         self.undo_action = self._action("&Undo", self.undo, QtGui.QKeySequence.Undo)
         mark.addAction(self.undo_action)
+
+        correct = self.menuBar().addMenu("&Correct")
+        correct.addAction(self._action("Mark &LEDs on / off", lambda: self.correcting and self.correcting.mark.toggle(),
+                                       "L"))
+        leds = correct.addMenu("Select LED")
+        for k in range(9):
+            leds.addAction(self._action(f"LED in row {k + 1}",
+                                        lambda k=k: self.correcting and self.correcting.select_led(k), str(k + 1)))
+        correct.addSeparator()
+        for text, name, tip in (("&Use selected candidate", 'use', "The selected candidate is the pose of this frame"),
+                                ("&No pose", 'reject', "Reject the pose of this frame"),
+                                ("&Remove correction", 'remove', "Take the correction of this frame back"),
+                                ("&Track around", 'around', "Follow the pose of this frame into those around it")):
+            correct.addAction(self._action(
+                text, lambda name=name: self.correcting and getattr(self.correcting, name).click(), tip=tip))
 
         self.views_menu = self.menuBar().addMenu("&Views")
         self.views_menu.addAction(self._action("New &3d view", self.add_3d_view))
@@ -111,7 +131,7 @@ class MainWindow(QtWidgets.QMainWindow):
         self.views_menu.addAction(self._action("&Tile", self.tile))
         self.views_menu.addAction(self._action("&Cascade", self.mdi.cascadeSubWindows))
         self.views_menu.addSeparator()
-        for dock in (self.scene_dock, self.marking_dock, self.frame_dock, self.timeline_dock):
+        for dock in (self.scene_dock, self.marking_dock, self.correction_dock, self.frame_dock, self.timeline_dock):
             self.views_menu.addAction(dock.toggleViewAction())
 
         go = self.menuBar().addMenu("&Go")
@@ -172,6 +192,14 @@ class MainWindow(QtWidgets.QMainWindow):
         self.marking.changed.connect(self._on_marked)
         self.marking.selectionChanged.connect(self._on_marking_selection)
         self.marking_dock.setWidget(self.marking)
+        self.correcting = CorrectionPanel(session)
+        self.correcting.changed.connect(self._on_corrected)
+        self.correcting.selectionChanged.connect(self._on_marking_selection)
+        self.correction_dock.setWidget(self.correcting)
+        # One tool at a time
+        self.marking.mark.toggled.connect(lambda on: on and self.correcting.mark.setChecked(False))
+        self.correcting.mark.toggled.connect(lambda on: on and self.marking.mark.setChecked(False))
+        self.correcting.mark.toggled.connect(lambda on: on and self.correction_dock.raise_())
         self.camera_menu.clear()
         for i_cam in range(session.n_cams):
             self.camera_menu.addAction(self._action(f"Camera {i_cam + 1}", lambda i=i_cam: self.add_video_view(i)))
@@ -195,12 +223,14 @@ class MainWindow(QtWidgets.QMainWindow):
         return True
 
     def close_session(self):
+        if self.correcting is not None:
+            self.correcting.stop()
         for sub in self.mdi.subWindowList():
             sub.close()
         self.video_views, self.views_3d = [], []
         if self.source is not None:
             self.source.close()
-        self.session, self.display, self.source, self.marking = None, None, None, None
+        self.session, self.display, self.source, self.marking, self.correcting = None, None, None, None, None
 
     def may_close(self):
         """Asks what to do with changes that are not saved. Returns False if the user wants to stay."""
@@ -208,7 +238,7 @@ class MainWindow(QtWidgets.QMainWindow):
             return True
         buttons = QtWidgets.QMessageBox.Save | QtWidgets.QMessageBox.Discard | QtWidgets.QMessageBox.Cancel
         answer = QtWidgets.QMessageBox.question(
-            self, "multitrackpy", "Marked objects were changed and are not saved:\n" +
+            self, "multitrackpy", "There are changes that are not saved:\n" +
             ", ".join(sorted(self.session.modified)), buttons, QtWidgets.QMessageBox.Save)
         if answer == QtWidgets.QMessageBox.Save:
             return self.save()
@@ -223,9 +253,12 @@ class MainWindow(QtWidgets.QMainWindow):
 
     # -----------------------------------------------------------------------------------------------------------------
     def save(self):
-        """Writes what was marked. Returns whether that worked."""
+        """Writes what was marked and corrected. Returns whether that worked."""
         if self.session is None:
             return True
+        if self.correcting.busy():
+            self.statusBar().showMessage("Not saved: tracking around a correction is still running", 5000)
+            return False
         try:
             written = self.session.save()
         except Exception as e:
@@ -238,14 +271,34 @@ class MainWindow(QtWidgets.QMainWindow):
         return True
 
     def undo(self):
-        if self.session is None:
+        if self.session is None or self.correcting.busy():
             return
         name = self.session.undo()
         if name is None:
             self.statusBar().showMessage("Nothing to undo", 3000)
             return
+        if name == CORRECTED:
+            self.correcting.refresh()
+            self._on_corrected()
+            return
         self.marking.refresh(select_object=name if name in self.session.objects else None)
         self._on_marked()
+
+    def _on_corrected(self):
+        """Poses changed."""
+        self.timeline.refresh()
+        self.frame_text.setText('\n'.join(self.session.frame_text(self.fridx)))
+        self.marking.refresh()  # objects on the head are solved with the poses
+        self._on_marked()
+
+    def select_next(self, step):
+        """The next point or LED, whichever is marked at the moment."""
+        if self.session is None:
+            return
+        if self.correcting.active():
+            self.correcting.select_next(step)
+        else:
+            self.marking.select_next_point(step)
 
     def _on_marked(self):
         """Objects, points or clicks changed."""
@@ -260,13 +313,12 @@ class MainWindow(QtWidgets.QMainWindow):
             view.update_marking()
 
     def _on_video_click(self, i_cam, x, y, event):
-        if self.marking is None or not self.marking.active():
+        tool = next((panel for panel in (self.marking, self.correcting) if panel is not None and panel.active()), None)
+        if tool is None:
             return
-        view = self.sender()
-        if event.button() == QtCore.Qt.LeftButton:
-            self.marking.click(self.fridx, i_cam, x, y)
-        elif event.button() == QtCore.Qt.RightButton:
-            self.marking.click(self.fridx, i_cam, x, y, remove=True, tolerance=12 * view.pixel_size())
+        if event.button() in (QtCore.Qt.LeftButton, QtCore.Qt.RightButton):
+            tool.click(self.fridx, i_cam, x, y, remove=event.button() == QtCore.Qt.RightButton,
+                       tolerance=12 * self.sender().pixel_size())
         event.accept()
 
     def _update_title(self):
@@ -305,7 +357,7 @@ class MainWindow(QtWidgets.QMainWindow):
         view = VideoView(self.session, self.display, i_cam)
         view.hovered.connect(self.statusBar().showMessage)
         view.clicked.connect(self._on_video_click)
-        view.set_marking(self.marking)
+        view.set_marking(self.marking, self.correcting)
         view.closed.connect(self._on_view_closed)
         self.video_views.append(view)
         name = self.session.videos[i_cam].name if i_cam < len(self.session.videos) else ''
@@ -346,6 +398,7 @@ class MainWindow(QtWidgets.QMainWindow):
         self.frame_box.blockSignals(False)
         self.timeline.set_frame(fridx)
         self.frame_text.setText('\n'.join(self.session.frame_text(fridx)))
+        self.correcting.set_frame(fridx)
         for view in self.video_views:
             view.set_frame(fridx)
         for i_cam in sorted({view.i_cam for view in self.video_views}):

@@ -95,6 +95,10 @@ class Scene:
         else:
             self.fixed[tr.target] = tr
 
+    def poses_changed(self):
+        """To call when poses of the result were changed."""
+        self._chains = {}
+
     def _known(self):
         known = list(self.fixed.values())
         if self.result is not None:

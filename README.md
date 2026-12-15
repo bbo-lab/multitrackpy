@@ -70,7 +70,7 @@ every frame the transformation from there into `camera_system`, the coordinate s
 |---|---|
 | `fridx` | frame index, **0-based** |
 | `time` | frame time (only with `--time_files`) |
-| `status` | 0: failed, 1: ok, 2: ambiguous frame decided by its neighbors, 3: ambiguous and undecided |
+| `status` | 0: failed, 1: ok, 2: decided by its neighbors, 3: ambiguous and undecided, 4: set by hand |
 | `flags` | bit 1: frame was ambiguous, bit 2: pose jumps relative to both neighboring frames |
 | `n_cams` | cameras with a usable frame |
 | `x`, `y`, `z` | position `t` of the origin of `tracking_leds` in `camera_system`. **`nan` for failed frames** |
@@ -130,7 +130,25 @@ kinds of objects define a coordinate system:
 Ctrl+Z takes a step back, Ctrl+S writes `PREFIX_object_NAME.yml` (with the clicks in `_marks.csv`) and the
 transformations `PREFIX_transformation_camera_system_to_world.yml` / `..._tracking_leds_to_anat.yml`. From
 Python, `multitrackpy.transformations.read` and `chain` give the transformations between all coordinate systems.
-Correcting poses in the GUI is planned, see `docs/gui_plan.md`.
+
+**Correcting** (dock "Correction") changes the pose of the current frame:
+
+- **Use candidate**: takes one of the alternative poses of an ambiguous frame. The selected one is shown in the videos.
+- **Mark LEDs** (`L`): select an LED in the list (or with `1`...`9`, `.`, `,`) and click it in the videos; a right
+  click removes a mark. Marks snap to the centre of the blob under the cursor. The pose is solved from three LEDs
+  that are not on one line, seen by at least two cameras, with four views in total; the other LEDs are then matched
+  to their blobs.
+- **No pose** rejects the pose of the frame; **Remove correction** goes back to what tracking gives.
+- **Track around** follows the pose of the frame forwards and backwards, for a wrong stretch around it. It ends where
+  the poses agree already, or at another correction.
+
+Ctrl+S writes the poses again, and the corrections as `PREFIX_corrections.csv`. Tracking again with the same prefix,
+or with `replace_model`, applies this file, also if the LEDs got other names or another coordinate system. Poses
+found by "Track around" are stored in the poses only, not in this file. After editing it by hand:
+
+```
+python -m multitrackpy.apply_corrections RESULT [--track_around N]
+```
 
 ## Replacing the object model
 
@@ -298,6 +316,7 @@ Each step is a module with one job, and the steps only meet in `pipeline.py`:
 | `objectmodel.py` | object model, canonical coordinates, model from 3d point sets | - |
 | `modelbuilder.py` | object model from the blobs of many frames | `observations`, `tracker`, `objectmodel` |
 | `results.py` | `TrackingResult` and its text files | - |
+| `corrections.py` | poses corrected by hand: their file, pose from marked LEDs | `observations`, `pose`, `tracker` |
 | `methods/` | tracking methods behind one interface (`new`: `tracker`; `legacy`) | a `Recording` |
 | `pipeline.py` | complete runs: files, order of the steps | all |
 
@@ -321,6 +340,9 @@ To exchange a part:
 ```
 python tests/test_synthetic.py
 python tests/test_legacy.py
+python tests/test_frames.py
+python tests/test_corrections.py
+python tests/test_gui.py
 ```
 
 # License

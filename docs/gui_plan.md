@@ -12,9 +12,10 @@ Status: plan with the decisions of 2026-12-15. Implemented:
 - marking (`gui/marking.py`, logic in `gui/session.py`): new objects (points, xy plane, anatomy with the pitch
   offset), marking tool (left click sets the selected point, right click removes a click), rays of the other
   clicks of a point in all views (for points on the tracked object also from other frames, through the poses),
-  table of points with views and errors, undo, saving, question before closing with unsaved changes.
+  table of points with views and errors, undo, saving, question before closing with unsaved changes;
+- correction (`corrections.py`, `apply_corrections.py`, `gui/correcting.py`, `tests/test_corrections.py`).
 
-Not yet: correction, dragging clicks, zoom lens, import of objects, removing objects and points, redo, settings
+Not yet: dragging clicks, zoom lens, import of objects, removing objects and points, redo, settings
 per computer, picking in 3d, levels and gamma beyond presets, meshes.
 
 ## Purpose
@@ -309,14 +310,19 @@ after checking that the object models agree.
    from all marked LED views of the frame as soon as they suffice, with rms and errors shown at once. The remaining
    LEDs are then matched to the blobs near their projection, as the tracker does, so that a few marks are enough.
 3. **Track again around corrections.** Corrected frames become known poses; a chosen range around them is tracked
-   again with these as anchors, in the background, with the result as a preview to accept or discard.
+   again with these as anchors, in the background. The result is shown in all views at once; undo discards it, and
+   nothing is written before saving.
 
 Storage, as source data next to the poses:
 
 ```
-PREFIX_corrections.csv    fridx  action  camera  led  x  y
-                          action: led (a marked LED view), candidate (choose alternative k), reject (no pose)
+PREFIX_corrections.csv    fridx  action  camera  led  x  y  pose_x ... pose_rz
+                          action: led (a marked LED view), pose (a chosen candidate), reject (no pose)
 ```
+
+The chosen pose itself is stored, not the number of the candidate, which can be another one after tracking again.
+With another object model, poses are converted and marks follow their LED (names depend on the order of the LEDs).
+Poses found by tracking around a correction are part of the poses, not of the corrections file.
 
 - A corrected frame gets the status `manual` (4; already in `results.py`), or `failed` if rejected.
 - `python -m multitrackpy.apply_corrections RESULT` does the same without the GUI. Tracking again
@@ -378,7 +384,7 @@ correction are independent of each other.
 | Viewer | open a result, MDI video views with overlays, 3d view, timeline, navigation | done; 3d view to be checked on a real display |
 | Scene list | list with display icons, base coordinate system, objects / trajectories / coordinate systems in 3d and projected into the videos, cameras (positions, fields of view) | done; dragging over several icons is missing |
 | Marking | tool, objects dock, epipolar lines, errors, undo, saving; kinds `xyplane` and `anatomy` (with the pitch offset dialog); dynamic objects; import of objects | done, except: dragging clicks, zoom lens, import, removing objects |
-| Correction | candidates, marking LEDs, solving, `corrections.py`, tracking again around corrections | viewer |
+| Correction | candidates, marking LEDs, solving, `corrections.py`, tracking again around corrections | done |
 | Further markings | rectangles / screens, regions, meshes; opening a recording without poses | marking |
 
 ## Open points

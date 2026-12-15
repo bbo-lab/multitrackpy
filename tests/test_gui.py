@@ -474,6 +474,184 @@ def test_marking_in_the_window(screenshots=None):
         assert window.session is None
 
 
+def write_wrong_result(folder):
+    """As write_result, with a stretch of wrong poses (60..80) and an ambiguous, undecided frame (100). Returns the
+    main file, the rig and the result without these errors."""
+    from multitrackpy import results
+    main, rig, right = write_result(folder)
+    wrong = results.TrackingResult.load(main)
+    wrong.R[60:81] = wrong.R[60:81] @ np.diag([-1.0, -1, 1])
+    wrong.candidates = results.PoseCandidates(
+        index=np.array([100]), fridx=np.array([100]), R=np.array([[right.R[100] @ np.diag([-1.0, -1, 1]), right.R[100]]]),
+        t=np.array([[right.t[100], right.t[100]]]), score=np.array([[20.0, 19.5]]), selected=np.array([-1]))
+    wrong.status[100], wrong.R[100], wrong.t[100] = results.STATUS_AMBIGUOUS, np.nan, np.nan
+    wrong.save(main)
+    return main, rig, right
+
+
+LED_VIEWS = [(0, 0), (1, 0), (1, 3), (2, 3), (2, 5), (0, 5)]  # (camera, LED): enough for a pose
+
+
+def test_correcting_in_a_session():
+    from bbo import header as bbo_header
+    from multitrackpy.gui.session import CORRECTED, Session
+    with tempfile.TemporaryDirectory() as tmp:
+        main, rig, right = write_wrong_result(tmp)
+        session = Session(main)
+        names = session.result.model.led_names
+        true = right.led_positions()
+
+        def error(fridx):
+            return np.linalg.norm(session.result.led_positions()[fridx] - true[fridx], axis=1).max()
+
+        def mark(fridx, views=LED_VIEWS):
+            for cam, led in views:
+                session.set_led_mark(fridx, cam, names[led], rig.project_pixels(true[fridx])[cam, led])
+
+        assert error(70) > 1 and session.corrections == {} and session.correction_text(70) == 'not corrected'
+        before, anatomy = session.result.R[70].copy(), session.objects['anatomy'].solution['points'].copy()
+        mark(70, LED_VIEWS[:3])
+        assert 'at least' in session.correction_problem(70) and np.array_equal(session.result.R[70], before)
+        assert session.modified >= {CORRECTED}
+        mark(70, LED_VIEWS[3:])
+        assert session.correction_problem(70) is None and error(70) < 0.1 and session.result.status[70] == 4
+        assert session.scene.geometry(('object', 'leds'), 'camera_system', 70)[0]['xyz'].shape == (8, 3)
+        shown = session.scene.geometry(('object', 'leds'), 'camera_system', 70)[0]['xyz']
+        assert np.abs(shown - true[70]).max() < 0.1  # the scene follows
+        table = {name: (cams, rms) for name, cams, rms in session.led_table(70)}
+        assert table[names[0]][0] == [0, 1] and table[names[0]][1] < 2 and table[names[1]][0] == []
+        # Too few marks are left: back to the tracked pose, then undo
+        session.remove_led_mark(70, 0, names[0])
+        session.remove_led_mark(70, 0, names[5])
+        session.remove_led_mark(70, 1, names[0])
+        assert np.array_equal(session.result.R[70], before) and session.result.status[70] == 1
+        for _ in range(3):
+            assert session.undo() == CORRECTED
+        assert error(70) < 0.1 and len(session.corrections[70].marks) == 6
+        # Following the pose, undo, and again
+        changes = session.track_around(70, 100)
+        assert error(65) > 1
+        session.set_poses(70, changes)
+        assert max(error(i) for i in range(58, 84)) < 0.1 and session.result.status[65] == 2
+        assert session.undo() == CORRECTED and error(65) > 1 and error(70) < 0.1
+        session.set_poses(70, changes)
+        assert np.abs(session.objects['anatomy'].solution['points'] - anatomy).max() < 0.05
+
+        # Candidates
+        assert 100 in session.problem_frames() and [c[3] for c in session.candidates(100)] == [False, False]
+        session.choose_candidate(100, 1)
+        assert error(100) < 0.1 and [c[3] for c in session.candidates(100)] == [False, True]
+        assert 100 not in session.problem_frames() and session.candidates(99) == []
+        session.reject(7)
+        assert 7 not in session.problem_frames() and session.correction_text(7) == 'rejected: no pose'
+        session.reject(40)
+        session.remove_correction(40)
+        assert error(40) < 0.1 and session.result.status[40] == 1 and 40 not in session.corrections
+        for fridx in (300, 10 ** 6):
+            try:
+                session.reject(fridx)
+                raise AssertionError("no error for a frame that was not tracked")
+            except ValueError:
+                pass
+        # Snapping to a blob
+        blob = session.blobs(50, 0)[0]
+        assert np.allclose(session.snap(50, 0, blob + 2, 5), blob) and session.snap(50, 0, (-50, -50), 5) == (-50, -50)
+
+        # Saving: everything valid, and the same when opened again
+        files = [f.name for f in session.save()]
+        assert files[:2] == ['a_corrections.csv', main.name] and 'a_object_anatomy.yml' in files
+        import warnings
+        with warnings.catch_warnings():
+            warnings.simplefilter('ignore', bbo_header.GeneratorMismatchWarning)
+            for file in sorted(Path(tmp).glob('a_*')):
+                if file.suffix != '.h5':
+                    assert bbo_header.check_header(file, recursive=True), file
+        again = Session(main)
+        assert sorted(again.corrections) == [7, 70, 100] and again.notes == session.notes
+        assert np.allclose(again.result.t, session.result.t, atol=1e-4, equal_nan=True)
+        assert np.array_equal(again.result.status, session.result.status) and again.modified == set()
+        # A correction from an earlier session, taken back: the frame is tracked again
+        again.remove_correction(100)
+        assert again.result.status[100] in (1, 2)
+        assert np.linalg.norm(again.result.led_positions()[100] - true[100], axis=1).max() < 0.1
+
+
+def test_correcting_in_the_window(screenshots=None):
+    if not HAVE_GUI:
+        print("GUI packages are not installed: skipped")
+        return
+    from multitrackpy.gui.mainwindow import MainWindow
+    app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+    with tempfile.TemporaryDirectory() as tmp:
+        main, rig, right = write_wrong_result(tmp)
+        window = MainWindow()
+        window.show()
+        assert window.open(main)
+        app.processEvents()
+        panel, session, true = window.correcting, window.session, right.led_positions()
+        window.set_frame(70)
+        assert panel.leds.topLevelItemCount() == 8 and not panel.remove.isEnabled() and panel.around.isEnabled()
+        # One tool at a time
+        window.marking.mark.setChecked(True)
+        panel.mark.setChecked(True)
+        assert panel.active() and not window.marking.active()
+
+        def center(fridx):
+            leds = session.scene.geometry(('object', 'leds'), 'camera_system', fridx)[0]['xyz']
+            return np.abs(leds - true[fridx]).max()
+
+        assert center(70) > 1
+        for cam, led in LED_VIEWS:
+            panel.select_led(led)
+            x, y = rig.project_pixels(true[70])[cam, led]
+            assert panel.click(70, cam, x + 1.5, y - 1.5, tolerance=8)  # snaps
+        assert center(70) < 0.1 and 'status: manual' in window.frame_text.text()
+        assert '6 LED views' in panel.info.text() and panel.remove.isEnabled() and window.windowTitle().startswith('a *')
+        assert panel.leds.topLevelItem(0).text(1) == '1 2'
+        window.select_next(1)
+        assert panel.current_led() == session.result.model.led_names[6]
+        assert not panel.click(70, 3, 5.0, 5.0, remove=True)
+        # Track around, in the background
+        loop = QtCore.QEventLoop()
+        panel.around.click()
+        assert panel.busy() and not panel.reject.isEnabled() and not window.save() and not panel.click(70, 0, 1.0, 1.0)
+        panel._tracking.finished.connect(loop.quit)
+        QtCore.QTimer.singleShot(60000, loop.quit)
+        loop.exec()
+        app.processEvents()
+        assert not panel.busy() and 'changed' in panel.info.text() and center(65) < 0.1
+        if screenshots is not None:
+            window.video_views[0].box.setRange(xRange=(500, 900), yRange=(350, 700), padding=0)
+            window.correction_dock.raise_()
+            app.processEvents()
+            window.grab().save(str(Path(screenshots) / "6_correction.png"))
+        window.undo()
+        assert center(65) > 1 and center(70) < 0.1
+        # Candidates: the selected one is shown, then taken
+        window.set_frame(100)
+        assert panel.candidates.topLevelItemCount() == 2 and panel.preview() is None
+        n = len(window.video_views[0]._overlay)
+        panel.candidates.setCurrentItem(panel.candidates.topLevelItem(1))
+        assert panel.preview() is not None and len(window.video_views[0]._overlay) == n + 1
+        panel.use.click()
+        assert center(100) < 0.1 and panel.candidates.topLevelItem(1).text(2) == 'pose' and panel.preview() is None
+        panel.remove.click()
+        assert 'status: ambiguous' in window.frame_text.text()
+        window.set_frame(20)
+        panel.reject.click()
+        assert 'status: failed' in window.frame_text.text() and not panel.around.isEnabled()
+        window.set_frame(300)
+        assert 'not tracked' in panel.info.text() and not panel.reject.isEnabled()
+        assert not panel.click(300, 0, 100.0, 100.0) and 'not tracked' in panel.info.text()
+        assert window.save() and (Path(tmp) / 'a_corrections.csv').is_file()
+        # Closing while it tracks
+        window.set_frame(70)
+        panel.around.click()
+        window.close()
+        app.processEvents()
+        assert window.session is None
+
+
 if __name__ == '__main__':
     for name, fun in list(globals().items()):
         if name.startswith('test_'):
