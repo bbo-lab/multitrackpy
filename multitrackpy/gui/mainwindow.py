@@ -6,6 +6,7 @@ from PySide6 import QtCore, QtGui, QtWidgets
 
 from multitrackpy.gui import view3d
 from multitrackpy.gui.display import Display
+from multitrackpy.gui.marking import MarkingPanel
 from multitrackpy.gui.scenelist import SceneList
 from multitrackpy.gui.session import Session
 from multitrackpy.gui.timeline import Timeline
@@ -29,6 +30,8 @@ class MainWindow(QtWidgets.QMainWindow):
         self.mdi.setActivationOrder(QtWidgets.QMdiArea.CreationOrder)  # tiling: camera 1 first
         self.setCentralWidget(self.mdi)
         self.scene_dock = self._dock("Scene", QtCore.Qt.LeftDockWidgetArea)
+        self.marking_dock = self._dock("Marking", QtCore.Qt.LeftDockWidgetArea)
+        self.marking = None
         self.frame_dock = self._dock("Frame", QtCore.Qt.RightDockWidgetArea)
         self.timeline_dock = self._dock("Timeline", QtCore.Qt.BottomDockWidgetArea)
         self.frame_text = QtWidgets.QLabel("No result is open")
@@ -86,8 +89,20 @@ class MainWindow(QtWidgets.QMainWindow):
     def _make_actions(self):
         file_menu = self.menuBar().addMenu("&File")
         file_menu.addAction(self._action("&Open result...", self.open_dialog, QtGui.QKeySequence.Open))
+        self.save_action = self._action("&Save objects", self.save, QtGui.QKeySequence.Save,
+                                        "Write the marked objects and the transformations made from them")
+        file_menu.addAction(self.save_action)
         file_menu.addSeparator()
         file_menu.addAction(self._action("&Quit", self.close, QtGui.QKeySequence.Quit))
+
+        mark = self.menuBar().addMenu("&Mark")
+        mark.addAction(self._action("&New object...", lambda: self.marking and self.marking.new_object()))
+        mark.addAction(self._action("&Marking tool on / off", lambda: self.marking and self.marking.mark.toggle(), "M"))
+        mark.addAction(self._action("Next point", lambda: self.marking and self.marking.select_next_point(1), "."))
+        mark.addAction(self._action("Previous point", lambda: self.marking and self.marking.select_next_point(-1), ","))
+        mark.addSeparator()
+        self.undo_action = self._action("&Undo", self.undo, QtGui.QKeySequence.Undo)
+        mark.addAction(self.undo_action)
 
         self.views_menu = self.menuBar().addMenu("&Views")
         self.views_menu.addAction(self._action("New &3d view", self.add_3d_view))
@@ -96,7 +111,7 @@ class MainWindow(QtWidgets.QMainWindow):
         self.views_menu.addAction(self._action("&Tile", self.tile))
         self.views_menu.addAction(self._action("&Cascade", self.mdi.cascadeSubWindows))
         self.views_menu.addSeparator()
-        for dock in (self.scene_dock, self.frame_dock, self.timeline_dock):
+        for dock in (self.scene_dock, self.marking_dock, self.frame_dock, self.timeline_dock):
             self.views_menu.addAction(dock.toggleViewAction())
 
         go = self.menuBar().addMenu("&Go")
@@ -132,6 +147,8 @@ class MainWindow(QtWidgets.QMainWindow):
 
     def open(self, file):
         """Opens the result that `file` belongs to. Returns whether that worked."""
+        if not self.may_close():
+            return False
         try:
             session = Session(file)
         except Exception as e:
@@ -151,6 +168,10 @@ class MainWindow(QtWidgets.QMainWindow):
         self.timeline = Timeline(session)
         self.timeline.frameChosen.connect(self.set_frame)
         self.timeline_dock.setWidget(self.timeline)
+        self.marking = MarkingPanel(session, self.display)
+        self.marking.changed.connect(self._on_marked)
+        self.marking.selectionChanged.connect(self._on_marking_selection)
+        self.marking_dock.setWidget(self.marking)
         self.camera_menu.clear()
         for i_cam in range(session.n_cams):
             self.camera_menu.addAction(self._action(f"Camera {i_cam + 1}", lambda i=i_cam: self.add_video_view(i)))
@@ -181,11 +202,78 @@ class MainWindow(QtWidgets.QMainWindow):
         self.video_views, self.views_3d = [], []
         if self.source is not None:
             self.source.close()
-        self.session, self.display, self.source = None, None, None
+        self.session, self.display, self.source, self.marking = None, None, None, None
+
+    def may_close(self):
+        """Asks what to do with changes that are not saved. Returns False if the user wants to stay."""
+        if self.session is None or not self.session.modified:
+            return True
+        buttons = QtWidgets.QMessageBox.Save | QtWidgets.QMessageBox.Discard | QtWidgets.QMessageBox.Cancel
+        answer = QtWidgets.QMessageBox.question(
+            self, "multitrackpy", "Marked objects were changed and are not saved:\n" +
+            ", ".join(sorted(self.session.modified)), buttons, QtWidgets.QMessageBox.Save)
+        if answer == QtWidgets.QMessageBox.Save:
+            return self.save()
+        return answer == QtWidgets.QMessageBox.Discard
 
     def closeEvent(self, event):
+        if not self.may_close():
+            event.ignore()
+            return
         self.close_session()
         super().closeEvent(event)
+
+    # -----------------------------------------------------------------------------------------------------------------
+    def save(self):
+        """Writes what was marked. Returns whether that worked."""
+        if self.session is None:
+            return True
+        try:
+            written = self.session.save()
+        except Exception as e:
+            logger.exception("Saving")
+            QtWidgets.QMessageBox.critical(self, "multitrackpy", f"Saving failed:\n\n{e}")
+            return False
+        self.statusBar().showMessage("Saved " + ", ".join(f.name for f in written) if written else "Nothing to save",
+                                     8000)
+        self._update_title()
+        return True
+
+    def undo(self):
+        if self.session is None:
+            return
+        name = self.session.undo()
+        if name is None:
+            self.statusBar().showMessage("Nothing to undo", 3000)
+            return
+        self.marking.refresh(select_object=name if name in self.session.objects else None)
+        self._on_marked()
+
+    def _on_marked(self):
+        """Objects, points or clicks changed."""
+        shown = {key[1] for key in self.scene_list._rows if key[0] == 'object'}
+        if shown != set(self.session.scene.objects):
+            self.scene_list.rebuild()
+        self.display.scene_changed()  # all views draw again
+        self._update_title()
+
+    def _on_marking_selection(self):
+        for view in self.video_views:
+            view.update_marking()
+
+    def _on_video_click(self, i_cam, x, y, event):
+        if self.marking is None or not self.marking.active():
+            return
+        view = self.sender()
+        if event.button() == QtCore.Qt.LeftButton:
+            self.marking.click(self.fridx, i_cam, x, y)
+        elif event.button() == QtCore.Qt.RightButton:
+            self.marking.click(self.fridx, i_cam, x, y, remove=True, tolerance=12 * view.pixel_size())
+        event.accept()
+
+    def _update_title(self):
+        changed = " *" if self.session is not None and self.session.modified else ""
+        self.setWindowTitle(f"{self.session.prefix.name}{changed} - multitrackpy")
 
     def tile(self):
         """Arranges the views in a grid, in the order in which they were opened (camera 1 first)."""
@@ -213,6 +301,8 @@ class MainWindow(QtWidgets.QMainWindow):
             return
         view = VideoView(self.session, self.display, i_cam)
         view.hovered.connect(self.statusBar().showMessage)
+        view.clicked.connect(self._on_video_click)
+        view.set_marking(self.marking)
         view.destroyed.connect(lambda obj=None, v=view: v in self.video_views and self.video_views.remove(v))
         self.video_views.append(view)
         name = self.session.videos[i_cam].name if i_cam < len(self.session.videos) else ''

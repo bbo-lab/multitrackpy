@@ -112,7 +112,25 @@ video and a 3d view. The scene list on the left says what is shown in the 3d vie
 objects (the LEDs, marked objects), their trajectories, coordinate systems and the cameras. The timeline shows the
 status of all frames; `N` / `P` jump to the next / previous frame that is failed, undecided or flagged as jump,
 the arrow keys step by 1 (with Shift 10, with Ctrl 100) frames. Videos or detections that are not found are just
-not shown. Marking and correcting in the GUI are planned, see `docs/gui_plan.md`.
+not shown.
+
+**Marking** (dock "Marking"): "New..." creates an object, i.e. named points that are either fixed in the room
+(`camera_system`) or move with the LEDs (`tracking_leds`). With the tool "Mark" (`M`), a left click in a video
+sets the selected point there and a right click removes the click under the cursor; `.` and `,` select the next
+and previous point. A point needs clicks in at least two views; for a point on the animal these can be views at
+different frames. The dashed lines show where the selected point has to be according to its other clicks. Two
+kinds of objects define a coordinate system:
+
+- an **xy plane** (three or more points on the floor): `world`, with z up, the origin at the first point and x
+  towards the second;
+- an **anatomy** (`eye_left`, `eye_right`, `nose`): `anat`, with x forward, y left, z up, the origin between the
+  eyes, and forward pitched up from the eyes–nose line by the pitch offset (none 0°, rat 30°, mouse 40°, or
+  custom).
+
+Ctrl+Z takes a step back, Ctrl+S writes `PREFIX_object_NAME.yml` (with the clicks in `_marks.csv`) and the
+transformations `PREFIX_transformation_camera_system_to_world.yml` / `..._tracking_leds_to_anat.yml`. From
+Python, `multitrackpy.transformations.read` and `chain` give the transformations between all coordinate systems.
+Correcting poses in the GUI is planned, see `docs/gui_plan.md`.
 
 ## Replacing the object model
 

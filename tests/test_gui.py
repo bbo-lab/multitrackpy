@@ -19,14 +19,14 @@ from multitrackpy import markedobjects as mo, naming, objectmodel, provenance, t
 
 try:
     os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
-    from PySide6 import QtWidgets
+    from PySide6 import QtCore, QtWidgets
     import pyqtgraph  # noqa: F401
     HAVE_GUI = True
 except ImportError:
     HAVE_GUI = False
 
 
-def write_result(folder, n_frames=120):
+def write_result(folder, n_frames=120, objects=True):
     """A synthetic tracking result with detections, an xy plane and an anatomy (no videos). Returns its main
     file, the rig and the true poses."""
     rig, R, t, det = setup(seed=3)
@@ -46,6 +46,8 @@ def write_result(folder, n_frames=120):
                        detections='./a_detections.h5', videos=[f'./cam{i + 1}.ccv' for i in range(4)],
                        sensor_offsets=[[0, 0]] * 4)
     result.save(main)
+    if not objects:
+        return main, rig, result
 
     rng = np.random.default_rng(0)
 
@@ -92,6 +94,121 @@ def test_session_opens_a_result():
             raise AssertionError("no error for a file without result")
         except FileNotFoundError:
             pass
+
+
+FLOOR = np.array([[-8, -8, -3.0], [8, -8, -3], [8, 8, -3], [-8, 8, -3]])
+ANATOMY = {'eye_left': [0.3, 0.6, 1.5], 'eye_right': [0.3, -0.6, 1.5], 'nose': [1.6, 0.0, 1.9]}
+
+
+def test_marking_in_a_session():
+    """What the marking tools of the GUI do, without the GUI."""
+    from bbo import header as bbo_header
+    from multitrackpy import scene as sc
+    from multitrackpy.gui.session import Session
+    with tempfile.TemporaryDirectory() as tmp:
+        main, rig, result = write_result(tmp, objects=False)
+        session = Session(main)
+        assert session.objects == {} and session.scene.systems() == ['camera_system', 'tracking_leds']
+        assert not session.can_undo() and session.undo() is None and session.save() == []
+        assert 'xyplane' in session.system_problem('world')
+
+        def pixel(point, i_cam):
+            return rig.project_pixels(np.asarray(point, dtype=float)[None])[i_cam, 0]
+
+        # An xy plane: world appears with the third point
+        plane = session.add_object('floor', kind=mo.KIND_XYPLANE)
+        assert plane.point_names == [] and session.modified == {'floor'}
+        for i, p in enumerate(FLOOR[:3]):
+            for i_cam in (0, 1, 3):
+                session.set_click('floor', f'p{i}', 5 * i, i_cam, pixel(p, i_cam))
+            assert ('world' in session.scene.systems()) == (i == 2)
+        assert 'world' in session.modified and session.system_problem('world') is None
+        rows = session.point_table('floor')
+        assert [r[:3] for r in rows] == [('p0', 3, 3), ('p1', 3, 3), ('p2', 3, 3)] and all(r[3] < 0.01 and r[4] for r in rows)
+        to_world = session.scene.fixed['world']
+        assert np.allclose(to_world.apply(FLOOR[:3]), [[0, 0, 0], [16, 0, 0], [16, 16, 0]], atol=1e-3)
+        # Clicks on something fixed in camera_system show in every frame of their camera
+        points, xy, errors = session.clicks_in_view('floor', 77, 1)
+        assert points.tolist() == [0, 1, 2] and np.allclose(xy[2], pixel(FLOOR[2], 1)) and np.all(errors < 0.01)
+        assert len(session.clicks_in_view('floor', 77, 2)[0]) == 0
+        assert session.click_at('floor', 77, 1, pixel(FLOOR[1], 1) + 3, 8) == ('p1', 5)
+        assert session.click_at('floor', 77, 1, pixel(FLOOR[1], 1) + 30, 8) is None
+        # A fourth point: after one click, its ray shows where it is in the other views
+        session.add_point('floor', 'p3')
+        assert session.epipolar_lines('floor', 'p3', 0) == []
+        session.set_click('floor', 'p3', 0, 0, pixel(FLOOR[3], 0))
+        (camera, ray), = session.epipolar_lines('floor', 'p3', 50)
+        line = sc.project(rig, 2, ray)
+        assert camera == 0 and np.linalg.norm(line - pixel(FLOOR[3], 2), axis=1).min() < 15
+        row = session.point_table('floor')[3]  # one click: not solved, so no click is used yet
+        assert row[:3] == ('p3', 1, 0) and np.isnan(row[3]) and not row[4]
+        # Undo, step by step; removing a click
+        assert session.undo() == 'floor' and session.point_table('floor')[3][1] == 0
+        assert session.undo() == 'floor' and plane.point_names == ['p0', 'p1', 'p2']
+        session.remove_click('floor', 'p2', i_cam=0)
+        session.remove_click('floor', 'p2', i_cam=1)
+        assert 'world' not in session.scene.systems() and 'first two' not in session.system_problem('world')
+        assert session.scene.geometry(('object', 'leds'), 'world', 20) == []
+        session.undo(), session.undo()
+        assert 'world' in session.scene.systems() and len(plane.click_point) == 9
+        for bad in (('floor',), ('a b',), ('leds',)):
+            try:
+                session.add_object(*bad)
+                raise AssertionError(bad)
+            except ValueError:
+                pass
+        try:
+            session.add_point('floor', 'p 9')
+            raise AssertionError("no error for a point name with a space")
+        except ValueError:
+            pass
+
+        # Anatomy, marked on the moving head at several frames; anat appears with eyes and nose
+        anatomy = session.add_object('head', 'tracking_leds', kind=mo.KIND_ANATOMY)
+        assert anatomy.point_names == ['eye_left', 'eye_right', 'nose'] and 'anat' not in session.scene.systems()
+        for name, x in ANATOMY.items():
+            for fridx in (10, 40, 90):
+                for i_cam in (fridx % 4, (fridx + 2) % 4):
+                    session.set_click('head', name, fridx, i_cam, pixel(result.R[fridx] @ x + result.t[fridx], i_cam))
+        assert session.scene.systems() == ['camera_system', 'world', 'tracking_leds', 'anat']
+        assert np.abs(anatomy.solution['points'] - np.array(list(ANATOMY.values()))).max() < 1e-3
+        assert len(session.clicks_in_view('head', 40, 0)[0]) == 3 and len(session.clicks_in_view('head', 41, 0)[0]) == 0
+        # Rays of clicks at other frames move with the head: at frame 60 they pass through the nose
+        nose_now = result.R[60] @ ANATOMY['nose'] + result.t[60]
+        lines = session.epipolar_lines('head', 'nose', 60)
+        assert len(lines) == 6 and all(np.linalg.norm(ray - nose_now, axis=1).min() < 3 for _, ray in lines)
+        assert session.epipolar_lines('head', 'nose', 7) == []  # no pose at this frame
+        # Pitch offset: belongs to the transformation
+        flat = session.scene.fixed['anat'].apply(ANATOMY['nose'])
+        assert abs(flat[2]) < 1e-3 and session.pitch == ('none', 0.0)
+        session.set_pitch('rat')
+        pitched = session.scene.fixed['anat'].apply(ANATOMY['nose'])
+        assert np.isclose(np.rad2deg(np.arctan2(-pitched[2], pitched[0])), 30, atol=0.01)
+        try:
+            session.set_pitch('custom')
+            raise AssertionError("no error for a custom pitch without angle")
+        except ValueError:
+            pass
+
+        # Saving: objects and transformations, valid headers; opening again gives the same
+        names = sorted(f.name for f in session.save())
+        assert names == ['a_object_floor.yml', 'a_object_head.yml', 'a_transformation_camera_system_to_world.yml',
+                         'a_transformation_tracking_leds_to_anat.yml'] and session.modified == set()
+        assert session.save() == []
+        import warnings
+        with warnings.catch_warnings():
+            warnings.simplefilter('ignore', bbo_header.GeneratorMismatchWarning)
+            for file in sorted(Path(tmp).glob('a_*')):
+                if file.suffix != '.h5':
+                    assert bbo_header.check_header(file, recursive=True), file
+        again = Session(main)
+        assert sorted(again.objects) == ['floor', 'head'] and again.made_from == {'world': 'floor', 'anat': 'head'}
+        assert again.pitch == ('rat', 30.0) and again.modified == set()
+        assert np.allclose(again.scene.fixed['anat'].R, session.scene.fixed['anat'].R, atol=1e-6)
+        # Changing the pitch only writes the transformation again
+        again.set_pitch('custom', 12.5)
+        assert [f.name for f in again.save()] == ['a_transformation_tracking_leds_to_anat.yml']
+        assert Session(main).pitch == ('custom', 12.5)
 
 
 def test_status_strip():
@@ -186,8 +303,107 @@ def test_main_window(screenshots=None):
         app.processEvents()
 
 
+def test_marking_in_the_window(screenshots=None):
+    if not HAVE_GUI:
+        print("GUI packages are not installed: skipped")
+        return
+    from multitrackpy import scene as sc
+    from multitrackpy.gui.mainwindow import MainWindow
+    from multitrackpy.gui.marking import NewObjectDialog
+    app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+    with tempfile.TemporaryDirectory() as tmp:
+        main, rig, result = write_result(tmp, objects=False)
+        window = MainWindow()
+        window.show()
+        assert window.open(main)
+        app.processEvents()
+        panel, session, rows = window.marking, window.session, window.scene_list._rows
+        assert not panel.active() and rows[(sc.SYSTEM, 'world')].isDisabled() and not window.session.modified
+
+        def pixel(point, i_cam):
+            return rig.project_pixels(np.asarray(point, dtype=float)[None])[i_cam, 0]
+
+        # New object through the dialog (without showing it): an xy plane
+        dialog = NewObjectDialog(session, window)
+        dialog.kind.setCurrentIndex(dialog.kind.findData(mo.KIND_XYPLANE))
+        assert dialog.name.text() == 'xyplane' and not dialog.system.isEnabled() and dialog.pitch.isHidden()
+        dialog.name.setText('a b')
+        dialog.accept()
+        assert dialog.result() == 0 and 'spaces' in dialog.message.text()  # stays open with the reason
+        dialog.name.setText('floor')
+        dialog.accept()
+        assert dialog.result() == 1
+        panel.object_created(dialog.created)
+        assert panel.active() and panel.current_object() == 'floor' and panel.current_point() is None
+        assert (sc.OBJECT, 'floor') in window.scene_list._rows and window.windowTitle().startswith('a *')
+        # Clicks: the first makes the first point; "add point" the next ones
+        window.set_frame(20)
+        for i, p in enumerate(FLOOR):
+            if i:
+                panel.add_named_point(f'p{i}')
+            for i_cam in (0, 1, 2):
+                assert panel.click(window.fridx, i_cam, *pixel(p, i_cam))
+            assert panel.current_point() == f'p{i}'
+        app.processEvents()
+        assert [panel.points.topLevelItem(i).text(2) for i in range(4)] == ['3'] * 4
+        assert 'world is defined' in panel.info.text() and not window.scene_list._rows[(sc.SYSTEM, 'world')].isDisabled()
+        assert window.display.is_shown((sc.SYSTEM, 'world'), 'video')
+        view = window.video_views[3]  # no click of p3 in camera 4: the rays of the three others cross there
+        n_lines = sum(1 for item in view._overlay if type(item).__name__ == 'PlotCurveItem')
+        assert n_lines >= 3
+        # A click in a camera replaces the one of another frame there (the plane does not move)
+        window.set_frame(30)
+        panel.click(30, 0, *(pixel(FLOOR[3], 0) + 40))
+        assert len(session.objects['floor'].click_point) == 12 and 'not defined' not in panel.info.text()
+        assert float(panel.points.topLevelItem(3).text(3)) > 5  # the wrong click shows as error
+        window.undo()
+        assert float(panel.points.topLevelItem(3).text(3)) < 0.1
+        # Right click removes the click under the cursor, here of another point than the selected one
+        assert not panel.click(30, 1, 5.0, 5.0, remove=True)
+        assert panel.click(30, 1, *(pixel(FLOOR[0], 1) + 2), remove=True, tolerance=6)
+        assert panel.current_point() == 'p0' and panel.points.topLevelItem(0).text(1) == '2'
+        window.undo()
+        panel.select_next_point()
+        assert panel.current_point() == 'p1'
+        panel.mark.setChecked(False)
+        assert not panel.click(30, 1, 100.0, 100.0)  # tool off: clicks do nothing
+
+        # Anatomy, with the pitch offset asked for in the dialog
+        dialog = NewObjectDialog(session, window)
+        dialog.kind.setCurrentIndex(dialog.kind.findData(mo.KIND_ANATOMY))
+        dialog.pitch.choice.setCurrentIndex(dialog.pitch.choice.findData('mouse'))
+        assert dialog.name.text() == 'anatomy' and not dialog.pitch.isHidden()
+        dialog.accept()
+        panel.object_created(dialog.created)
+        assert session.pitch == ('mouse', 40.0) and panel.current_point() == 'eye_left'
+        for name, x in ANATOMY.items():
+            panel.points.setCurrentItem(panel.points.findItems(name, QtCore.Qt.MatchExactly)[0])
+            for fridx in (10, 40, 90):
+                window.set_frame(fridx)
+                for i_cam in (fridx % 4, (fridx + 2) % 4):
+                    panel.click(fridx, i_cam, *pixel(result.R[fridx] @ x + result.t[fridx], i_cam))
+        assert 'anat is defined' in panel.info.text() and session.scene.systems()[-1] == 'anat'
+        assert not panel.pitch.isHidden() and panel.pitch.value() == ('mouse', None)
+        panel.pitch.choice.setCurrentIndex(panel.pitch.choice.findData('custom'))
+        panel.pitch.degrees.setValue(25.0)
+        assert session.pitch == ('custom', 25.0)
+        window.set_frame(60)  # the nose is selected: its rays from the other frames are drawn
+        app.processEvents()
+        if screenshots is not None:
+            window.grab().save(str(Path(screenshots) / "4_marking.png"))
+        # Saving
+        assert window.save() and not session.modified and not window.windowTitle().startswith('a *')
+        assert sorted(f.name for f in Path(tmp).glob('a_transformation_*_to_*.yml')) == [
+            'a_transformation_camera_system_to_world.yml', 'a_transformation_tracking_leds_to_anat.yml',
+            'a_transformation_tracking_leds_to_camera_system.yml']
+        assert tf.read(Path(tmp) / 'a_transformation_tracking_leds_to_anat.yml').rule['pitch_offset_deg'] == 25.0
+        window.close()  # nothing unsaved: no question
+        app.processEvents()
+        assert window.session is None
+
+
 if __name__ == '__main__':
     for name, fun in list(globals().items()):
         if name.startswith('test_'):
-            fun(*sys.argv[1:2]) if name == 'test_main_window' else fun()
+            fun(*sys.argv[1:2]) if 'window' in name else fun()
             print(f"{name}: ok")

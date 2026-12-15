@@ -49,6 +49,14 @@ def click_rays(rig, cams, xy):
     return rig.centers[cams], directions
 
 
+def ray_points(rig, i_cam, xy, near, far, n=30):
+    """Points (n, 3) in calibration coordinates along the ray of a click, between the distances near and far from
+    the camera. Projected into another camera, they give the line on which the clicked point has to lie there
+    (the epipolar line; curved by the lens distortion)."""
+    origins, directions = click_rays(rig, [i_cam], xy)
+    return origins[0] + np.linspace(near, far, n)[:, None] * directions[0]
+
+
 def _max_angle(directions):
     if len(directions) < 2:
         return 0.0

@@ -22,6 +22,7 @@ class VideoView(QtWidgets.QWidget):
         self._image = None
         self._fitted = False
         self._overlay = []
+        self.marking = None
 
         self.graphics = pg.GraphicsLayoutWidget()
         self.box = self.graphics.addViewBox(lockAspect=True, invertY=True)
@@ -134,11 +135,49 @@ class VideoView(QtWidgets.QWidget):
                 self._draw(prim, xy, color)
                 if item.key == (sc.OBJECT, LEDS) and prim['kind'] == 'points' and np.any(np.isfinite(xy[:, 0])):
                     center = np.nanmean(xy, axis=0)
+        if self.marking is not None and self.marking.current_object() is not None:
+            self._draw_marking()
         if self.follow.isChecked() and center is not None:
             (x0, x1), (y0, y1) = self.box.viewRange()
             w, h = x1 - x0, y1 - y0
             self.box.setRange(xRange=(center[0] - w / 2, center[0] + w / 2),
                               yRange=(center[1] - h / 2, center[1] + h / 2), padding=0)
+
+    def set_marking(self, panel):
+        """The marking panel whose object is drawn with its clicks (None: no marking)."""
+        self.marking = panel
+        self.update_marking()
+
+    def update_marking(self):
+        active = self.marking is not None and self.marking.active()
+        self.graphics.setCursor(QtCore.Qt.CrossCursor if active else QtCore.Qt.ArrowCursor)
+        self.update_overlays()
+
+    def pixel_size(self):
+        """Size of a screen pixel in pixels of the video (for tolerances of clicks)."""
+        return float(self.box.viewPixelSize()[0])
+
+    def _draw_marking(self):
+        """The clicks of the object that is marked, and for the selected point the rays of its other clicks."""
+        session, name, point = self.session, self.marking.current_object(), self.marking.current_point()
+        obj = session.objects[name]
+        color = self.display.color((sc.OBJECT, name))
+        index, xy, _ = session.clicks_in_view(name, self.fridx, self.i_cam)
+        if len(xy):
+            self._add(pg.ScatterPlotItem(pos=xy, symbol='x', size=12, pen=pg.mkPen(color, width=2), brush=None,
+                                         pxMode=True), 14)
+            selected = index == (obj.point_names.index(point) if point in obj.point_names else -1)
+            if np.any(selected):
+                self._add(pg.ScatterPlotItem(pos=xy[selected], symbol='o', size=20,
+                                             pen=pg.mkPen((255, 255, 255), width=1.5), brush=None, pxMode=True), 15)
+        if not self.marking.active() or point is None:
+            return
+        for _, ray in session.epipolar_lines(name, point, self.fridx):
+            line = sc.project(session.rig, self.i_cam, ray)
+            ok = np.isfinite(line[:, 0])
+            if np.count_nonzero(ok) > 1 and np.linalg.norm(np.ptp(line[ok], axis=0)) > 3:  # not the click's own view
+                self._add(pg.PlotCurveItem(x=line[:, 0], y=line[:, 1], connect='finite',
+                                           pen=pg.mkPen(color + (200,), width=1, style=QtCore.Qt.DashLine)), 9)
 
     def _add(self, item, z=10):
         item.setZValue(z)
