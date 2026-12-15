@@ -1,0 +1,120 @@
+"""The scene list: one row per thing that can be shown, with icons that say where it is displayed (3d views,
+videos), in the manner of the object list of Blender."""
+from PySide6 import QtCore, QtGui, QtWidgets
+
+from multitrackpy.gui.display import VIEW_3D, VIEW_VIDEO
+
+COLUMNS = {1: VIEW_3D, 2: VIEW_VIDEO}
+_KEY = QtCore.Qt.UserRole
+
+
+def _icon(where, on, palette):
+    """A small cube (3d) or a film frame (video); faint when off."""
+    size = 18
+    pixmap = QtGui.QPixmap(size, size)
+    pixmap.fill(QtCore.Qt.transparent)
+    painter = QtGui.QPainter(pixmap)
+    painter.setRenderHint(QtGui.QPainter.Antialiasing)
+    color = QtGui.QColor(palette.color(QtGui.QPalette.Highlight if on else QtGui.QPalette.Text))
+    color.setAlpha(255 if on else 55)
+    painter.setPen(QtGui.QPen(color, 1.4))
+    if where == VIEW_3D:
+        front, back = QtCore.QRectF(3, 7, 8, 8), QtCore.QRectF(7, 3, 8, 8)
+        painter.drawRect(front)
+        painter.drawRect(back)
+        for a, b in ((front.topLeft(), back.topLeft()), (front.topRight(), back.topRight()),
+                     (front.bottomLeft(), back.bottomLeft()), (front.bottomRight(), back.bottomRight())):
+            painter.drawLine(a, b)
+    else:
+        painter.drawRoundedRect(QtCore.QRectF(2.5, 4.5, 13, 9), 1.5, 1.5)
+        if on:
+            painter.setBrush(color)
+        painter.drawPolygon(QtGui.QPolygonF([QtCore.QPointF(7, 6.5), QtCore.QPointF(7, 11.5), QtCore.QPointF(11.5, 9)]))
+    painter.end()
+    return QtGui.QIcon(pixmap)
+
+
+class SceneList(QtWidgets.QTreeWidget):
+    def __init__(self, session, display, parent=None):
+        super().__init__(parent)
+        self.session, self.display = session, display
+        self.setColumnCount(3)
+        self.setHeaderLabels(['Scene', '3d', 'video'])
+        self.setRootIsDecorated(True)
+        self.setUniformRowHeights(True)
+        self.setSelectionBehavior(QtWidgets.QAbstractItemView.SelectRows)
+        header = self.header()
+        header.setStretchLastSection(False)
+        header.setSectionResizeMode(0, QtWidgets.QHeaderView.Stretch)
+        for column in COLUMNS:
+            header.setSectionResizeMode(column, QtWidgets.QHeaderView.Fixed)
+            self.setColumnWidth(column, 40)
+            self.headerItem().setTextAlignment(column, QtCore.Qt.AlignCenter)
+        self._icons = {(where, on): _icon(where, on, self.palette()) for where in COLUMNS.values()
+                       for on in (False, True)}
+        self._rows = {}
+        self.itemClicked.connect(self._on_click)
+        display.changed.connect(self.refresh)
+        self.rebuild()
+
+    def rebuild(self):
+        """Builds the rows from the scene (after objects were added or removed)."""
+        self.clear()
+        self._rows, groups = {}, {}
+        for item in self.session.scene.items():
+            if item.group not in groups:
+                groups[item.group] = QtWidgets.QTreeWidgetItem(self, [item.group])
+                font = groups[item.group].font(0)
+                font.setBold(True)
+                groups[item.group].setFont(0, font)
+            parent = self._rows[item.parent] if item.parent in self._rows else groups[item.group]
+            row = QtWidgets.QTreeWidgetItem(parent, [item.label])
+            row.setData(0, _KEY, item)
+            self._rows[item.key] = row
+        self.expandAll()
+        self.refresh()
+
+    def _columns(self, item):
+        return [c for c, where in COLUMNS.items() if where == VIEW_3D or item.in_videos]
+
+    def refresh(self):
+        scene = self.session.scene
+        systems = scene.systems()
+        for key, row in self._rows.items():
+            item = row.data(0, _KEY)
+            defined = any(scene.available(key, base) for base in systems)
+            row.setDisabled(not defined)
+            row.setToolTip(0, '' if defined else "Not defined (yet), or it does not move in any coordinate system")
+            for column in self._columns(item):
+                on = self.display.is_shown(key, COLUMNS[column])
+                row.setIcon(column, self._icons[(COLUMNS[column], on)])
+                row.setToolTip(column, f"Shown in the {'3d views' if column == 1 else 'videos'}: click to switch")
+        for i in range(self.topLevelItemCount()):
+            group = self.topLevelItem(i)
+            for column, where in COLUMNS.items():
+                keys = [k for k in self._keys_below(group) if column in self._columns(self._rows[k].data(0, _KEY))]
+                if keys:
+                    group.setIcon(column, self._icons[(where, all(self.display.is_shown(k, where) for k in keys))])
+
+    def _keys_below(self, row):
+        keys = []
+        for i in range(row.childCount()):
+            child = row.child(i)
+            item = child.data(0, _KEY)
+            if item is not None:
+                keys.append(item.key)
+            keys += self._keys_below(child)
+        return keys
+
+    def _on_click(self, row, column):
+        if column not in COLUMNS:
+            return
+        where, item = COLUMNS[column], row.data(0, _KEY)
+        if item is None:  # a group: switches all rows below it
+            keys = [k for k in self._keys_below(row) if column in self._columns(self._rows[k].data(0, _KEY))
+                    and not self._rows[k].isDisabled()]
+            on = not all(self.display.is_shown(k, where) for k in keys)
+            for key in keys:
+                self.display.set_shown(key, where, on)
+        elif column in self._columns(item) and not row.isDisabled():
+            self.display.set_shown(item.key, where, not self.display.is_shown(item.key, where))

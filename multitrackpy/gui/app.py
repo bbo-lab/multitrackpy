@@ -1,0 +1,34 @@
+"""multitrackpy-gui [RESULT]: start of the program."""
+import argparse
+import logging
+import sys
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(
+        prog='multitrackpy-gui',
+        description="Check a tracking result against the videos. RESULT is "
+                    "PREFIX_transformation_tracking_leds_to_camera_system.yml, or any other file of the result.")
+    parser.add_argument('result', nargs='?', default=None)
+    parser.add_argument('--verbose', action='store_true')
+    args = parser.parse_args(argv)
+    logging.basicConfig(level=logging.INFO if args.verbose else logging.WARNING, format='%(message)s')
+    try:
+        from PySide6 import QtWidgets
+        import pyqtgraph as pg
+    except ImportError as e:
+        sys.exit(f"The GUI needs further packages: pip install bbo-multitrackpy[gui]  ({e})")
+    from multitrackpy.gui.mainwindow import MainWindow
+
+    pg.setConfigOptions(antialias=True)
+    app = QtWidgets.QApplication.instance() or QtWidgets.QApplication(sys.argv[:1])
+    app.setApplicationName("multitrackpy")
+    window = MainWindow()
+    window.show()
+    if args.result is not None:
+        window.open(args.result)
+    return app.exec()
+
+
+if __name__ == '__main__':
+    sys.exit(main())

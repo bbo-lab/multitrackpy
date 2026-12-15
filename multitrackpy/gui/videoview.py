@@ -1,0 +1,197 @@
+"""The video of one camera, with what is detected and what is projected into it."""
+import numpy as np
+import pyqtgraph as pg
+from PySide6 import QtCore, QtGui, QtWidgets
+
+from multitrackpy import scene as sc
+from multitrackpy.gui.display import AXIS_COLORS, VIEW_VIDEO
+from multitrackpy.naming import CAMERA_SYSTEM, LEDS
+
+LEVELS = {'full range': None, 'LEDs': (0, 255), 'anatomy': (0, 60), 'dark': (0, 20)}
+MAX_LABELS = 60
+
+
+class VideoView(QtWidgets.QWidget):
+    hovered = QtCore.Signal(str)  # text for the status bar
+    clicked = QtCore.Signal(int, float, float, object)  # camera, x, y (pixels of the video), mouse event
+
+    def __init__(self, session, display, i_cam, parent=None):
+        super().__init__(parent)
+        self.session, self.display, self.i_cam = session, display, i_cam
+        self.fridx, self.frame = 0, -1
+        self._image = None
+        self._fitted = False
+        self._overlay = []
+
+        self.graphics = pg.GraphicsLayoutWidget()
+        self.box = self.graphics.addViewBox(lockAspect=True, invertY=True)
+        self.box.setMenuEnabled(False)
+        self.image_item = pg.ImageItem(axisOrder='row-major')
+        self.image_item.setPos(-0.5, -0.5)  # pixel (0, 0) has its centre at (0, 0)
+        self.box.addItem(self.image_item)
+        self.blob_item = pg.ScatterPlotItem(symbol='o', size=14, pen=pg.mkPen((255, 255, 255, 170), width=1),
+                                            brush=None, pxMode=True)
+        self.blob_item.setZValue(5)
+        self.box.addItem(self.blob_item)
+        self.message = pg.TextItem('', color=(255, 255, 255), anchor=(0, 0))
+        self.message.setParentItem(self.box)
+        self.message.setPos(8, 4)
+
+        bar = QtWidgets.QHBoxLayout()
+        bar.setContentsMargins(4, 2, 4, 2)
+        fit = QtWidgets.QToolButton(text='Fit')
+        fit.setToolTip("Show the whole image")
+        fit.clicked.connect(self.fit)
+        self.follow = QtWidgets.QToolButton(text='Follow', checkable=True)
+        self.follow.setToolTip("Keep the tracked LEDs in the centre of the view")
+        self.follow.toggled.connect(lambda on: self.update_overlays())
+        self.blobs_button = QtWidgets.QToolButton(text='Blobs', checkable=True, checked=True)
+        self.blobs_button.setToolTip("Show the detected blobs")
+        self.blobs_button.toggled.connect(lambda on: self.update_overlays())
+        self.names_button = QtWidgets.QToolButton(text='Names', checkable=True, checked=True)
+        self.names_button.setToolTip("Show the names of projected points")
+        self.names_button.toggled.connect(lambda on: self.update_overlays())
+        self.levels = QtWidgets.QComboBox()
+        self.levels.addItems(list(LEVELS))
+        self.levels.setCurrentText('LEDs')
+        self.levels.setToolTip("Brightness range that is shown")
+        self.levels.currentTextChanged.connect(lambda name: self._show_image())
+        self.frame_label = QtWidgets.QLabel('')
+        for widget in (fit, self.follow, self.blobs_button, self.names_button, QtWidgets.QLabel('Levels'),
+                       self.levels):
+            bar.addWidget(widget)
+        bar.addStretch(1)
+        bar.addWidget(self.frame_label)
+        layout = QtWidgets.QVBoxLayout(self)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(0)
+        layout.addLayout(bar)
+        layout.addWidget(self.graphics, 1)
+
+        self.graphics.scene().sigMouseMoved.connect(self._on_hover)
+        self.graphics.scene().sigMouseClicked.connect(self._on_click)
+        display.changed.connect(self.update_overlays)
+
+    # -----------------------------------------------------------------------------------------------------------------
+    def set_frame(self, fridx):
+        """Shows the overlays of a frame index at once; its image follows through set_image()."""
+        self.fridx = fridx
+        self.frame = self.session.camera_frame(fridx, self.i_cam)
+        self.frame_label.setText(str(self.frame) if self.frame >= 0 else "no frame")
+        self.frame_label.setToolTip("Frame of this video that belongs to the current frame index")
+        self.update_overlays()
+
+    def set_image(self, frame, image):
+        """The image of a frame of the video (None: not readable, or there is no video)."""
+        if frame != self.frame:
+            return  # an answer to an older request
+        self._image = None if image is None else np.asarray(image).squeeze()
+        if self._image is not None:
+            self.session.set_image_size(self.i_cam, self._image.shape[1], self._image.shape[0])
+        self._show_image()
+
+    def _show_image(self):
+        if self._image is None:
+            self.image_item.clear()
+            found = self.i_cam < len(self.session.video_found) and self.session.video_found[self.i_cam]
+            self.message.setText("no video" if not found else "no frame" if self.frame < 0 else "frame not readable")
+            if not self._fitted:
+                self.fit()
+                self._fitted = True
+            return
+        self.message.setText('')
+        levels = LEVELS[self.levels.currentText()]
+        if levels is None:
+            levels = (0, 255 if self._image.dtype == np.uint8 else float(self._image.max()) or 1.0)
+        self.image_item.setImage(self._image, autoLevels=False, levels=levels)
+        if not self._fitted:
+            self.fit()
+
+    def fit(self):
+        if self._image is not None:
+            h, w = self._image.shape[:2]
+            self.box.setRange(xRange=(-0.5, w - 0.5), yRange=(-0.5, h - 0.5), padding=0)
+            self._fitted = True
+        else:  # no image: about the size of the sensor, which the calibration has its principal point in the middle of
+            A = self.session.rig.camerasystem.cameras[self.i_cam]['camera'].A
+            self.box.setRange(xRange=(-0.5, 2 * float(A[0, 2])), yRange=(-0.5, 2 * float(A[1, 2])), padding=0)
+
+    # -----------------------------------------------------------------------------------------------------------------
+    def update_overlays(self):
+        for item in self._overlay:
+            self.box.removeItem(item)
+        self._overlay = []
+        blobs = self.session.blobs(self.fridx, self.i_cam) if self.blobs_button.isChecked() else None
+        self.blob_item.setData(pos=np.zeros((0, 2)) if blobs is None else blobs)
+        rig, center = self.session.rig, None
+        for item in self.session.scene.items():
+            if not item.in_videos or not self.display.is_shown(item.key, VIEW_VIDEO):
+                continue
+            color = self.display.color(item.key)
+            primitives, _ = self.display.geometry(item.key, CAMERA_SYSTEM, self.fridx)
+            for prim in primitives:
+                xy = sc.project(rig, self.i_cam, prim['xyz'])
+                self._draw(prim, xy, color)
+                if item.key == (sc.OBJECT, LEDS) and prim['kind'] == 'points' and np.any(np.isfinite(xy[:, 0])):
+                    center = np.nanmean(xy, axis=0)
+        if self.follow.isChecked() and center is not None:
+            (x0, x1), (y0, y1) = self.box.viewRange()
+            w, h = x1 - x0, y1 - y0
+            self.box.setRange(xRange=(center[0] - w / 2, center[0] + w / 2),
+                              yRange=(center[1] - h / 2, center[1] + h / 2), padding=0)
+
+    def _add(self, item, z=10):
+        item.setZValue(z)
+        self.box.addItem(item, ignoreBounds=True)
+        self._overlay.append(item)
+
+    def _draw(self, prim, xy, color):
+        kind = prim['kind']
+        if kind == 'points':
+            ok = np.isfinite(xy[:, 0])
+            self._add(pg.ScatterPlotItem(pos=xy[ok], symbol='+', size=11, pen=pg.mkPen(color, width=1.5),
+                                         brush=None, pxMode=True), 12)
+            if self.names_button.isChecked() and np.count_nonzero(ok) <= MAX_LABELS:
+                for p, label in zip(xy[ok], np.asarray(prim['labels'], dtype=object)[ok]):
+                    text = pg.TextItem(str(label), color=color, anchor=(-0.15, 1.0))
+                    text.setPos(p[0], p[1])
+                    self._add(text, 13)
+        elif kind == 'segments':
+            groups = {None: np.ones(len(xy), dtype=bool)} if prim['colors'] is None else {
+                c: np.array([k == c for k in prim['colors']]) for c in dict.fromkeys(prim['colors'])}
+            for name, sel in groups.items():
+                pairs = xy[sel]
+                pairs = pairs[np.all(np.isfinite(pairs), axis=(1, 2))].reshape(-1, 2)
+                if len(pairs):
+                    pen = pg.mkPen(AXIS_COLORS.get(name, color), width=2 if name else 1)
+                    self._add(pg.PlotCurveItem(x=pairs[:, 0], y=pairs[:, 1], connect='pairs', pen=pen))
+        elif kind == 'polyline':
+            if np.any(np.isfinite(xy[:, 0])):
+                self._add(pg.PlotCurveItem(x=xy[:, 0], y=xy[:, 1], connect='finite',
+                                           pen=pg.mkPen(color + (150,), width=1)), 8)
+        elif kind == 'polygon' and np.all(np.isfinite(xy)):
+            polygon = QtWidgets.QGraphicsPolygonItem(QtGui.QPolygonF([QtCore.QPointF(x, y) for x, y in xy]))
+            polygon.setPen(pg.mkPen(color, width=1))
+            polygon.setBrush(pg.mkBrush(color + (45,)))
+            self._add(polygon, 7)
+
+    # -----------------------------------------------------------------------------------------------------------------
+    def _pixel(self, scene_pos):
+        p = self.box.mapSceneToView(scene_pos)
+        return p.x(), p.y()
+
+    def _on_hover(self, scene_pos):
+        if not self.box.sceneBoundingRect().contains(scene_pos):
+            return
+        x, y = self._pixel(scene_pos)
+        text = f"cam {self.i_cam + 1}:  x {x:.1f}  y {y:.1f}"
+        if self._image is not None:
+            col, row = int(round(x)), int(round(y))
+            if 0 <= row < self._image.shape[0] and 0 <= col < self._image.shape[1]:
+                text += f"  value {np.asarray(self._image[row, col]).ravel().tolist()}".replace('[', '').replace(']', '')
+        self.hovered.emit(text)
+
+    def _on_click(self, event):
+        if self.box.sceneBoundingRect().contains(event.scenePos()):
+            x, y = self._pixel(event.scenePos())
+            self.clicked.emit(self.i_cam, x, y, event)

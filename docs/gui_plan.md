@@ -1,8 +1,16 @@
 # Plan: multitrackpy GUI
 
-Status: plan with the decisions of 2026-12-15. Implemented so far (branch `gui`) is the part without Qt: points
-from clicks (`triangulate.py`), coordinate systems (`frames.py`), marked objects and their files
-(`markedobjects.py`), with `tests/test_frames.py`. Nothing of the GUI itself exists yet.
+Status: plan with the decisions of 2026-12-15. Implemented:
+
+- the part without Qt: points from clicks (`triangulate.py`), coordinate systems (`frames.py`,
+  `transformations.py`), marked objects and their files (`markedobjects.py`), what is drawn (`scene.py`), with
+  `tests/test_frames.py`;
+- the viewer and the scene list (`multitrackpy/gui/`, `tests/test_gui.py`): opening a result, MDI video views with
+  blobs and projections, scene list with display icons, timeline, navigation. The 3d view (`gui/view3d.py`) is
+  written but has **not been run yet** (PyVista was not installed where it was developed).
+
+Not yet: marking in the GUI, correction, undo and saving, settings per computer, picking in 3d, levels and gamma
+beyond presets, meshes.
 
 ## Purpose
 
@@ -362,8 +370,8 @@ correction are independent of each other.
 | Package | Content | Needs |
 |---|---|---|
 | Core for objects | clicks → points, coordinate systems, object files | done |
-| Viewer | open a result, MDI video views with overlays, 3d view, timeline, navigation | – |
-| Scene list | list with display icons, base coordinate system, objects / trajectories / coordinate systems in 3d and projected into the videos, cameras (positions, fields of view) | viewer |
+| Viewer | open a result, MDI video views with overlays, 3d view, timeline, navigation | done; 3d view to be tested |
+| Scene list | list with display icons, base coordinate system, objects / trajectories / coordinate systems in 3d and projected into the videos, cameras (positions, fields of view) | done; dragging over several icons is missing |
 | Marking | tool, objects dock, epipolar lines, errors, undo, saving; kinds `xyplane` and `anatomy` (with the pitch offset dialog); dynamic objects; import of objects | viewer |
 | Correction | candidates, marking LEDs, solving, `corrections.py`, tracking again around corrections | viewer |
 | Further markings | rectangles / screens, regions, meshes; opening a recording without poses | marking |

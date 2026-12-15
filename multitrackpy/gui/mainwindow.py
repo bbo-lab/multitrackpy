@@ -1,0 +1,276 @@
+"""Main window: MDI area with one subwindow per video and 3d view, scene list, frame information, timeline."""
+import logging
+
+import numpy as np
+from PySide6 import QtCore, QtGui, QtWidgets
+
+from multitrackpy.gui import view3d
+from multitrackpy.gui.display import Display
+from multitrackpy.gui.scenelist import SceneList
+from multitrackpy.gui.session import Session
+from multitrackpy.gui.timeline import Timeline
+from multitrackpy.gui.video import FrameSource
+from multitrackpy.gui.videoview import VideoView
+
+logger = logging.getLogger(__name__)
+FILE_FILTER = "multitrackpy results (*_transformation_*.yml *_object_*.yml);;All files (*)"
+
+
+class MainWindow(QtWidgets.QMainWindow):
+    def __init__(self):
+        super().__init__()
+        self.setWindowTitle("multitrackpy")
+        self.resize(1500, 950)
+        self.session, self.display, self.source = None, None, None
+        self.fridx = 0
+        self.video_views, self.views_3d = [], []
+
+        self.mdi = QtWidgets.QMdiArea()
+        self.mdi.setActivationOrder(QtWidgets.QMdiArea.CreationOrder)  # tiling: camera 1 first
+        self.setCentralWidget(self.mdi)
+        self.scene_dock = self._dock("Scene", QtCore.Qt.LeftDockWidgetArea)
+        self.frame_dock = self._dock("Frame", QtCore.Qt.RightDockWidgetArea)
+        self.timeline_dock = self._dock("Timeline", QtCore.Qt.BottomDockWidgetArea)
+        self.frame_text = QtWidgets.QLabel("No result is open")
+        self.frame_text.setAlignment(QtCore.Qt.AlignTop | QtCore.Qt.AlignLeft)
+        self.frame_text.setTextInteractionFlags(QtCore.Qt.TextSelectableByMouse)
+        self.frame_text.setMargin(8)
+        self.notes = QtWidgets.QLabel('')
+        self.notes.setWordWrap(True)
+        self.notes.setMargin(8)
+        self.notes.setTextInteractionFlags(QtCore.Qt.TextSelectableByMouse)
+        self.notes.setStyleSheet("background: #5c4a1a; color: #ffe9a8;")
+        self.notes.hide()
+        panel = QtWidgets.QWidget()
+        panel_layout = QtWidgets.QVBoxLayout(panel)
+        panel_layout.setContentsMargins(0, 0, 0, 0)
+        panel_layout.addWidget(self.frame_text)
+        panel_layout.addStretch(1)
+        panel_layout.addWidget(self.notes)
+        self.frame_dock.setWidget(panel)
+
+        self.frame_box = QtWidgets.QSpinBox()
+        self.frame_box.setKeyboardTracking(False)
+        self.frame_box.setMinimumWidth(110)
+        self.frame_box.setToolTip("Frame index (0-based)")
+        self.frame_box.valueChanged.connect(self.set_frame)
+        self.window_box = QtWidgets.QSpinBox()
+        self.window_box.setRange(0, 10 ** 7)
+        self.window_box.setSpecialValueText("all")
+        self.window_box.setSingleStep(100)
+        self.window_box.setKeyboardTracking(False)
+        self.window_box.setToolTip("Trajectories: frames shown before and after the current frame (all: the whole "
+                                   "recording)")
+        self.window_box.valueChanged.connect(lambda v: self.display and self.display.set_window(v or None))
+        self._make_actions()
+        self.statusBar().showMessage("Open a result: File > Open")
+
+    def _dock(self, title, area):
+        dock = QtWidgets.QDockWidget(title, self)
+        dock.setObjectName(title)
+        dock.setFeatures(QtWidgets.QDockWidget.DockWidgetMovable | QtWidgets.QDockWidget.DockWidgetFloatable)
+        self.addDockWidget(area, dock)
+        return dock
+
+    def _action(self, text, slot, shortcut=None, tip=None):
+        action = QtGui.QAction(text, self)
+        action.triggered.connect(lambda checked=False: slot())
+        if shortcut:
+            action.setShortcuts(shortcut if isinstance(shortcut, list) else [shortcut])
+            action.setShortcutContext(QtCore.Qt.WindowShortcut)
+        if tip:
+            action.setToolTip(tip)
+            action.setStatusTip(tip)
+        return action
+
+    def _make_actions(self):
+        file_menu = self.menuBar().addMenu("&File")
+        file_menu.addAction(self._action("&Open result...", self.open_dialog, QtGui.QKeySequence.Open))
+        file_menu.addSeparator()
+        file_menu.addAction(self._action("&Quit", self.close, QtGui.QKeySequence.Quit))
+
+        self.views_menu = self.menuBar().addMenu("&Views")
+        self.views_menu.addAction(self._action("New &3d view", self.add_3d_view))
+        self.camera_menu = self.views_menu.addMenu("New &video view")
+        self.views_menu.addSeparator()
+        self.views_menu.addAction(self._action("&Tile", self.tile))
+        self.views_menu.addAction(self._action("&Cascade", self.mdi.cascadeSubWindows))
+        self.views_menu.addSeparator()
+        for dock in (self.scene_dock, self.frame_dock, self.timeline_dock):
+            self.views_menu.addAction(dock.toggleViewAction())
+
+        go = self.menuBar().addMenu("&Go")
+        steps = [("Next frame", 1, "Right"), ("Previous frame", -1, "Left"), ("10 frames forward", 10, "Shift+Right"),
+                 ("10 frames back", -10, "Shift+Left"), ("100 frames forward", 100, "Ctrl+Right"),
+                 ("100 frames back", -100, "Ctrl+Left")]
+        for text, step, key in steps:
+            go.addAction(self._action(text, lambda step=step: self.set_frame(self.fridx + step), key))
+        go.addSeparator()
+        self.next_problem = self._action("Next frame to check", lambda: self.go_to_problem(1), "N",
+                                         "Next frame that is failed, undecided, or flagged as jump")
+        self.previous_problem = self._action("Previous frame to check", lambda: self.go_to_problem(-1), "P",
+                                             "Previous frame that is failed, undecided, or flagged as jump")
+        go.addAction(self.next_problem)
+        go.addAction(self.previous_problem)
+
+        bar = self.addToolBar("Frame")
+        bar.setObjectName("Frame")
+        bar.setMovable(False)
+        bar.addWidget(QtWidgets.QLabel(" Frame "))
+        bar.addWidget(self.frame_box)
+        bar.addAction(self.previous_problem)
+        bar.addAction(self.next_problem)
+        bar.addSeparator()
+        bar.addWidget(QtWidgets.QLabel(" Trajectories ± "))
+        bar.addWidget(self.window_box)
+
+    # -----------------------------------------------------------------------------------------------------------------
+    def open_dialog(self):
+        name, _ = QtWidgets.QFileDialog.getOpenFileName(self, "Open a tracking result", "", FILE_FILTER)
+        if name:
+            self.open(name)
+
+    def open(self, file):
+        """Opens the result that `file` belongs to. Returns whether that worked."""
+        try:
+            session = Session(file)
+        except Exception as e:
+            logger.exception(f"Opening {file}")
+            QtWidgets.QMessageBox.critical(self, "multitrackpy", f"{file} could not be opened:\n\n{e}")
+            return False
+        self.close_session()
+        self.session = session
+        self.display = Display(session.scene, self)
+        self.source = FrameSource([v if found else None for v, found in zip(session.videos, session.video_found)]
+                                  + [None] * (session.n_cams - len(session.videos)), parent=self)
+        self.source.frameReady.connect(self._on_frame)
+        self.setWindowTitle(f"{session.prefix.name} - multitrackpy")
+
+        self.scene_list = SceneList(session, self.display)
+        self.scene_dock.setWidget(self.scene_list)
+        self.timeline = Timeline(session)
+        self.timeline.frameChosen.connect(self.set_frame)
+        self.timeline_dock.setWidget(self.timeline)
+        self.camera_menu.clear()
+        for i_cam in range(session.n_cams):
+            self.camera_menu.addAction(self._action(f"Camera {i_cam + 1}", lambda i=i_cam: self.add_video_view(i)))
+            self.add_video_view(i_cam)
+        self.add_3d_view()
+        self.resizeDocks([self.timeline_dock], [190], QtCore.Qt.Vertical)
+        self.resizeDocks([self.scene_dock, self.frame_dock], [260, 220], QtCore.Qt.Horizontal)
+        QtWidgets.QApplication.processEvents()  # the MDI area gets its size before the views are arranged in it
+        self.tile()
+
+        first, last = session.frame_range()
+        self.frame_box.blockSignals(True)
+        self.frame_box.setRange(first, last)
+        self.frame_box.blockSignals(False)
+        tracked = np.asarray(session.result.fridx)[np.isfinite(session.result.t[:, 0])]
+        self.fridx = -1
+        self.set_frame(int(tracked[0]) if len(tracked) else first)
+        self.statusBar().showMessage(session.result.summary())
+        self.notes.setText("\n\n".join(session.notes))  # what was not found: shown, but nothing to click away
+        self.notes.setVisible(bool(session.notes))
+        return True
+
+    def close_session(self):
+        for sub in self.mdi.subWindowList():
+            sub.close()
+        for view in self.views_3d:
+            view.close_view()
+        self.video_views, self.views_3d = [], []
+        if self.source is not None:
+            self.source.close()
+        self.session, self.display, self.source = None, None, None
+
+    def closeEvent(self, event):
+        self.close_session()
+        super().closeEvent(event)
+
+    def tile(self):
+        """Arranges the views in a grid, in the order in which they were opened (camera 1 first)."""
+        subs = [s for s in self.mdi.subWindowList(QtWidgets.QMdiArea.CreationOrder) if not s.isMinimized()]
+        if not subs:
+            return
+        columns = int(np.ceil(np.sqrt(len(subs))))
+        rows = int(np.ceil(len(subs) / columns))
+        area = self.mdi.viewport().rect()
+        w, h = area.width() // columns, area.height() // rows
+        for i, sub in enumerate(subs):
+            sub.showNormal()
+            sub.setGeometry(i % columns * w, i // columns * h, w, h)
+
+    def _subwindow(self, widget, title):
+        sub = self.mdi.addSubWindow(widget)
+        sub.setWindowTitle(title)
+        sub.setAttribute(QtCore.Qt.WA_DeleteOnClose)
+        sub.resize(520, 420)
+        sub.show()
+        return sub
+
+    def add_video_view(self, i_cam):
+        if self.session is None:
+            return
+        view = VideoView(self.session, self.display, i_cam)
+        view.hovered.connect(self.statusBar().showMessage)
+        view.destroyed.connect(lambda obj=None, v=view: v in self.video_views and self.video_views.remove(v))
+        self.video_views.append(view)
+        name = self.session.videos[i_cam].name if i_cam < len(self.session.videos) else ''
+        self._subwindow(view, f"Camera {i_cam + 1}  {name}")
+        if self.fridx >= 0:
+            view.set_frame(self.fridx)
+            self.source.request(i_cam, view.frame)
+
+    def add_3d_view(self):
+        if self.session is None:
+            return
+        problem = view3d.available()
+        if problem is not None:
+            label = QtWidgets.QLabel(problem)
+            label.setWordWrap(True)
+            label.setAlignment(QtCore.Qt.AlignCenter)
+            label.setMargin(20)
+            self._subwindow(label, "3d")
+            return
+        view = view3d.View3D(self.session, self.display)
+        view.destroyed.connect(lambda obj=None, v=view: v in self.views_3d and self.views_3d.remove(v))
+        self.views_3d.append(view)
+        self._subwindow(view, "3d")
+        if self.fridx >= 0:
+            view.set_frame(self.fridx)
+
+    # -----------------------------------------------------------------------------------------------------------------
+    def set_frame(self, fridx):
+        if self.session is None:
+            return
+        first, last = self.session.frame_range()
+        fridx = int(np.clip(fridx, first, last))
+        if fridx == self.fridx:
+            return
+        self.fridx = fridx
+        self.frame_box.blockSignals(True)
+        self.frame_box.setValue(fridx)
+        self.frame_box.blockSignals(False)
+        self.timeline.set_frame(fridx)
+        self.frame_text.setText('\n'.join(self.session.frame_text(fridx)))
+        for view in self.video_views:
+            view.set_frame(fridx)
+        for i_cam in sorted({view.i_cam for view in self.video_views}):
+            self.source.request(i_cam, self.session.camera_frame(fridx, i_cam))
+        for view in self.views_3d:
+            view.set_frame(fridx)
+
+    def _on_frame(self, i_cam, frame, image):
+        for view in self.video_views:
+            if view.i_cam == i_cam:
+                view.set_image(frame, image)
+
+    def go_to_problem(self, direction):
+        if self.session is None:
+            return
+        frames = self.session.problem_frames()
+        frames = frames[frames > self.fridx] if direction > 0 else frames[frames < self.fridx]
+        if len(frames):
+            self.set_frame(int(frames[0] if direction > 0 else frames[-1]))
+        else:
+            self.statusBar().showMessage("No further frame to check in this direction", 4000)

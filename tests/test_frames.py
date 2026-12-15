@@ -356,6 +356,95 @@ def test_marked_objects_and_their_files():
     assert naming.prefix_of(naming.tracking_file('d/my_object_run').with_suffix('.csv')) == Path('d/my_object_run')
 
 
+def test_scene_geometry_in_any_base_system():
+    from multitrackpy import markedobjects as mo, objectmodel, results, scene as sc, transformations as tf
+    from test_synthetic import MODEL
+    rig, rng = make_rig(), np.random.default_rng(7)
+    n = 300
+    R, t = make_poses(n, rng)
+    R[40], t[40] = np.nan, np.nan
+    result = results.TrackingResult(
+        fridx=np.arange(100, 100 + n), R=R, t=t, status=np.ones(n, dtype=np.int8), flags=np.zeros(n, dtype=np.uint8),
+        quality={}, match=None, n_cams=np.full(n, 4, dtype=np.int8), model=objectmodel.ObjectModel(MODEL, unit='cm'))
+    floor = np.array([[0, 0, -3.0], [10, 0, -3], [0, 8, -3], [-7, -6, -3]])
+    plane = {'name': 'xyplane', 'kind': 'xyplane', 'coordinate_system': 'camera_system', 'dynamic': False,
+             'point_names': ['p0', 'p1', 'p2', 'p3'], 'points': floor}
+    anatomy = {'name': 'anatomy', 'kind': 'anatomy', 'coordinate_system': 'tracking_leds', 'dynamic': False,
+               'point_names': ['eye_left', 'eye_right', 'nose'],
+               'points': np.array([[0.3, 0.6, 1.5], [0.3, -0.6, 1.5], [1.6, 0.0, 1.9]])}
+    target = {'name': 'target', 'kind': 'points', 'coordinate_system': 'camera_system', 'dynamic': True,
+              'point_names': ['center'], 'fridx': np.array([120, 121, 125]),
+              'points': np.array([[[1.0, 3, 2]], [[1.1, 3, 2]], [[np.nan] * 3]])}
+    scene = sc.Scene(rig, result, [plane, anatomy, target], image_sizes=[(1280, 1024)] * 4)
+    assert scene.systems() == ['camera_system', 'tracking_leds'] and list(scene.objects) == ['leds', 'xyplane', 'anatomy', 'target']
+    assert not scene.available(('system', 'world')) and scene.geometry(('system', 'world')) == []
+    assert scene.geometry(('object', 'leds'), base='world') == []
+    to_world, to_anat = tf.world_from_xyplane(plane, rig), tf.anat_from_anatomy(anatomy, 'rat')
+    scene.set_transformation(to_world), scene.set_transformation(to_anat)
+    assert scene.systems() == ['camera_system', 'world', 'tracking_leds', 'anat']
+    keys = [item.key for item in scene.items()]
+    assert ('object_trajectory', 'leds') in keys and ('system_trajectory', 'anat') in keys and ('cameras', 'fields_of_view') in keys
+
+    # The LEDs at a frame, in the systems
+    f = 150
+    i = f - 100
+    scene.objects['leds']['struts'] = [[0, 1], [2, 3, 4]]
+    points, struts = scene.geometry(('object', 'leds'), 'camera_system', f)
+    assert np.allclose(points['xyz'], MODEL @ R[i].T + t[i]) and points['labels'] == result.model.led_names
+    assert struts['kind'] == 'segments' and struts['xyz'].shape == (3, 2, 3)
+    in_world = scene.geometry(('object', 'leds'), 'world', f)[0]['xyz']
+    assert np.allclose(in_world, to_world.apply(MODEL @ R[i].T + t[i]))
+    assert np.allclose(scene.geometry(('object', 'leds'), 'tracking_leds', f)[0]['xyz'], MODEL)
+    assert np.allclose(scene.geometry(('object', 'leds'), 'anat', f)[0]['xyz'], to_anat.apply(MODEL))
+    assert scene.geometry(('object', 'leds'), 'world', 140) == [] and scene.geometry(('object', 'leds'), 'world', 5) == []
+    # With the head as base, the room moves: the plane is where the pose puts it
+    plane_led = scene.geometry(('object', 'xyplane'), 'tracking_leds', f)
+    assert np.allclose(plane_led[0]['xyz'], (floor - t[i]) @ R[i]) and plane_led[1]['kind'] == 'polygon'
+    corners = scene.geometry(('object', 'xyplane'), 'world', f)[1]['xyz']
+    assert corners.shape == (4, 3) and np.allclose(corners[:, 2], 0, atol=1e-9)  # in the plane z = 0 of world
+    assert corners[:, 0].min() < -7 and corners[:, 0].max() > 10
+    # Axes: x y z of anat in world, from the point between the eyes
+    axes, origin = scene.geometry(('system', 'anat'), 'world', f, axis_length=2.0)
+    eyes_mid = to_world.apply(R[i] @ anatomy['points'][:2].mean(axis=0) + t[i])
+    assert axes['colors'] == ['x', 'y', 'z'] and np.allclose(axes['xyz'][:, 0], eyes_mid) and np.allclose(origin['xyz'][0], eyes_mid)
+    assert np.allclose(np.linalg.norm(axes['xyz'][:, 1] - axes['xyz'][:, 0], axis=1), 2.0)
+    eye_left = to_world.apply(R[i] @ anatomy['points'][0] + t[i])
+    assert (eye_left - eyes_mid) @ (axes['xyz'][1, 1] - eyes_mid) > 0  # y points to the left eye
+    own = scene.geometry(('system', 'world'), 'world', f, axis_length=1.0)[0]['xyz']
+    assert np.allclose(own[:, 0], 0) and np.allclose(own[:, 1], np.eye(3))
+    # Trajectories: only of what moves in the base system; decimated; window around the frame
+    assert not scene.available(('object_trajectory', 'xyplane'), 'world') and scene.available(('object_trajectory', 'xyplane'), 'anat')
+    assert not scene.available(('object_trajectory', 'leds'), 'anat') and not scene.available(('system_trajectory', 'anat'), 'tracking_leds')
+    path = scene.geometry(('system_trajectory', 'tracking_leds'), 'world', f, max_points=50)[0]
+    assert len(path['fridx']) == 50 and np.allclose(path['xyz'][1], to_world.apply(t[path['fridx'][1] - 100]))
+    near = scene.geometry(('object_trajectory', 'leds'), 'camera_system', f, window=10)
+    assert len(near) == len(MODEL) and near[0]['fridx'].tolist() == list(range(140, 161))
+    assert np.all(np.isnan(near[0]['xyz'][0])) and np.allclose(near[2]['xyz'][10], MODEL[2] @ R[i].T + t[i])
+    moving = scene.geometry(('object_trajectory', 'target'), 'world', f)[0]
+    assert moving['fridx'].tolist() == [120, 121, 125] and np.allclose(moving['xyz'][1], to_world.apply([1.1, 3, 2]))
+    assert np.allclose(scene.geometry(('object', 'target'), 'camera_system', 120)[0]['xyz'], [[1.0, 3, 2]])
+    assert scene.geometry(('object', 'target'), 'camera_system', 125) == [] == scene.geometry(('object', 'target'), 'world', 130)
+    # Cameras
+    cams, look = scene.geometry(('cameras', 'positions'), 'world', f)
+    assert np.allclose(cams['xyz'], to_world.apply(rig.centers)) and cams['labels'][0] == 'cam 1' and look['xyz'].shape == (4, 2, 3)
+    fov = scene.geometry(('cameras', 'fields_of_view'), 'camera_system', f, fov_distance=50.0)[0]['xyz']
+    assert fov.shape == (32, 2, 3) and np.allclose(fov[0, 0], rig.centers[0])
+    assert np.allclose((fov[:4, 1] - rig.centers[0]) @ rig.R[0, 2], 50.0)  # flat end at the distance
+    corner = sc.project(rig, 0, fov[0, 1])
+    assert np.allclose(corner, [0, 0], atol=0.5), corner  # the pyramid goes through the corners of the image
+    # Projection into a video; nothing behind the camera
+    xy = sc.project(rig, 1, points['xyz'])
+    assert np.allclose(xy, rig.project_pixels(points['xyz'])[1])
+    behind = rig.centers[1] - 5 * rig.R[1, 2]
+    assert np.all(np.isnan(sc.project(rig, 1, np.array([behind, [np.nan] * 3])))) and sc.project(rig, 1, np.zeros((0, 3))).shape == (0, 2)
+    # Without poses: only what is fixed in camera_system
+    bare = sc.Scene(rig, None, [plane], [to_world])
+    assert bare.systems() == ['camera_system', 'world'] and len(bare.geometry(('object', 'xyplane'), 'world', 0)) == 2
+    assert bare.geometry(('cameras', 'fields_of_view')) == [] and sc.plane_rectangle(np.outer(np.arange(4.0), [1, 2, 3])) is None
+    scene.set_object(mo.MarkedObject('fresh', mo.CAMERA_SYSTEM))  # not solved yet: nothing to show
+    assert scene.geometry(('object', 'fresh'), 'world', f) == []
+
+
 def yaml_of(file):
     from multitrackpy import textio
     return textio.read_yaml(file)

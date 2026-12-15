@@ -100,6 +100,20 @@ poses = result.transforms()  # the same as bbo.geometry.RigidTransform, NaN for 
 
 Paths stored in the files are encoded with `bbo.path_management`, so results can be used on any computer.
 
+## Looking at a result (GUI)
+
+```
+pip install bbo-multitrackpy[gui]
+multitrackpy-gui PREFIX_transformation_tracking_leds_to_camera_system.yml
+```
+
+(or `python -m multitrackpy.gui RESULT`; any file of the result can be given) opens the result with one window per
+video and a 3d view. The scene list on the left says what is shown in the 3d views and projected into the videos:
+objects (the LEDs, marked objects), their trajectories, coordinate systems and the cameras. The timeline shows the
+status of all frames; `N` / `P` jump to the next / previous frame that is failed, undecided or flagged as jump,
+the arrow keys step by 1 (with Shift 10, with Ctrl 100) frames. Videos or detections that are not found are just
+not shown. Marking and correcting in the GUI are planned, see `docs/gui_plan.md`.
+
 ## Replacing the object model
 
 ```
