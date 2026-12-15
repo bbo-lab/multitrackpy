@@ -308,6 +308,32 @@ class Scene:
             segments += [(centers[i_cam], f) for f in far] + [(far[k], far[(k + 1) % 4]) for k in range(4)]
         return [{'kind': 'segments', 'xyz': to_base(np.array(segments)), 'colors': None}]
 
+    def camera_view(self, i_cam, base=CAMERA_SYSTEM, fridx=0, aspect=1.0, image_size=None):
+        """How a 3d view has to look at the scene to show what camera i_cam sees, without its lens distortion. The
+        whole image fits into the view, centred.
+
+        aspect: width / height of the view. image_size: (width, height) of the video; default: symmetric around the
+        optical axis. Returns a dict in the terms of VTK: position, focal_point (at the distance of what was tracked),
+        up, view_angle (vertical, degrees), window_center (shift for an optical axis that is not in the middle of the
+        image). None if camera_system has no pose in `base` at this frame."""
+        tr = self.transformation(CAMERA_SYSTEM, base)
+        if tr is None:
+            return None
+        R, t = self._at(tr, fridx)
+        if not np.all(np.isfinite(t[0])):
+            return None
+        rig = self.rig
+        axis_px = rig.virtual_to_pixels(i_cam, np.zeros((1, 2)))[0]  # where the optical axis meets the image
+        width, height = 2 * axis_px + 1 if image_size is None else np.asarray(image_size, dtype=float)
+        half_height = max(height / 2, width / 2 / aspect)  # of the view, in pixels of the video
+        shift = axis_px - (np.array([width, height]) - 1) / 2
+        position = rig.centers[i_cam]
+        focal_point = position + rig.R[i_cam, 2] * self._default_fov_distance() / 1.2
+        return {'position': R[0] @ position + t[0], 'focal_point': R[0] @ focal_point + t[0],
+                'up': -R[0] @ rig.R[i_cam, 1],  # y of images goes down
+                'view_angle': float(np.rad2deg(2 * np.arctan(half_height / rig.f[i_cam]))),
+                'window_center': (float(-shift[0] / (half_height * aspect)), float(shift[1] / half_height))}
+
     def _default_fov_distance(self):
         centers = self.rig.centers
         if self.result is not None and np.any(np.isfinite(self.result.t[:, 0])):

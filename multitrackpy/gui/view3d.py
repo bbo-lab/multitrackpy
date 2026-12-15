@@ -51,13 +51,19 @@ class View3D(QtWidgets.QWidget):
         self.base.currentTextChanged.connect(self._on_base)
         reset = QtWidgets.QToolButton(text='Fit')
         reset.setToolTip("Show everything")
-        reset.clicked.connect(lambda: self.plotter.reset_camera())
+        reset.clicked.connect(self.fit)
+        self.eye = QtWidgets.QComboBox()
+        self.eye.addItem('free')
+        self.eye.addItems([f'camera {i + 1}' for i in range(session.n_cams)])
+        self.eye.setToolTip("Look at the scene from a camera, as in its video (without lens distortion). Turning or "
+                            "zooming the view makes it free again")
+        self.eye.currentIndexChanged.connect(self._on_eye)
         self.grid = QtWidgets.QToolButton(text='Grid', checkable=True)
         self.grid.setToolTip("Axes with ticks, in the units of the calibration")
         self.grid.toggled.connect(self._on_grid)
         bar = QtWidgets.QHBoxLayout()
         bar.setContentsMargins(4, 2, 4, 2)
-        for widget in (QtWidgets.QLabel('Base'), self.base, reset, self.grid):
+        for widget in (QtWidgets.QLabel('Base'), self.base, QtWidgets.QLabel('View'), self.eye, reset, self.grid):
             bar.addWidget(widget)
         bar.addStretch(1)
 
@@ -76,6 +82,13 @@ class View3D(QtWidgets.QWidget):
     def eventFilter(self, watched, event):
         """A left click without dragging picks; everything goes on to VTK, which turns the view."""
         kind = event.type()
+        if self.eye.currentIndex() > 0 and not self._closed:
+            if kind == QtCore.QEvent.Resize:  # the image has to fit again, once VTK knows the new size
+                QtCore.QTimer.singleShot(0, self, self._look_again)
+            elif kind == QtCore.QEvent.Wheel or (
+                    kind == QtCore.QEvent.MouseMove and event.buttons() != QtCore.Qt.NoButton and (
+                        self._pressed is None or (event.position() - self._pressed).manhattanLength() >= 4)):
+                self.set_free()
         if kind == QtCore.QEvent.MouseButtonPress:
             self._pressed = event.position() if event.button() == QtCore.Qt.LeftButton else None
         elif kind == QtCore.QEvent.MouseButtonRelease and self._pressed is not None and not self._closed:
@@ -89,6 +102,54 @@ class View3D(QtWidgets.QWidget):
                     signal = self.framePicked if found[0] == 'frame' else self.pointPicked
                     QtCore.QTimer.singleShot(0, self, lambda: signal.emit(*found[1:]))
         return super().eventFilter(watched, event)
+
+    # -----------------------------------------------------------------------------------------------------------------
+    # Where the scene is seen from
+    def set_free(self):
+        """The view no longer follows a camera, but stays where it is."""
+        self.eye.blockSignals(True)
+        self.eye.setCurrentIndex(0)
+        self.eye.blockSignals(False)
+
+    def _usual_lens(self):
+        """Takes back what _look_from_camera() set apart from the position."""
+        self.plotter.camera.SetWindowCenter(0, 0)
+        self.plotter.camera.SetViewAngle(30)
+
+    def fit(self):
+        """Shows everything."""
+        self.set_free()
+        self._usual_lens()
+        self.plotter.reset_camera()
+
+    def _on_eye(self, index):
+        if index == 0:  # back to the usual view of the scene
+            self._usual_lens()
+            self._first = True
+        self.update_scene()
+
+    def _look_again(self):
+        if not self._closed and self._look_from_camera():
+            self.plotter.render()
+
+    def _look_from_camera(self):
+        """Puts the eye where the chosen camera is. Returns whether one is chosen. If the cameras have no place at
+        this frame (base: tracking_leds or anat, and no pose), the view stays as it is."""
+        i_cam = self.eye.currentIndex() - 1
+        if i_cam < 0:
+            return False
+        renderer, camera = self.plotter.renderer, self.plotter.camera
+        view = self.session.camera_view(i_cam, self.base.currentText() or CAMERA_SYSTEM, self.fridx,
+                                        renderer.GetTiledAspectRatio())
+        if view is not None:
+            camera.SetPosition(*view['position'])
+            camera.SetFocalPoint(*view['focal_point'])
+            camera.SetViewUp(*view['up'])
+            camera.SetViewAngle(view['view_angle'])
+            camera.SetWindowCenter(*view['window_center'])
+            camera.is_set = True
+        renderer.ResetCameraClippingRange()
+        return True
 
     def _on_screen(self, xyz):
         """Points (n, 3) of the scene -> position in the view (n, 2): (0, 0) is its upper left corner, (1, 1) the
@@ -167,7 +228,10 @@ class View3D(QtWidgets.QWidget):
         for name, (prim, color, stamp) in wanted.items():
             if self._drawn.get(name) != stamp:
                 self._draw(name, prim, color, stamp)
-        if self._first and self._drawn:
+        if self._look_from_camera():
+            self._first = False
+        elif self._first and self._drawn:
+            self._usual_lens()
             self.plotter.view_isometric(render=False)
             self.plotter.camera.is_set = True  # else PyVista shows everything again with the next rendering
             self.plotter.reset_camera(bounds=self._content_bounds(wanted), render=False)

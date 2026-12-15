@@ -370,6 +370,65 @@ def test_3d_view_drawing(screenshots=None):
         view.set_frame(80)
         assert np.allclose(center(leds), before, atol=1e-3) and not drawn(trajectory)
         view.grid.setChecked(True), view.grid.setChecked(False)
+
+        # From a camera: points are where they are in its video, for wide and narrow views, in every base system
+        def check(i_cam, fridx, size=(1440, 1080)):
+            base = view.base.currentText()
+            for key in (leds, (sc.OBJECT, 'xyplane')):
+                xyz = session.scene.geometry(key, base, fridx)[0]['xyz']
+                at = view._on_screen(xyz)
+                pixel = sc.project(rig, i_cam, session.scene.geometry(key, 'camera_system', fridx)[0]['xyz'])
+                aspect = view.plotter.window_size[0] / view.plotter.window_size[1]
+                shown_height = max(size[1], size[0] / aspect)  # of the view, in pixels of the video
+                expected = (pixel - (np.array(size) - 1) / 2) / (shown_height * np.array([aspect, 1])) + 0.5
+                assert np.abs(at - expected).max() * shown_height < 4, (i_cam, base, at, expected)  # lens distortion
+
+        for base in ('world', 'camera_system', 'anat'):
+            view.base.setCurrentText(base)
+            for i_cam in (0, 3):
+                view.eye.setCurrentIndex(i_cam + 1)
+                check(i_cam, view.fridx)
+        view.set_frame(40)  # base anat: the cameras move, and the view with them
+        check(3, 40)
+        if screenshots is not None:
+            view.plotter.screenshot(str(Path(screenshots) / "8_from_camera.png"))
+        view.set_frame(7)  # no pose, so no camera in anat: stays as it was
+        assert view.eye.currentIndex() == 4
+        view.set_frame(40)
+        view.base.setCurrentText('world')
+        view.plotter.window_size = (500, 700)
+        view._look_again()
+        check(3, 40)
+        session.image_sizes = np.array([[1100, 1000]] * 4)  # the optical axis is far from the middle of the image
+        view._look_again()
+        assert max(np.abs(view.plotter.camera.GetWindowCenter())) > 0.05
+        check(3, 40, size=(1100, 1000))
+        session.image_sizes = None  # not known without videos: symmetric around the optical axis
+        view._look_again()
+        f, c = rig.camerasystem.cameras[3]['camera'].A[0, 0], rig.camerasystem.cameras[3]['camera'].A[:2, 2]
+        assert view.plotter.camera.GetWindowCenter() == (0, 0) and f > 0
+        check(3, 40, size=tuple(2 * c + 1))
+        # Turning the view with the mouse makes it free, a click does not; it stays where it is
+        position = view.plotter.camera.position
+
+        def send(kind, x, buttons):
+            from PySide6 import QtGui
+            button = QtCore.Qt.NoButton if kind == QtCore.QEvent.MouseMove else QtCore.Qt.LeftButton
+            pos = QtCore.QPointF(x, 5)
+            view.eventFilter(view.plotter_widget, QtGui.QMouseEvent(kind, pos, pos, button, buttons, QtCore.Qt.NoModifier))
+
+        view.plotter_widget = QtWidgets.QWidget()
+        send(QtCore.QEvent.MouseButtonPress, 5, QtCore.Qt.LeftButton)
+        send(QtCore.QEvent.MouseMove, 6, QtCore.Qt.LeftButton)
+        assert view.eye.currentIndex() == 4
+        send(QtCore.QEvent.MouseMove, 30, QtCore.Qt.LeftButton)
+        assert view.eye.currentIndex() == 0 and view.plotter.camera.position == position
+        view.set_frame(41)
+        assert view.plotter.camera.position == position
+        view.fit()
+        assert view.plotter.camera.GetViewAngle() == 30 and view.plotter.camera.GetWindowCenter() == (0, 0)
+        view.eye.setCurrentIndex(1), view.eye.setCurrentIndex(0)  # back to the usual view
+        assert view.plotter.camera.GetViewAngle() == 30 and view.plotter.camera.distance < 100
         view.close()
         app.processEvents()
         display.set_shown(leds, VIEW_3D, False)  # a closed view does not listen any more
@@ -916,6 +975,101 @@ def test_tools_in_the_window(screenshots=None):
         window.close_session()
         window.settings = kept
         assert window._recent() == [] and window.open(main) and len(window.video_views) == 4
+        window.close()
+        app.processEvents()
+
+
+def test_locations():
+    """Looking for files that were moved, without the GUI."""
+    from multitrackpy.gui import locations
+    with tempfile.TemporaryDirectory() as tmp:
+        new = Path(tmp) / 'mnt' / 'lab'
+        for file in ('rec1/cam1/video.ccv', 'rec1/cam2/video.ccv', 'rec2/video.ccv', 'flat/a.ccv'):
+            (new / file).parent.mkdir(parents=True, exist_ok=True)
+            (new / file).write_text(file)
+        missing = [Path('/old/share/rec1/cam1/video.ccv'), Path('/old/share/rec1/cam2/video.ccv')]
+        # Any folder on the way gives the widest move, which then holds for the other recordings as well
+        for folder in (new, new / 'rec1', new / 'rec1' / 'cam2'):
+            moves = locations.search(missing, folder)
+            assert moves == [('/old/share', str(new))], (folder, moves)
+        assert locations.moved('/old/share/rec2/video.ccv', moves) == new / 'rec2/video.ccv'
+        assert locations.moved('/old/share/rec3/video.ccv', moves) is None
+        assert locations.moved('/old/shared/rec2/video.ccv', moves) is None
+        assert locations.moved('/old/share/rec2/video.ccv', moves, lambda f: f.stat().st_size == 1) is None
+        # Two files for which only one of the same name is there, in a folder that says nothing: not guessed
+        assert locations.search(missing, new / 'rec2') == []
+        assert locations.search(['/x/y/a.ccv'], new / 'flat') == [('/x/y', str(new / 'flat'))]
+        assert locations.search(missing, Path(tmp) / 'nothing') == []
+
+
+def test_locating_files_in_the_window(screenshots=None):
+    """A result whose other files are not at their recorded place."""
+    if not HAVE_GUI:
+        print("GUI packages are not installed: skipped")
+        return
+    from multitrackpy import results
+    from multitrackpy.gui.locations import FilesMissing
+    from multitrackpy.gui.mainwindow import MainWindow
+    from multitrackpy.gui.session import Session
+    app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+    with tempfile.TemporaryDirectory() as tmp:
+        tmp = Path(tmp)
+        (tmp / 'results').mkdir()
+        main, rig, _ = write_result(tmp / 'results')
+        old, new = tmp / 'old' / 'rec', tmp / 'new' / 'rec'
+        new.mkdir(parents=True)
+        result = results.TrackingResult.load(main)
+        for key, name in (('calibration', 'calibration.yml'), ('detections', 'a_detections.h5')):
+            (main.parent / name).rename(new / name)
+            result.meta[key] = result.header[f'dep-file_{key}'] = str(old / name)
+        result.meta['videos'] = [str(old / f'cam{i + 1}.ccv') for i in range(4)]
+        for i in range(4):
+            (new / f'cam{i + 1}.ccv').write_bytes(b'x' * (i + 1))
+            result.header[f'dep-size_video{i}'] = '3' if i == 3 else str(i + 1)  # camera 4: another file
+        result.save(main)
+        try:
+            Session(main)
+            raise AssertionError("no error without calibration")
+        except FilesMissing as e:
+            assert e.files == [old / 'calibration.yml']
+
+        settings = QtCore.QSettings(str(tmp / 'settings.ini'), QtCore.QSettings.IniFormat)
+        window = MainWindow(settings)
+        window.show()
+        # The calibration is asked for: a wrong folder, then giving up
+        answers = [str(tmp), '']
+        texts = []
+        window._ask_folder = lambda text, title: (texts.append(text), answers.pop(0))[1]
+        assert not window.open(main) and window.session is None and window.moves == [] and answers == []
+        assert str(old / 'calibration.yml') in texts[0] and 'Not found in' in texts[1]
+        # Another file of the same name is not taken
+        (tmp / 'wrong').mkdir()
+        (tmp / 'wrong' / 'calibration.yml').write_text('calibs: []')
+        answers = [str(tmp / 'wrong'), str(tmp / 'new')]
+        assert window.open(main) and window.moves == [(str(tmp / 'old'), str(tmp / 'new'))]
+        session = window.session
+        assert session.detections is not None and session.video_found == [True, True, True, False]
+        assert session.missing == [old / 'cam4.ccv'] and window.locate_action.isEnabled()
+        assert not window.locate_button.isHidden()
+        # The video of another size is not taken; then the right one
+        window.set_frame(33)
+        assert not window.locate(tmp / 'new') and 'not the same files' in window.notes.text() and window.session is session
+        (tmp / 'other').mkdir()
+        (tmp / 'other' / 'cam4.ccv').write_bytes(b'xxx')
+        answers = [str(tmp / 'other')]
+        window.locate_dialog()
+        assert window.session.video_found == [True] * 4 and window.session.missing == [] and window.fridx == 33
+        assert window.locate_button.isHidden() and not window.locate_action.isEnabled() and window.notes.isHidden()
+        # What is marked is stored as usual
+        window.session.set_pitch('mouse')
+        assert window.save() and Session(main, window.moves).pitch == ('mouse', 40.0)
+        window.close()
+        app.processEvents()
+        settings.sync()
+        # The next time, nothing is asked
+        window = MainWindow(QtCore.QSettings(str(tmp / 'settings.ini'), QtCore.QSettings.IniFormat))
+        window._ask_folder = None
+        assert len(window.moves) == 2 and window.open(main) and window.session.missing == []
         window.close()
         app.processEvents()
 

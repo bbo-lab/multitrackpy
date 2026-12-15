@@ -6,7 +6,7 @@ from pathlib import Path
 import numpy as np
 from PySide6 import QtCore, QtGui, QtWidgets
 
-from multitrackpy.gui import view3d
+from multitrackpy.gui import locations, view3d
 from multitrackpy.gui.correcting import CorrectionPanel
 from multitrackpy.gui.display import Display
 from multitrackpy.gui.marking import MarkingPanel
@@ -21,6 +21,7 @@ FILE_FILTER = "multitrackpy results (*_transformation_*.yml *_object_*.yml);;All
 
 
 MAX_RECENT = 8
+MAX_MOVES = 30
 
 
 class MainWindow(QtWidgets.QMainWindow):
@@ -63,6 +64,12 @@ class MainWindow(QtWidgets.QMainWindow):
         panel_layout.addWidget(self.frame_text)
         panel_layout.addStretch(1)
         panel_layout.addWidget(self.notes)
+        self.locate_button = QtWidgets.QPushButton("Locate missing files...")
+        self.locate_button.setToolTip("Choose the folder where they are on this computer, or one further up. It is "
+                                      "remembered, also for other recordings that were moved in the same way")
+        self.locate_button.clicked.connect(lambda: self.locate_dialog())
+        self.locate_button.hide()
+        panel_layout.addWidget(self.locate_button)
         self.frame_dock.setWidget(panel)
 
         self.frame_box = QtWidgets.QSpinBox()
@@ -81,6 +88,7 @@ class MainWindow(QtWidgets.QMainWindow):
         self._make_actions()
         self.statusBar().showMessage("Open a result: File > Open")
         self._docks_arranged = False
+        self.moves = self._stored_moves()  # where files are that are not at their recorded place (gui/locations.py)
         if settings is not None:
             if isinstance(settings.value('geometry'), QtCore.QByteArray):
                 self.restoreGeometry(settings.value('geometry'))
@@ -96,6 +104,19 @@ class MainWindow(QtWidgets.QMainWindow):
             return [str(f) for f in json.loads(self.settings.value('recent', '[]'))]
         except (TypeError, ValueError):
             return []
+
+    def _stored_moves(self):
+        if self.settings is None:
+            return []
+        try:
+            return [(str(old), str(new)) for old, new in json.loads(self.settings.value('moves', '[]'))]
+        except (TypeError, ValueError):
+            return []
+
+    def _add_moves(self, moves):
+        self.moves = (moves + [m for m in self.moves if m not in moves])[:MAX_MOVES]
+        if self.settings is not None:
+            self.settings.setValue('moves', json.dumps(self.moves))
 
     def _fill_recent(self, file=None):
         """The menu with the last results. file: one that was opened now."""
@@ -172,6 +193,9 @@ class MainWindow(QtWidgets.QMainWindow):
         file_menu.addAction(self._action("&Open result...", self.open_dialog, QtGui.QKeySequence.Open))
         self.recent_menu = file_menu.addMenu("Open &recent")
         self.recent_menu.setEnabled(False)
+        self.locate_action = self._action("&Locate missing files...", self.locate_dialog)
+        self.locate_action.setEnabled(False)
+        file_menu.addAction(self.locate_action)
         self.save_action = self._action("&Save", self.save, QtGui.QKeySequence.Save,
                                         "Write what was changed: marked objects and the transformations made from "
                                         "them, corrections and corrected poses")
@@ -253,12 +277,83 @@ class MainWindow(QtWidgets.QMainWindow):
         if name:
             self.open(name)
 
+    def _load(self, file):
+        """The session of a result. Asks for the folder of the calibration if it is not found, since nothing can be
+        shown without it. None if the user gives up."""
+        tried, moves = "", []
+        while True:
+            try:
+                session = Session(file, moves + self.moves)
+                if moves:  # only what helped is remembered
+                    self._add_moves(moves)
+                return session
+            except locations.FilesMissing as e:
+                folder = self._ask_folder(f"{tried}The calibration of this result is not found:\n\n{e.files[0]}\n\n"
+                                          f"Do you want to choose the folder where it is on this computer, or one "
+                                          f"further up?", e.files[0].name)
+                if not folder:
+                    return None
+                moves = locations.search(e.files, folder)
+                tried = f"Not found in {folder}, or it is not the same file as when the tracking ran.\n\n"
+
+    def _ask_folder(self, text, title):
+        """Asks whether to choose a folder, and for the folder. '' if the user does not want to."""
+        if text:
+            box = QtWidgets.QMessageBox(QtWidgets.QMessageBox.Question, "multitrackpy", text,
+                                        QtWidgets.QMessageBox.Cancel, self)
+            choose = box.addButton("Choose folder...", QtWidgets.QMessageBox.AcceptRole)
+            box.setDefaultButton(choose)
+            box.exec()
+            if box.clickedButton() is not choose:
+                return ''
+        return QtWidgets.QFileDialog.getExistingDirectory(self, f"Folder of {title}, or one further up")
+
+    def locate_dialog(self):
+        if self.session is None or not self.session.missing:
+            return
+        folder = self._ask_folder('', self.session.missing[0].name)
+        if folder:
+            self.locate(folder)
+
+    def locate(self, folder):
+        """Looks for the missing files in a folder and below, as far as their own folders are known, and opens the
+        result again with those that were found. Returns whether there were any."""
+        session = self.session
+        moves = locations.search(session.missing, folder)
+        try:
+            n_found = len(session.missing) - len(Session(session.tracking_file, moves + self.moves).missing)
+        except Exception:
+            logger.exception(f"Looking for files in {folder}")
+            n_found = 0
+        if n_found <= 0:
+            self._show_notes(f"None of the missing files is in {folder}, or they are not the same files as when the "
+                             f"tracking ran (other size or content).")
+            return False
+        self._add_moves(moves)
+        fridx = self.fridx
+        if self.open(session.tracking_file):
+            self.set_frame(fridx)
+            self.statusBar().showMessage(f"Found {n_found} files", 5000)
+        else:
+            self._show_notes("The files that were found are shown when the result is opened again.")
+        return True
+
+    def _show_notes(self, *more):
+        """What was not found: shown, but nothing to click away."""
+        notes = self.session.notes + list(more)
+        self.notes.setText("\n\n".join(notes))
+        self.notes.setVisible(bool(notes))
+        self.locate_button.setVisible(bool(self.session.missing))
+        self.locate_action.setEnabled(bool(self.session.missing))
+
     def open(self, file):
         """Opens the result that `file` belongs to. Returns whether that worked."""
         if not self.may_close():
             return False
         try:
-            session = Session(file)
+            session = self._load(file)
+            if session is None:
+                return False
         except Exception as e:
             logger.exception(f"Opening {file}")
             QtWidgets.QMessageBox.critical(self, "multitrackpy", f"{file} could not be opened:\n\n{e}")
@@ -303,8 +398,7 @@ class MainWindow(QtWidgets.QMainWindow):
         self.fridx = -1
         self.set_frame(int(tracked[0]) if len(tracked) else first)
         self.statusBar().showMessage(session.result.summary())
-        self.notes.setText("\n\n".join(session.notes))  # what was not found: shown, but nothing to click away
-        self.notes.setVisible(bool(session.notes))
+        self._show_notes()
         return True
 
     def close_session(self):
@@ -358,8 +452,7 @@ class MainWindow(QtWidgets.QMainWindow):
         done = [f"{what} {', '.join(f.name for f in files)}" for what, files in (
             ("Saved", written), ("Deleted", self.session.deleted)) if files]
         self.statusBar().showMessage(". ".join(done) or "Nothing to save", 8000)
-        self.notes.setText("\n\n".join(self.session.notes))
-        self.notes.setVisible(bool(self.session.notes))
+        self._show_notes()
         self._update_title()
         return True
 

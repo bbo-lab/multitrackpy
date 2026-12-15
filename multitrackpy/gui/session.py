@@ -3,10 +3,12 @@ import logging
 from pathlib import Path
 
 import numpy as np
+from bbo import header as bbo_header
 
 from multitrackpy import (corrections as corr, detection, markedobjects, naming, provenance, results, timing,
                           transformations)
 from multitrackpy.cameras import CameraRig
+from multitrackpy.gui import locations
 from multitrackpy.naming import ANAT, CAMERA_SYSTEM, TRACKING_LEDS, WORLD
 from multitrackpy.paths import decode_path
 from multitrackpy.scene import Scene
@@ -31,7 +33,11 @@ class Session:
     notes                   what was not found, for the user
     """
 
-    def __init__(self, tracking_file):
+    def __init__(self, tracking_file, moves=()):
+        """moves: where to look for files that are not at their recorded place, see gui/locations.py. Raises
+        locations.FilesMissing if the calibration is not found."""
+        self.moves = list(moves)
+        self.missing = []  # paths of the files that were not found
         file = decode_path(tracking_file)
         self.prefix = naming.prefix_of(file)
         self.tracking_file = naming.tracking_file(self.prefix)
@@ -42,12 +48,17 @@ class Session:
         self.result = results.TrackingResult.load(self.tracking_file)
         meta, header = self.result.meta, self.result.header or {}
 
-        calibration = provenance.find(self.tracking_file, meta['calibration'], meta.get('calibration_sha256'))
+        try:
+            calibration = self._find(meta['calibration'], meta.get('calibration_sha256'))
+        except FileNotFoundError:
+            raise locations.FilesMissing([decode_path(meta['calibration'], folder)]) from None
         offsets = meta.get('sensor_offsets')
         self.rig = CameraRig.load(calibration, None if offsets is None else np.asarray(offsets, dtype=float))
-        self.videos = [decode_path(v, folder) for v in meta.get('videos') or []]
+        self.videos = [self._locate(decode_path(v, folder), header.get(f'dep-size_video{i}'))
+                       for i, v in enumerate(meta.get('videos') or [])]
         self.video_found = [v.is_file() for v in self.videos]
         if not all(self.video_found):
+            self.missing += [v for v, f in zip(self.videos, self.video_found) if not f]
             self.notes.append("Videos not found: " + ", ".join(str(v) for v, f in zip(self.videos, self.video_found)
                                                                 if not f))
 
@@ -55,8 +66,10 @@ class Session:
         if meta.get('detections'):
             try:
                 self.detections = detection.Detections.load(
-                    provenance.find(self.tracking_file, meta['detections'], header.get('dep-hash_detections')))
-            except (FileNotFoundError, OSError) as e:
+                    self._find(meta['detections'], header.get('dep-hash_detections')))
+            except OSError as e:
+                if isinstance(e, FileNotFoundError):
+                    self.missing.append(decode_path(meta['detections'], folder))
                 self.notes.append(f"Detections not found, no blobs are shown ({e})")
 
         self.framemap = self._framemap(meta, folder)
@@ -99,6 +112,24 @@ class Session:
         self.solver = corr.solver_of(self.result, self.rig)
         self.source = None if self.detections is None else corr.FrameBlobs(self.detections, self.rig, self.framemap)
 
+    def _find(self, entry, sha256):
+        """Path of a file that the result names, with the recorded hash if it is not at its recorded place. Raises
+        FileNotFoundError."""
+        try:
+            return provenance.find(self.tracking_file, entry, sha256)
+        except FileNotFoundError:
+            found = locations.moved(decode_path(entry, self.tracking_file.parent), self.moves,
+                                    lambda f: not sha256 or bbo_header.calculate_sha256(str(f)) == sha256)
+            if found is None:
+                raise
+            return found
+
+    def _locate(self, path, size=None):
+        """`path`, or where the file is according to the moves (videos: if it has the recorded size in bytes)."""
+        if path.is_file():
+            return path
+        return locations.moved(path, self.moves, lambda f: size is None or f.stat().st_size == int(size)) or path
+
     def _framemap(self, meta, folder):
         last = int(self.result.fridx.max()) + 1 if len(self.result.fridx) else 1
         if self.detections is not None:
@@ -106,8 +137,10 @@ class Session:
         else:  # without detections the number of frames of the videos is not known without opening them
             n_frames = [last + max(0, int(o)) for o in (meta.get('frame_offsets') or [0] * self.rig.n_cams)]
         try:
-            time_files = [decode_path(f, folder) for f in meta['time_files']] if meta.get('time_files') else None
-            base = decode_path(meta['time_base_file'], folder) if meta.get('time_base_file') else None
+            time_files = ([self._locate(decode_path(f, folder)) for f in meta['time_files']]
+                          if meta.get('time_files') else None)
+            base = self._locate(decode_path(meta['time_base_file'], folder)) if meta.get('time_base_file') else None
+            self.missing += [f for f in (time_files or []) + ([base] if base else []) if not f.is_file()]
             return timing.make_framemap(n_frames, meta.get('frame_offsets') if time_files is None else None,
                                         time_files, base, meta.get('interpolate', True))
         except (OSError, ValueError) as e:
@@ -115,6 +148,12 @@ class Session:
             return timing.FrameMap.synchronized(n_frames)
 
     # -----------------------------------------------------------------------------------------------------------------
+    def camera_view(self, i_cam, base, fridx, aspect):
+        """Scene.camera_view with the image size of the video, if it is known already."""
+        size = None if self.image_sizes is None else self.image_sizes[i_cam]
+        return self.scene.camera_view(i_cam, base, fridx, aspect,
+                                      size if size is not None and np.all(np.isfinite(size)) else None)
+
     @property
     def n_cams(self):
         return self.rig.n_cams

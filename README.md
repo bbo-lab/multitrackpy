@@ -112,9 +112,15 @@ video and a 3d view. The scene list on the left says what is shown in the 3d vie
 objects (the LEDs, marked objects), their trajectories, coordinate systems and the cameras. The timeline shows the
 status of all frames; `N` / `P` jump to the next / previous frame that is failed, undecided or flagged as jump,
 the arrow keys step by 1 (with Shift 10, with Ctrl 100) frames. In the 3d view, a click on a trajectory goes to its
-frame, and a click on a point selects it. `Z` switches a lens on that enlarges the video around the cursor. Videos or
-detections that are not found are just not shown. The arrangement of the window and the last results are remembered
-per computer, not in the files of the result.
+frame, and a click on a point selects it; "View" looks at the scene from one of the cameras, as in its video (without
+lens distortion), until the view is turned or zoomed. `Z` switches a lens on that enlarges the video around the cursor.
+
+Videos or detections that are not found are just not shown. If they are at another place on this computer, "Locate
+missing files..." (below the note about them, or in the menu "File") asks for their folder, or one further up; without
+the calibration nothing can be shown, so it is asked for when opening. Files are only accepted if they are the same as
+when the tracking ran (videos: size, others: hash). The place is remembered, also for other recordings that were moved
+in the same way. The result itself is not changed. This, the arrangement of the window and the last results are
+remembered per computer, not in the files of the result.
 
 **Marking** (dock "Marking"): "New..." creates an object, i.e. named points that are either fixed in the room
 (`camera_system`) or move with the LEDs (`tracking_leds`). With the tool "Mark" (`M`), a left click in a video

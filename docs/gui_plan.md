@@ -15,9 +15,10 @@ Status: plan with the decisions of 2026-12-15. Implemented:
   table of points with views and errors, undo, saving, question before closing with unsaved changes;
 - correction (`corrections.py`, `apply_corrections.py`, `gui/correcting.py`, `tests/test_corrections.py`);
 - dragging clicks, lens, import of objects, removing objects and points, redo, dragging over the icons of the scene
-  list, settings per computer (window, views, last results), picking in 3d.
+  list, settings per computer (window, views, last results), picking in 3d;
+- locating files that are not at their recorded place (`gui/locations.py`), view from a camera in 3d.
 
-Not yet: asking for files that are not found, "view from camera" in 3d, playing, nudging clicks with keys, levels
+Not yet: playing, nudging clicks with keys, levels
 and gamma beyond presets, meshes, rectangles and regions, opening a recording without poses.
 
 ## Purpose
