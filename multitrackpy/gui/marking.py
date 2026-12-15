@@ -5,7 +5,7 @@ from PySide6 import QtCore, QtWidgets
 
 from multitrackpy import markedobjects as mo, scene as sc
 from multitrackpy.gui.display import VIEW_3D, VIEW_VIDEO
-from multitrackpy.naming import ANAT, CAMERA_SYSTEM, TRACKING_LEDS, WORLD
+from multitrackpy.naming import ANAT, CAMERA_SYSTEM, TRACKING_LEDS, WORLD, object_name
 from multitrackpy.transformations import PITCH_CUSTOM, PITCH_OFFSETS
 
 KINDS = {  # kind -> (text, default name, coordinate system and time if the kind fixes them)
@@ -130,7 +130,7 @@ class NewObjectDialog(QtWidgets.QDialog):
         try:
             self.created = self.session.add_object(**self.values())
             if self.created.kind == mo.KIND_ANATOMY:
-                self.session.set_pitch(*self.pitch.value())
+                self.session.set_pitch(*self.pitch.value(), undoable=False)  # undo takes back the object
         except ValueError as e:
             self.message.setText(str(e))
             return
@@ -149,9 +149,16 @@ class MarkingPanel(QtWidgets.QWidget):
         new = QtWidgets.QToolButton(text="New...")
         new.setToolTip("Create an object: points, an xy plane, or an anatomy")
         new.clicked.connect(self.new_object)
+        more = QtWidgets.QToolButton(text="...")
+        more.setToolTip("Import an object from another recording, remove the selected one")
+        more.setPopupMode(QtWidgets.QToolButton.InstantPopup)
+        menu = QtWidgets.QMenu(more)
+        menu.addAction("Import object...", self.import_dialog)
+        self.remove_action = menu.addAction("Remove object", self.remove_object)
+        more.setMenu(menu)
         self.mark = QtWidgets.QToolButton(text="Mark", checkable=True)
-        self.mark.setToolTip("Tool: a left click in a video sets the selected point there, a right click removes the "
-                             "click under the cursor (M)")
+        self.mark.setToolTip("Tool: a left click in a video sets the selected point there, dragging moves a click, a "
+                             "right click removes the click under the cursor (M)")
         self.points = QtWidgets.QTreeWidget()
         self.points.setColumnCount(4)
         self.points.setHeaderLabels(["Point", "Clicks", "Used", "Error (px)"])
@@ -165,6 +172,9 @@ class MarkingPanel(QtWidgets.QWidget):
         clear = QtWidgets.QToolButton(text="Remove clicks")
         clear.setToolTip("Remove all clicks of the selected point")
         clear.clicked.connect(self.remove_clicks)
+        remove = QtWidgets.QToolButton(text="Remove point")
+        remove.setToolTip("Remove the selected point with its clicks")
+        remove.clicked.connect(self.remove_point)
         self.pitch = PitchChoice()
         self.pitch_label = QtWidgets.QLabel("Pitch offset")
         self.info = QtWidgets.QLabel("")
@@ -173,10 +183,12 @@ class MarkingPanel(QtWidgets.QWidget):
         top = QtWidgets.QHBoxLayout()
         top.addWidget(self.objects, 1)
         top.addWidget(new)
+        top.addWidget(more)
         top.addWidget(self.mark)
         buttons = QtWidgets.QHBoxLayout()
         buttons.addWidget(add)
         buttons.addWidget(clear)
+        buttons.addWidget(remove)
         buttons.addStretch(1)
         pitch = QtWidgets.QHBoxLayout()
         pitch.addWidget(self.pitch_label)
@@ -228,7 +240,8 @@ class MarkingPanel(QtWidgets.QWidget):
         for point, n_clicks, used, rms, solved in rows:
             item = QtWidgets.QTreeWidgetItem(self.points, [point, str(n_clicks), str(used),
                                                            '' if not np.isfinite(rms) else f"{rms:.2f}"])
-            item.setToolTip(0, "solved" if solved else "not solved yet: needs clicks in two views that differ")
+            item.setToolTip(0, "not solved yet: needs clicks in two views that differ" if not solved else
+                            "solved" if used else "position imported from another recording")
             if not solved:
                 item.setForeground(0, self.palette().color(self.palette().ColorRole.PlaceholderText))
             if point == select:
@@ -244,7 +257,9 @@ class MarkingPanel(QtWidgets.QWidget):
         if anatomy:
             self.pitch.set_value(*self.session.pitch)
         text = "No object yet: create one with New..." if obj is None else (
-            f"{obj.kind}, {'dynamic' if obj.dynamic else 'fixed'} in {obj.coordinate_system}")
+            f"{obj.kind}, {'dynamic' if obj.dynamic else 'fixed'} in {obj.coordinate_system}"
+            + ("" if obj.given is None else ", imported"))
+        self.remove_action.setEnabled(obj is not None)
         if system is not None and self.session.made_from.get(system) == name:
             problem = self.session.system_problem(system)
             text += f"\n{system} is defined" if problem is None else f"\n{system} is not defined: {problem}"
@@ -266,14 +281,66 @@ class MarkingPanel(QtWidgets.QWidget):
         if dialog.exec() == QtWidgets.QDialog.Accepted:
             self.object_created(dialog.created)
 
-    def object_created(self, obj):
-        """Shows a new object everywhere, selects it and switches the tool on."""
+    def import_dialog(self):
+        file, _ = QtWidgets.QFileDialog.getOpenFileName(self, "Import an object of another recording",
+                                                        str(self.session.prefix.parent), "Objects (*_object_*.yml)")
+        if not file:
+            return
+        name, ok = QtWidgets.QInputDialog.getText(self, "Import object", "Name of the object here",
+                                                  text=object_name(file) if '_object_' in file else '')
+        if ok:
+            self.import_object(file, name.strip() or None)
+
+    def import_object(self, file, name=None):
+        """Returns whether that worked; the panel says why not."""
+        try:
+            obj = self.session.import_object(file, name)
+        except (ValueError, OSError, KeyError) as e:
+            self.info.setText(f"Not imported: {e}")
+            return False
+        self.object_created(obj, mark=False)
+        return True
+
+    def remove_object(self, ask=True):
+        name = self.current_object()
+        if name is None:
+            return
+        if ask and self.session.has_files(name):
+            answer = QtWidgets.QMessageBox.question(
+                self, "Remove object", f"Remove '{name}' with all of its clicks?\n\nIts files are deleted when you save "
+                                       f"the next time. Until then, undo brings it back.")
+            if answer != QtWidgets.QMessageBox.Yes:
+                return
+        self.session.remove_object(name)
+        self.refresh()
+        self.changed.emit()
+
+    def remove_point(self):
+        name, point = self.current_object(), self.current_point()
+        if name is None or point is None:
+            return
+        try:
+            self.session.remove_point(name, point)
+        except ValueError as e:
+            self.info.setText(str(e))
+            return
+        self.refresh()
+        self.changed.emit()
+
+    def select(self, name, point=None):
+        """Selects an object and one of its points."""
+        if name in self.session.objects:
+            self.refresh(select_object=name, select_point=point)
+
+    def object_created(self, obj, mark=True):
+        """Shows a new object everywhere and selects it. mark: switches the tool on."""
         for where in (VIEW_3D, VIEW_VIDEO):
             self.display.shown[where].add((sc.OBJECT, obj.name))
             if obj.kind in SYSTEM_OF_KIND:
                 self.display.shown[where].add((sc.SYSTEM, SYSTEM_OF_KIND[obj.kind]))
         self.refresh(select_object=obj.name)
-        self.mark.setChecked(True)
+        if mark:
+            self.mark.setChecked(True)
         self.changed.emit()
 
     def add_point(self):
@@ -307,6 +374,17 @@ class MarkingPanel(QtWidgets.QWidget):
         if n:
             i = self.points.indexOfTopLevelItem(self.points.currentItem())
             self.points.setCurrentItem(self.points.topLevelItem((i + step) % n))
+
+    def grab(self, fridx, i_cam, x, y, tolerance=10.0):
+        """The click at pixel (x, y) that can be dragged: (point, its frame), None if there is none."""
+        return self.session.click_at(self.current_object(), fridx, i_cam, (x, y), tolerance) if self.active() else None
+
+    def drop(self, grabbed, fridx, i_cam, x, y, tolerance=10.0):
+        """Moves a click from grab() to pixel (x, y)."""
+        point, frame = grabbed
+        self.session.set_click(self.current_object(), point, frame, i_cam, (x, y))
+        self.refresh(select_point=point)
+        self.changed.emit()
 
     def click(self, fridx, i_cam, x, y, remove=False, tolerance=10.0):
         """A click of the marking tool in the video of a camera at pixel (x, y). remove: take away the click that

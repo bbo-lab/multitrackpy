@@ -12,6 +12,56 @@ MAX_LABELS = 60
 MARK_COLOR, PREVIEW_COLOR = (200, 140, 255), (255, 120, 60)  # LEDs marked by hand; a candidate pose
 
 
+class _Box(pg.ViewBox):
+    """Dragging with the left button first asks the view whether it starts on something that can be moved; if not, it
+    moves the image as usual."""
+    view = None
+
+    def mouseDragEvent(self, event, axis=None):
+        if event.button() == QtCore.Qt.LeftButton and self.view.drag(
+                self.view._pixel(event.buttonDownScenePos()), self.view._pixel(event.scenePos()), event.isStart(),
+                event.isFinish()):
+            event.accept()
+        else:
+            super().mouseDragEvent(event, axis)
+
+
+class Lens(QtWidgets.QLabel):
+    """The image around the cursor, enlarged, in a corner of the view."""
+    RADIUS, SIZE = 10, 168  # pixels of the video to each side; size on the screen
+
+    def __init__(self, parent):
+        super().__init__(parent)
+        self.setFixedSize(self.SIZE + 2, self.SIZE + 2)
+        self.setStyleSheet("border: 1px solid #9aa0a6; background: black;")
+        self.setAttribute(QtCore.Qt.WA_TransparentForMouseEvents)
+        self.hide()
+
+    def show_at(self, image, levels, x, y):
+        """Shows image (h, w[, channels]) around pixel (x, y), with the cross exactly there."""
+        n = 2 * self.RADIUS + 1
+        col, row = int(round(x)), int(round(y))
+        rows, cols = np.arange(row - self.RADIUS, row + self.RADIUS + 1), np.arange(col - self.RADIUS, col + self.RADIUS + 1)
+        inside = ((rows >= 0) & (rows < image.shape[0]))[:, None] & (cols >= 0) & (cols < image.shape[1])
+        part = image[np.clip(rows, 0, image.shape[0] - 1)][:, np.clip(cols, 0, image.shape[1] - 1)].astype(float)
+        part = part if part.ndim == 2 else part[..., :3].mean(axis=2)
+        low, high = levels
+        grey = np.where(inside, np.clip((part - low) / max(high - low, 1e-9), 0, 1) * 255, 0).astype(np.uint8).copy()
+        picture = QtGui.QImage(grey.data, n, n, n, QtGui.QImage.Format_Grayscale8)
+        pixmap = QtGui.QPixmap.fromImage(picture).scaled(self.SIZE, self.SIZE)
+        scale = self.SIZE / n
+        cx, cy = (x - cols[0] + 0.5) * scale, (y - rows[0] + 0.5) * scale  # pixel centres are at whole numbers
+        painter = QtGui.QPainter(pixmap)
+        painter.setPen(QtGui.QPen(QtGui.QColor(255, 90, 90), 1))
+        for a, b in ((-self.SIZE, -6), (6, self.SIZE)):  # open in the middle, to see what is there
+            painter.drawLine(QtCore.QPointF(cx + a, cy), QtCore.QPointF(cx + b, cy))
+            painter.drawLine(QtCore.QPointF(cx, cy + a), QtCore.QPointF(cx, cy + b))
+        painter.end()
+        self.setPixmap(pixmap)
+        self.show()
+        self.raise_()
+
+
 class VideoView(QtWidgets.QWidget):
     hovered = QtCore.Signal(str)  # text for the status bar
     clicked = QtCore.Signal(int, float, float, object)  # camera, x, y (pixels of the video), mouse event
@@ -27,8 +77,12 @@ class VideoView(QtWidgets.QWidget):
         self.marking, self.correcting = None, None
 
         self.graphics = pg.GraphicsLayoutWidget()
-        self.box = self.graphics.addViewBox(lockAspect=True, invertY=True)
-        self.box.setMenuEnabled(False)
+        self.box = _Box(lockAspect=True, invertY=True, enableMenu=False)
+        self.box.view = self
+        self.graphics.addItem(self.box)
+        self._dragged = None  # (panel, what it grabbed, marker that is shown, frame)
+        self.lens = Lens(self.graphics)
+        self.lens_on = False
         self.image_item = pg.ImageItem(axisOrder='row-major')
         self.image_item.setPos(-0.5, -0.5)  # pixel (0, 0) has its centre at (0, 0)
         self.box.addItem(self.image_item)
@@ -108,12 +162,13 @@ class VideoView(QtWidgets.QWidget):
                 self._fitted = True
             return
         self.message.setText('')
-        levels = LEVELS[self.levels.currentText()]
-        if levels is None:
-            levels = (0, 255 if self._image.dtype == np.uint8 else float(self._image.max()) or 1.0)
-        self.image_item.setImage(self._image, autoLevels=False, levels=levels)
+        self.image_item.setImage(self._image, autoLevels=False, levels=self._shown_levels())
         if not self._fitted:
             self.fit()
+
+    def _shown_levels(self):
+        levels = LEVELS[self.levels.currentText()]
+        return levels or (0, 255 if self._image.dtype == np.uint8 else float(self._image.max()) or 1.0)
 
     def fit(self):
         if self._image is not None:
@@ -247,10 +302,57 @@ class VideoView(QtWidgets.QWidget):
         p = self.box.mapSceneToView(scene_pos)
         return p.x(), p.y()
 
+    def set_lens(self, on):
+        self.lens_on = on
+        if not on:
+            self.lens.hide()
+
+    def leaveEvent(self, event):
+        self.lens.hide()
+        super().leaveEvent(event)
+
+    def _update_lens(self, scene_pos, x, y):
+        """Shows the lens while it is switched on or something is dragged, in the upper corner away from the
+        cursor."""
+        if self._image is None or not (self.lens_on or self._dragged):
+            self.lens.hide()
+            return
+        self.lens.show_at(self._image, self._shown_levels(), x, y)
+        at, width = self.graphics.mapFromScene(scene_pos), self.graphics.width()
+        self.lens.move(6 if at.x() > width / 2 else width - self.lens.width() - 6, 6)
+
+    def drag(self, start, now, is_start, is_finish):
+        """Dragging from pixel start to pixel now: moves the click or mark of the active tool that is there. Returns
+        False if there is none."""
+        tolerance = 12 * self.pixel_size()
+        if is_start:
+            self._dragged = None
+            for panel in (self.marking, self.correcting):
+                grabbed = panel.grab(self.fridx, self.i_cam, *start, tolerance=tolerance) if panel is not None else None
+                if grabbed is not None:
+                    marker = pg.ScatterPlotItem(symbol='+', size=22, pen=pg.mkPen((255, 255, 255), width=1.5), pxMode=True)
+                    marker.setZValue(30)
+                    self.box.addItem(marker, ignoreBounds=True)
+                    self._dragged = panel, grabbed, marker, self.fridx
+                    break
+        if self._dragged is None:
+            return False
+        panel, grabbed, marker, fridx = self._dragged
+        marker.setData(pos=np.array([now]))
+        if is_finish:
+            self.box.removeItem(marker)
+            self._dragged = None
+            self.lens.setVisible(self.lens.isVisible() and self.lens_on)
+            if fridx == self.fridx:  # not if the frame was changed meanwhile
+                panel.drop(grabbed, fridx, self.i_cam, *now, tolerance=tolerance)
+        return True
+
     def _on_hover(self, scene_pos):
         if not self.box.sceneBoundingRect().contains(scene_pos):
+            self.lens.hide()
             return
         x, y = self._pixel(scene_pos)
+        self._update_lens(scene_pos, x, y)
         text = f"cam {self.i_cam + 1}:  x {x:.1f}  y {y:.1f}"
         if self._image is not None:
             col, row = int(round(x)), int(round(y))

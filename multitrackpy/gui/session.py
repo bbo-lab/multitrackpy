@@ -86,7 +86,9 @@ class Session:
         self.pitch = (anat.rule.get('pitch_offset', 'none'), anat.rule.get('pitch_offset_deg', 0.0)) if anat else (
             'none', 0.0)
         self.modified = set()  # names of objects, of coordinate systems (their transformation), CORRECTED
-        self._undo = []
+        self._undo, self._redo = [], []  # (what, state before / after the change), see _state
+        self._stored = set(self.objects)  # names of objects that have files
+        self.deleted = []  # files that the last save() removed
         # Correcting
         self.corrections = {}
         try:
@@ -157,11 +159,59 @@ class Session:
         """A new marked object without clicks. Raises ValueError for names that cannot be used."""
         if name in self.scene.objects:
             raise ValueError(f"There is an object '{name}' already")
-        obj = markedobjects.MarkedObject(name, coordinate_system, dynamic, kind, list(point_names))
-        self._remember(name)
-        self.objects[name] = obj
-        self._resolve(name)
+        return self._add(markedobjects.MarkedObject(name, coordinate_system, dynamic, kind, list(point_names)))
+
+    def _add(self, obj):
+        self._remember(obj.name)
+        self.objects[obj.name] = obj
+        self._resolve(obj.name)
         return obj
+
+    def import_object(self, file, name=None):
+        """Takes over an object of another recording (markedobjects.import_object). An anatomy brings the pitch
+        offset of its anat along, if there is no anat here yet. Raises ValueError if that is not possible."""
+        file = decode_path(file)
+        obj = markedobjects.import_object(file, self.result, name)
+        if obj.name in self.scene.objects:
+            raise ValueError(f"There is an object '{obj.name}' already")
+        self._remember(obj.name)
+        anat = naming.transformation_file(naming.prefix_of(file), TRACKING_LEDS, ANAT)
+        if obj.kind == markedobjects.KIND_ANATOMY and ANAT not in self.made_from and anat.is_file():
+            rule = transformations.read(anat).rule
+            self.pitch = (rule.get('pitch_offset', 'none'), rule.get('pitch_offset_deg', 0.0))
+        self.objects[obj.name] = obj
+        self._resolve(obj.name)
+        return obj
+
+    def has_files(self, name):
+        """Whether an object has files, which save() deletes if the object was removed."""
+        return name in self._stored
+
+    def remove_object(self, name):
+        """Removes an object. If world or anat was made from it, another object of its kind takes over, if there is
+        one. save() deletes the files of the object."""
+        kind = self.objects[name].kind
+        self._remember(name)
+        self._drop(name)
+        for system, source in list(self.made_from.items()):
+            if source == name:
+                del self.made_from[system]
+                others = [n for n, obj in self.objects.items() if obj.kind == kind]
+                if others:
+                    self.made_from[system] = others[0]
+                self._update_system(system)
+
+    def _drop(self, name):
+        del self.objects[name]
+        self.scene.remove_object(name)
+        (self.modified.add if name in self._stored else self.modified.discard)(name)
+
+    def remove_point(self, name, point):
+        """Removes a point of an object with its clicks. Raises ValueError if the object needs it."""
+        state = self._state(name)
+        self.objects[name].remove_point(point)
+        self._push(name, state)
+        self._resolve(name)
 
     def add_point(self, name, point):
         """A further point of an object (it gets its position with its clicks)."""
@@ -188,9 +238,11 @@ class Session:
         self.objects[name].remove_click(point, fridx, i_cam)
         self._resolve(name)
 
-    def set_pitch(self, pitch_offset, degrees=None):
+    def set_pitch(self, pitch_offset, degrees=None, undoable=True):
         """Pitch offset of anat: 'none', 'rat', 'mouse', or 'custom' with the angle in degrees."""
         rule = transformations.pitch_rule(pitch_offset, degrees)
+        if undoable and ANAT in self.made_from:
+            self._remember(self.made_from[ANAT])
         self.pitch = (rule['pitch_offset'], rule['pitch_offset_deg'])
         self._update_system(ANAT)
         self.modified.add(ANAT)
@@ -201,9 +253,17 @@ class Session:
     def undo(self):
         """Takes back the last change of an object or of the poses. Returns the name of the object, CORRECTED for
         poses, None if there is nothing to take back."""
-        if not self._undo:
+        return self._step(self._undo, self._redo)
+
+    def redo(self):
+        """Makes the last change again that undo() took back. Returns the same as undo()."""
+        return self._step(self._redo, self._undo)
+
+    def _step(self, source, target):
+        if not source:
             return None
-        name, state = self._undo.pop()
+        name, state = source.pop()
+        target.append((name, self._state(name, state)))
         if name == CORRECTED:
             fridx, correction, tracked, rows = state
             for values, old in ((self.corrections, correction), (self._tracked, tracked)):
@@ -211,27 +271,52 @@ class Session:
                 if old is not None:
                     values[fridx] = old
             self._restore(rows)
-        elif state is None:  # the object was new
-            del self.objects[name]
-            self.scene.remove_object(name)
-            self.modified.discard(name)
-            for system, source in list(self.made_from.items()):
-                if source == name:
-                    del self.made_from[system]
-                    self._update_system(system)
         else:
-            obj = self.objects[name]
-            obj.point_names, obj.click_point, obj.click_fridx, obj.click_camera, obj.click_xy = state
-            obj.solution = None
-            self._resolve(name)
+            self._set_object_state(name, *state)
         return name
 
-    def _remember(self, name):
+    def _state(self, name, like=None):
+        """What _step() needs to come back to now. For an object: (its content, None if there is none, order of all
+        objects, made_from, pitch). For poses: those of the frames in the state `like`."""
+        if name == CORRECTED:
+            fridx, _, _, rows = like
+            return fridx, self.corrections.get(fridx), self._tracked.get(fridx), {i: self._row(i) for i in rows}
         obj = self.objects.get(name)
-        self._undo.append((name, None if obj is None else (
-            list(obj.point_names), obj.click_point.copy(), obj.click_fridx.copy(), obj.click_camera.copy(),
-            obj.click_xy.copy())))
+        content = None if obj is None else (
+            (obj.coordinate_system, obj.dynamic, obj.kind),
+            {'point_names': list(obj.point_names), 'given': obj.given,
+             **{key: getattr(obj, key).copy() for key in ('click_point', 'click_fridx', 'click_camera', 'click_xy')}})
+        return content, list(self.objects), dict(self.made_from), self.pitch
+
+    def _set_object_state(self, name, content, order, made_from, pitch):
+        old_from, old_pitch = self.made_from, self.pitch
+        self.made_from, self.pitch = dict(made_from), pitch
+        if content is None:
+            self._drop(name)
+        else:
+            what, values = content
+            obj = self.objects.get(name)
+            if obj is None or (obj.coordinate_system, obj.dynamic, obj.kind) != what:
+                obj = self.objects[name] = markedobjects.MarkedObject(name, *what)
+            for key, value in values.items():
+                setattr(obj, key, value)
+            obj.solve(self.rig, self.result)
+            self.scene.set_object(obj)
+            self.modified.add(name)
+        self.objects = {n: self.objects[n] for n in order if n in self.objects}
+        self.scene.order_objects([naming.LEDS] + order)
+        for system in (WORLD, ANAT):
+            if name in (made_from.get(system), old_from.get(system)) or (system == ANAT and pitch != old_pitch):
+                self._update_system(system)
+
+    def _remember(self, name):
+        self._push(name, self._state(name))
+
+    def _push(self, name, state):
+        """A change that undo() can take back; state: before the change."""
+        self._undo.append((name, state))
         del self._undo[:-200]
+        self._redo.clear()
 
     def _resolve(self, name):
         """Solves an object again and updates what follows from it."""
@@ -399,8 +484,7 @@ class Session:
         self.corrections.pop(fridx, None)
         if correction is not None:
             self.corrections[fridx] = correction
-        self._undo.append((CORRECTED, before))
-        del self._undo[:-200]
+        self._push(CORRECTED, before)
         self._poses_changed()
 
     def _is_applied(self, fridx):
@@ -420,8 +504,7 @@ class Session:
         if changes:
             rows = {i: self._row(i) for i in changes}
             corr.set_poses(self.result, changes)
-            self._undo.append((CORRECTED, (fridx, self.corrections.get(fridx), self._tracked.get(fridx), rows)))
-            del self._undo[:-200]
+            self._push(CORRECTED, (fridx, self.corrections.get(fridx), self._tracked.get(fridx), rows))
             self._poses_changed()
 
     def _row(self, i):
@@ -515,14 +598,24 @@ class Session:
 
     # -----------------------------------------------------------------------------------------------------------------
     def save(self):
-        """Writes what was changed: corrections and poses, objects, transformations. Returns the files written."""
-        written = []
+        """Writes what was changed: corrections and poses, objects, transformations. Returns the files written. The
+        files of objects that were removed, and a transformation made from one, are deleted: see self.deleted."""
+        written, self.deleted = [], []
+        removed = self._stored - set(self.objects)
+
+        def delete(file):
+            if file.is_file():
+                file.unlink()
+                self.deleted.append(file)
+
         if CORRECTED in self.modified:  # before the objects: their headers hold the hash of the poses
             written.append(corr.save_next_to(self.prefix, self.corrections, self.result))
             self.result.save(self.tracking_file)
             written.append(self.tracking_file)
         for name in [n for n in self.objects if n in self.modified]:
             written.append(self.objects[name].save(self.tracking_file, self.rig, self.result))
+            if name in self._stored and not self.objects[name].dynamic:  # a dynamic object had this name before
+                delete(markedobjects.object_files(self.prefix, name)[2])
         # Transformations after their objects: their headers hold the hash of the object file
         for system, source in ((WORLD, CAMERA_SYSTEM), (ANAT, TRACKING_LEDS)):
             tr = self.scene.fixed.get(system)
@@ -531,8 +624,15 @@ class Session:
             if tr is not None and tr.made_from in self.objects and (changed or not file.is_file()):
                 written.append(transformations.save(tr, self.tracking_file))
             elif tr is None and system in self.modified and file.is_file():
-                self.notes.append(f"{system} is no longer defined, but {file.name} is still there: remove it by hand "
-                                  f"if it is no longer wanted")
+                if transformations.read(file).made_from in removed:
+                    delete(file)
+                else:
+                    self.notes.append(f"{system} is no longer defined, but {file.name} is still there: remove it by "
+                                      f"hand if it is no longer wanted")
+        for name in sorted(removed):
+            for file in markedobjects.object_files(self.prefix, name):
+                delete(file)
+        self._stored = set(self.objects)
         self.modified.clear()
         return written
 

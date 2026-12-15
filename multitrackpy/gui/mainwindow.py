@@ -1,5 +1,7 @@
 """Main window: MDI area with one subwindow per video and 3d view, scene list, frame information, timeline."""
+import json
 import logging
+from pathlib import Path
 
 import numpy as np
 from PySide6 import QtCore, QtGui, QtWidgets
@@ -18,9 +20,15 @@ logger = logging.getLogger(__name__)
 FILE_FILTER = "multitrackpy results (*_transformation_*.yml *_object_*.yml);;All files (*)"
 
 
+MAX_RECENT = 8
+
+
 class MainWindow(QtWidgets.QMainWindow):
-    def __init__(self):
+    def __init__(self, settings=None):
+        """settings: QtCore.QSettings that remembers the window, the arrangement of the views and the last results on
+        this computer. None: nothing is remembered."""
         super().__init__()
+        self.settings = settings
         self.setWindowTitle("multitrackpy")
         self.resize(1500, 950)
         self.session, self.display, self.source = None, None, None
@@ -42,6 +50,7 @@ class MainWindow(QtWidgets.QMainWindow):
         self.frame_text.setAlignment(QtCore.Qt.AlignTop | QtCore.Qt.AlignLeft)
         self.frame_text.setTextInteractionFlags(QtCore.Qt.TextSelectableByMouse)
         self.frame_text.setMargin(8)
+        self.frame_text.setWordWrap(True)  # else a long line makes the dock wide, for good
         self.notes = QtWidgets.QLabel('')
         self.notes.setWordWrap(True)
         self.notes.setMargin(8)
@@ -71,6 +80,74 @@ class MainWindow(QtWidgets.QMainWindow):
         self.window_box.valueChanged.connect(lambda v: self.display and self.display.set_window(v or None))
         self._make_actions()
         self.statusBar().showMessage("Open a result: File > Open")
+        self._docks_arranged = False
+        if settings is not None:
+            if isinstance(settings.value('geometry'), QtCore.QByteArray):
+                self.restoreGeometry(settings.value('geometry'))
+            if isinstance(settings.value('state'), QtCore.QByteArray):
+                self._docks_arranged = self.restoreState(settings.value('state'))
+            self.lens_action.setChecked(settings.value('lens', False, type=bool))
+            self._fill_recent()
+
+    # -----------------------------------------------------------------------------------------------------------------
+    # What is remembered on this computer (never in the files of a result)
+    def _recent(self):
+        try:
+            return [str(f) for f in json.loads(self.settings.value('recent', '[]'))]
+        except (TypeError, ValueError):
+            return []
+
+    def _fill_recent(self, file=None):
+        """The menu with the last results. file: one that was opened now."""
+        files = self._recent()
+        if file is not None:
+            files = ([str(file)] + [f for f in files if f != str(file)])[:MAX_RECENT]
+            self.settings.setValue('recent', json.dumps(files))
+        self.recent_menu.clear()
+        for f in files:
+            self.recent_menu.addAction(self._action(f, lambda f=f: self.open(f)))
+        self.recent_menu.setEnabled(bool(files))
+
+    def _save_arrangement(self):
+        """Remembers which views are open and where, for results with this number of cameras."""
+        area = self.mdi.viewport().rect()
+        if self.settings is None or self.session is None or area.isEmpty():
+            return
+        views = []
+        for sub in self.mdi.subWindowList(QtWidgets.QMdiArea.CreationOrder):
+            widget = sub.widget()
+            what = widget.i_cam if isinstance(widget, VideoView) else '3d'
+            r = sub.normalGeometry() if sub.isMaximized() or sub.isMinimized() else sub.geometry()
+            views.append([what, r.x() / area.width(), r.y() / area.height(), r.width() / area.width(),
+                          r.height() / area.height(), sub.isMaximized()])
+        self.settings.setValue(f'views_{self.session.n_cams}', json.dumps(views))
+
+    def _open_views(self):
+        """The views as they were arranged the last time, or one per camera and a 3d view."""
+        n_cams, views = self.session.n_cams, []
+        if self.settings is not None:
+            try:
+                views = [(what, [float(v) for v in rect], bool(maximized))
+                         for what, *rect, maximized in json.loads(self.settings.value(f'views_{n_cams}', '[]'))
+                         if what == '3d' or what in range(n_cams)]
+            except (TypeError, ValueError):
+                pass  # written by another version
+        for what in [v[0] for v in views] or [*range(n_cams), '3d']:
+            self.add_3d_view() if what == '3d' else self.add_video_view(what)
+        if not self._docks_arranged:  # the first time only: after that, they are as the user wants them
+            self._docks_arranged = True
+            self.resizeDocks([self.timeline_dock], [190], QtCore.Qt.Vertical)
+            self.resizeDocks([self.scene_dock, self.frame_dock], [260, 220], QtCore.Qt.Horizontal)
+        QtWidgets.QApplication.processEvents()  # the MDI area gets its size before the views are arranged in it
+        if not views:
+            self.tile()
+            return
+        area = self.mdi.viewport().rect()
+        for sub, (_, (x, y, w, h), maximized) in zip(self.mdi.subWindowList(QtWidgets.QMdiArea.CreationOrder), views):
+            sub.setGeometry(int(round(x * area.width())), int(round(y * area.height())),
+                            int(round(w * area.width())), int(round(h * area.height())))
+            if maximized:
+                sub.showMaximized()
 
     def _dock(self, title, area):
         dock = QtWidgets.QDockWidget(title, self)
@@ -93,6 +170,8 @@ class MainWindow(QtWidgets.QMainWindow):
     def _make_actions(self):
         file_menu = self.menuBar().addMenu("&File")
         file_menu.addAction(self._action("&Open result...", self.open_dialog, QtGui.QKeySequence.Open))
+        self.recent_menu = file_menu.addMenu("Open &recent")
+        self.recent_menu.setEnabled(False)
         self.save_action = self._action("&Save", self.save, QtGui.QKeySequence.Save,
                                         "Write what was changed: marked objects and the transformations made from "
                                         "them, corrections and corrected poses")
@@ -102,12 +181,15 @@ class MainWindow(QtWidgets.QMainWindow):
 
         mark = self.menuBar().addMenu("&Mark")
         mark.addAction(self._action("&New object...", lambda: self.marking and self.marking.new_object()))
+        mark.addAction(self._action("&Import object...", lambda: self.marking and self.marking.import_dialog()))
+        mark.addAction(self._action("&Remove object", lambda: self.marking and self.marking.remove_object()))
         mark.addAction(self._action("&Marking tool on / off", lambda: self.marking and self.marking.mark.toggle(), "M"))
         mark.addAction(self._action("Next point or LED", lambda: self.select_next(1), "."))
         mark.addAction(self._action("Previous point or LED", lambda: self.select_next(-1), ","))
         mark.addSeparator()
         self.undo_action = self._action("&Undo", self.undo, QtGui.QKeySequence.Undo)
         mark.addAction(self.undo_action)
+        mark.addAction(self._action("Re&do", lambda: self.undo(redo=True), ["Ctrl+Shift+Z", "Ctrl+Y"]))
 
         correct = self.menuBar().addMenu("&Correct")
         correct.addAction(self._action("Mark &LEDs on / off", lambda: self.correcting and self.correcting.mark.toggle(),
@@ -130,6 +212,10 @@ class MainWindow(QtWidgets.QMainWindow):
         self.views_menu.addSeparator()
         self.views_menu.addAction(self._action("&Tile", self.tile))
         self.views_menu.addAction(self._action("&Cascade", self.mdi.cascadeSubWindows))
+        self.lens_action = QtGui.QAction("&Lens in the videos", self, checkable=True, shortcut="Z")
+        self.lens_action.setStatusTip("Show the image around the cursor enlarged (always shown while a click is dragged)")
+        self.lens_action.toggled.connect(lambda on: [view.set_lens(on) for view in self.video_views])
+        self.views_menu.addAction(self.lens_action)
         self.views_menu.addSeparator()
         for dock in (self.scene_dock, self.marking_dock, self.correction_dock, self.frame_dock, self.timeline_dock):
             self.views_menu.addAction(dock.toggleViewAction())
@@ -161,7 +247,9 @@ class MainWindow(QtWidgets.QMainWindow):
 
     # -----------------------------------------------------------------------------------------------------------------
     def open_dialog(self):
-        name, _ = QtWidgets.QFileDialog.getOpenFileName(self, "Open a tracking result", "", FILE_FILTER)
+        recent = self._recent() if self.settings is not None else []
+        folder = str(Path(recent[0]).parent) if recent else ""
+        name, _ = QtWidgets.QFileDialog.getOpenFileName(self, "Open a tracking result", folder, FILE_FILTER)
         if name:
             self.open(name)
 
@@ -203,12 +291,9 @@ class MainWindow(QtWidgets.QMainWindow):
         self.camera_menu.clear()
         for i_cam in range(session.n_cams):
             self.camera_menu.addAction(self._action(f"Camera {i_cam + 1}", lambda i=i_cam: self.add_video_view(i)))
-            self.add_video_view(i_cam)
-        self.add_3d_view()
-        self.resizeDocks([self.timeline_dock], [190], QtCore.Qt.Vertical)
-        self.resizeDocks([self.scene_dock, self.frame_dock], [260, 220], QtCore.Qt.Horizontal)
-        QtWidgets.QApplication.processEvents()  # the MDI area gets its size before the views are arranged in it
-        self.tile()
+        self._open_views()
+        if self.settings is not None:
+            self._fill_recent(session.tracking_file)
 
         first, last = session.frame_range()
         self.frame_box.blockSignals(True)
@@ -225,6 +310,7 @@ class MainWindow(QtWidgets.QMainWindow):
     def close_session(self):
         if self.correcting is not None:
             self.correcting.stop()
+        self._save_arrangement()
         for sub in self.mdi.subWindowList():
             sub.close()
         self.video_views, self.views_3d = [], []
@@ -248,6 +334,10 @@ class MainWindow(QtWidgets.QMainWindow):
         if not self.may_close():
             event.ignore()
             return
+        if self.settings is not None:
+            self.settings.setValue('geometry', self.saveGeometry())
+            self.settings.setValue('state', self.saveState())
+            self.settings.setValue('lens', self.lens_action.isChecked())
         self.close_session()
         super().closeEvent(event)
 
@@ -265,17 +355,20 @@ class MainWindow(QtWidgets.QMainWindow):
             logger.exception("Saving")
             QtWidgets.QMessageBox.critical(self, "multitrackpy", f"Saving failed:\n\n{e}")
             return False
-        self.statusBar().showMessage("Saved " + ", ".join(f.name for f in written) if written else "Nothing to save",
-                                     8000)
+        done = [f"{what} {', '.join(f.name for f in files)}" for what, files in (
+            ("Saved", written), ("Deleted", self.session.deleted)) if files]
+        self.statusBar().showMessage(". ".join(done) or "Nothing to save", 8000)
+        self.notes.setText("\n\n".join(self.session.notes))
+        self.notes.setVisible(bool(self.session.notes))
         self._update_title()
         return True
 
-    def undo(self):
+    def undo(self, redo=False):
         if self.session is None or self.correcting.busy():
             return
-        name = self.session.undo()
+        name = self.session.redo() if redo else self.session.undo()
         if name is None:
-            self.statusBar().showMessage("Nothing to undo", 3000)
+            self.statusBar().showMessage(f"Nothing to {'redo' if redo else 'undo'}", 3000)
             return
         if name == CORRECTED:
             self.correcting.refresh()
@@ -302,8 +395,7 @@ class MainWindow(QtWidgets.QMainWindow):
 
     def _on_marked(self):
         """Objects, points or clicks changed."""
-        shown = {key[1] for key in self.scene_list._rows if key[0] == 'object'}
-        if shown != set(self.session.scene.objects):
+        if [key[1] for key in self.scene_list._rows if key[0] == 'object'] != list(self.session.scene.objects):
             self.scene_list.rebuild()
         self.display.scene_changed()  # all views draw again
         self._update_title()
@@ -358,6 +450,7 @@ class MainWindow(QtWidgets.QMainWindow):
         view.hovered.connect(self.statusBar().showMessage)
         view.clicked.connect(self._on_video_click)
         view.set_marking(self.marking, self.correcting)
+        view.set_lens(self.lens_action.isChecked())
         view.closed.connect(self._on_view_closed)
         self.video_views.append(view)
         name = self.session.videos[i_cam].name if i_cam < len(self.session.videos) else ''
@@ -379,10 +472,22 @@ class MainWindow(QtWidgets.QMainWindow):
             return
         view = view3d.View3D(self.session, self.display)
         view.closed.connect(self._on_view_closed)
+        view.framePicked.connect(self.set_frame)
+        view.pointPicked.connect(self._on_point_picked)
         self.views_3d.append(view)
         self._subwindow(view, "3d")
         if self.fridx >= 0:
             view.set_frame(self.fridx)
+
+    def _on_point_picked(self, name, point):
+        """Selects a point that was clicked in a 3d view in the dock it belongs to."""
+        if name in self.session.objects:
+            self.marking.select(name, point)
+            self.marking_dock.raise_()
+        elif point in self.session.result.model.led_names:
+            self.correcting.select_led(list(self.session.result.model.led_names).index(point))
+            self.correction_dock.raise_()
+        self.statusBar().showMessage(f"{name}: {point}", 5000)
 
     # -----------------------------------------------------------------------------------------------------------------
     def set_frame(self, fridx):

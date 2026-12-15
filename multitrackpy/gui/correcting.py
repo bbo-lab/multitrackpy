@@ -177,6 +177,15 @@ class CorrectionPanel(QtWidgets.QWidget):
         if n:
             self.select_led((self.leds.indexOfTopLevelItem(self.leds.currentItem()) + step) % n)
 
+    def grab(self, fridx, i_cam, x, y, tolerance=10.0):
+        """The marked LED at pixel (x, y) that can be dragged, None if there is none."""
+        return self.session.led_mark_at(fridx, i_cam, (x, y), tolerance) if self.active() and not self.busy() else None
+
+    def drop(self, led, fridx, i_cam, x, y, tolerance=10.0):
+        """Moves the mark of an LED from grab() to pixel (x, y)."""
+        xy = self.session.snap(fridx, i_cam, (x, y), tolerance) if self.snap.isChecked() else (x, y)
+        self._do(self.session.set_led_mark, fridx, i_cam, led, xy)
+
     def click(self, fridx, i_cam, x, y, remove=False, tolerance=10.0):
         """A click of the tool in the video of a camera at pixel (x, y). tolerance (pixels): for the blob to snap to,
         and for the mark to remove. Returns whether something changed."""

@@ -14,7 +14,7 @@ def main(argv=None):
     args = parser.parse_args(argv)
     logging.basicConfig(level=logging.INFO if args.verbose else logging.WARNING, format='%(message)s')
     try:
-        from PySide6 import QtWidgets
+        from PySide6 import QtCore, QtWidgets
         import pyqtgraph as pg
     except ImportError as e:
         sys.exit(f"The GUI needs further packages: pip install bbo-multitrackpy[gui]  ({e})")
@@ -23,7 +23,7 @@ def main(argv=None):
     pg.setConfigOptions(antialias=True)
     app = QtWidgets.QApplication.instance() or QtWidgets.QApplication(sys.argv[:1])
     app.setApplicationName("multitrackpy")
-    window = MainWindow()
+    window = MainWindow(QtCore.QSettings("bbo-lab", "multitrackpy"))
     window.show()
     if args.result is not None:
         window.open(args.result)

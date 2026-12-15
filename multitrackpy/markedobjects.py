@@ -54,6 +54,9 @@ class MarkedObject:
     click_fridx: np.ndarray = None  # (m,)
     click_camera: np.ndarray = None  # (m,)
     click_xy: np.ndarray = None  # (m, 2) pixels of the video
+    # Positions taken over from an object of another recording (import_object), for points that are not solved from
+    # clicks: {'from': its file, 'points': {point name: (x, y, z)}}
+    given: dict = None
     # What follows from the clicks (solve)
     solution: dict = None
 
@@ -99,6 +102,17 @@ class MarkedObject:
         self.click_point, self.click_fridx = self.click_point[keep], self.click_fridx[keep]
         self.click_camera, self.click_xy = self.click_camera[keep], self.click_xy[keep]
         self.solution = None
+
+    def remove_point(self, point):
+        """Removes a point with its clicks. Raises ValueError for points that the kind of the object requires."""
+        if self.kind == KIND_ANATOMY and point in ANATOMY_POINTS:
+            raise ValueError(f"An object of kind {self.kind} needs the point {point}")
+        i_point = self.point_names.index(point)
+        self.remove_click(point)
+        self.point_names.pop(i_point)
+        self.click_point = self.click_point - (self.click_point > i_point)
+        if self.given is not None:
+            self.given = {**self.given, 'points': {k: v for k, v in self.given['points'].items() if k != point}}
 
     # -----------------------------------------------------------------------------------------------------------------
     def solve(self, rig, result=None):
@@ -151,6 +165,11 @@ class MarkedObject:
                     ray_distance[i_frame, i_point] = rms(sol.ray_distance)
                     pixel_error[i_frame, i_point] = rms(sol.pixel_error)
                     click_error[sel], click_used[sel] = sol.pixel_error, sol.used
+
+        if self.given is not None and not self.dynamic:
+            for i_point, name in enumerate(self.point_names):
+                if name in self.given['points'] and not np.all(np.isfinite(points[0, i_point])):
+                    points[0, i_point] = self.given['points'][name]
 
         solution = {'click_pixel_error': click_error, 'click_used': click_used}
         if self.dynamic:
@@ -231,6 +250,9 @@ class MarkedObject:
                        'n_views': int(sol['n_views'][i]), 'ray_distance': number(sol['ray_distance'][i], 4),
                        'pixel_error': number(sol['pixel_error'][i], 2)}
                 for i, name in enumerate(self.point_names)}
+            if self.given is not None:  # used for points that have no position from clicks (n_views 0)
+                info['given'] = {'from': self.given['from'], 'points': {
+                    name: [round(float(v), 4) for v in xyz] for name, xyz in self.given['points'].items()}}
         textio.write_yaml(yml_file, info, header, width=110)
         return yml_file
 
@@ -244,7 +266,7 @@ class MarkedObject:
             raise ValueError(f"{filename} does not describe a marked object of multitrackpy")
         obj = MarkedObject(name=info['name'], coordinate_system=info['coordinate_system'],
                            dynamic=info.get('time') == 'dynamic', kind=info.get('kind', KIND_POINTS),
-                           point_names=list(info.get('point_names') or []))
+                           point_names=list(info.get('point_names') or []), given=info.get('given'))
         tab = textio.read_table(filename.with_name(info['files']['marks']), text_columns=('point',))
         if len(tab['fridx']):
             for name in tab['point']:
@@ -285,6 +307,47 @@ def read_points(filename):
         out['points'] = np.array([(stored.get(name) or {}).get('coords') or [np.nan] * 3 for name in names],
                                  dtype=float).reshape(len(names), 3)
     return out
+
+
+def import_object(filename, result, name=None):
+    """An object of another recording, for use with `result`: a MarkedObject with the positions of its points
+    (`given`) and without its clicks, which belong to the frames of the other recording.
+
+    Objects in camera_system need the same calibration. Objects in tracking_leds need LEDs that fit to those of this
+    result; they are converted if the object models differ in coordinate system or order. Raises ValueError if the
+    object cannot be used.
+    """
+    from multitrackpy import tracker
+    from multitrackpy.objectmodel import ObjectModel
+    from multitrackpy.paths import encode_path
+    filename = Path(filename)
+    data = read_points(filename)
+    if data['kind'] == KIND_LEDS:
+        raise ValueError("The LEDs are not imported: use multitrackpy.replace_model to track with other LEDs")
+    if data['dynamic']:
+        raise ValueError(f"{data['name']} is dynamic: its positions belong to the frames of the other recording")
+    solved = np.all(np.isfinite(data['points']), axis=1)
+    if not np.any(solved):
+        raise ValueError(f"{data['name']} has no solved points")
+    points = data['points']
+    if data['coordinate_system'] == CAMERA_SYSTEM:
+        key = 'dep-hash_calibration'
+        theirs, ours = (provenance.read_header(filename) or {}).get(key), (result.header or {}).get(key)
+        if theirs is None or theirs != ours:
+            raise ValueError(f"{data['name']} was marked with another calibration: positions in {CAMERA_SYSTEM} cannot "
+                             f"be taken over")
+    else:
+        leds = naming.object_file(naming.prefix_of(filename), naming.LEDS)
+        if not leds.is_file():
+            raise ValueError(f"{leds.name} is needed next to the object, to compare the LEDs")
+        Rm, tm, _ = tracker.model_transform(ObjectModel.load(leds), result.model)  # x_theirs = Rm @ x_ours + tm
+        if Rm is None:
+            raise ValueError("The LEDs of the two recordings do not fit to each other")
+        points = (points - tm) @ Rm
+    given = {'from': encode_path(filename), 'points': {
+        n: tuple(float(v) for v in p) for n, p, ok in zip(data['point_names'], points, solved) if ok}}
+    return MarkedObject(name or data['name'], data['coordinate_system'], False, data['kind'], data['point_names'],
+                        given=given)
 
 
 def object_files(prefix, name):

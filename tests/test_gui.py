@@ -652,6 +652,274 @@ def test_correcting_in_the_window(screenshots=None):
         assert window.session is None
 
 
+def test_removing_redo_and_importing():
+    import warnings
+    from bbo import header as bbo_header
+    from multitrackpy import results
+    from multitrackpy.gui.session import CORRECTED, Session
+
+    def names(folder):
+        return sorted(f.name for f in Path(folder).glob('*') if '_object_' in f.name or '_to_anat' in f.name
+                      or '_to_world' in f.name)
+
+    def error(fun, *args):
+        try:
+            fun(*args)
+        except ValueError as e:
+            return str(e)
+        raise AssertionError("no error")
+
+    with tempfile.TemporaryDirectory() as tmp, tempfile.TemporaryDirectory() as tmp2:
+        main, rig, result = write_result(tmp)
+        session = Session(main)
+        files = names(tmp)
+        # Removing an object takes its coordinate system along; undo brings all back, redo removes it again
+        world, order, points = session.scene.fixed['world'], list(session.scene.objects), session.point_table('xyplane')
+        session.remove_object('xyplane')
+        assert 'world' not in session.scene.systems() and 'xyplane' not in session.scene.objects and session.modified
+        assert session.undo() == 'xyplane' and list(session.scene.objects) == order
+        assert session.point_table('xyplane') == points
+        # (made again from the clicks in the file, which are rounded to 0.01 px)
+        assert np.abs(session.scene.fixed['world'].R - world.R).max() < 1e-4
+        assert session.redo() == 'xyplane' and 'world' not in session.scene.systems() and session.redo() is None
+        assert names(tmp) == files  # nothing is deleted before saving
+        session.save()
+        assert [f.name for f in session.deleted] == [
+            'a_transformation_camera_system_to_world.yml', 'a_object_xyplane.yml', 'a_object_xyplane_marks.csv']
+        assert names(tmp) == [f for f in files if 'xyplane' not in f and 'world' not in f] and session.notes == Session(main).notes
+        # ... also after saving: undo, and the files are written again
+        session.undo()
+        session.save()
+        assert names(tmp) == files and session.deleted == []
+        # Points
+        assert 'needs the point nose' in error(session.remove_point, 'anatomy', 'nose') and not session.modified
+        session.remove_point('xyplane', 'p1')
+        assert [r[:2] for r in session.point_table('xyplane')] == [('p0', 3), ('p2', 3), ('p3', 3)]
+        assert np.allclose(session.objects['xyplane'].solution['points'][1], FLOOR[2], atol=0.05)
+        session.undo()
+        assert session.point_table('xyplane') == points
+        # A new change ends what can be made again; poses and pitch are part of it
+        session.set_pitch('mouse')
+        session.undo()
+        assert session.pitch == ('rat', 30.0)
+        session.redo()
+        assert session.pitch == ('mouse', 40.0)
+        session.undo()
+        session.reject(50)
+        assert session.redo() is None and session.undo() == CORRECTED and np.isfinite(session.result.t[50, 0])
+        assert session.redo() == CORRECTED and np.isnan(session.result.t[50, 0]) and 50 in session.corrections
+        session.undo()
+        # Two planes: if the one that world is made from is removed, the other one takes over
+        session.add_object('second', kind=mo.KIND_XYPLANE)
+        for i, p in enumerate(FLOOR[[2, 3, 0]]):
+            for cam in (0, 1, 2):
+                session.set_click('second', f'p{i}', 0, cam, rig.project_pixels(p[None])[cam, 0])
+        session.remove_object('xyplane')
+        assert session.made_from['world'] == 'second' and np.allclose(session.scene.fixed['world'].apply(FLOOR[2]), 0, atol=1e-3)
+
+        # Importing into another recording, whose LEDs are described in another coordinate system and order
+        other, _, _ = write_result(tmp2, objects=False)
+        turn, shift = Rotation.from_euler('zyx', [40, 20, -70], degrees=True).as_matrix(), np.array([1.0, -2.0, 0.5])
+        perm = np.array([3, 0, 7, 5, 1, 6, 2, 4])
+        there = results.TrackingResult.load(other)
+        there.model = objectmodel.ObjectModel((MODEL @ turn.T + shift)[perm], unit='cm')
+        there.R, there.t = there.R @ turn.T, there.t - there.R @ turn.T @ shift
+        there.meta['leds'] = None
+        there.save(other)
+        session = Session(other)
+        session.import_object(Path(tmp) / 'a_object_anatomy.yml')
+        obj = session.import_object(str(Path(tmp) / 'a_object_xyplane.yml'), 'floor')
+        assert len(obj.click_point) == 0 and [r[:3] for r in session.point_table('floor')][0] == ('p0', 0, 0)
+        assert session.scene.systems() == ['camera_system', 'world', 'tracking_leds', 'anat'] and session.pitch == ('rat', 30.0)
+        original = Session(main)  # the head is at the same place in camera_system, so both have to give the same
+        for key, base in ((('object', 'anatomy'), 'camera_system'), (('system', 'anat'), 'world')):
+            a, b = (s.scene.geometry(key, base, 40, axis_length=1.0)[0]['xyz'] for s in (original, session))
+            assert np.abs(a - b).max() < 2e-3, (key, base, a, b)
+        # Clicks made here count more than the imported position
+        session.set_click('floor', 'p0', 3, 0, rig.project_pixels(FLOOR[:1] + 1)[0, 0])
+        assert np.allclose(session.objects['floor'].solution['points'][0], FLOOR[0], atol=0.05)
+        session.set_click('floor', 'p0', 3, 1, rig.project_pixels(FLOOR[:1] + 1)[1, 0])
+        assert np.allclose(session.objects['floor'].solution['points'][0], FLOOR[0] + 1, atol=0.05)
+        session.save()
+        with warnings.catch_warnings():
+            warnings.simplefilter('ignore', bbo_header.GeneratorMismatchWarning)
+            for name in names(tmp2):
+                assert bbo_header.check_header(Path(tmp2) / name, recursive=True), name
+        again = Session(other)
+        assert np.allclose(again.objects['anatomy'].solution['points'], session.objects['anatomy'].solution['points'], atol=1e-4)
+        # What cannot be used
+        assert 'already' in error(session.import_object, Path(tmp) / 'a_object_anatomy.yml')
+        assert 'LEDs' in error(session.import_object, Path(tmp) / 'a_object_leds.yml')
+        session.result.header['dep-hash_calibration'] = 'another'
+        assert 'another calibration' in error(session.import_object, Path(tmp) / 'a_object_xyplane.yml', 'x')
+
+
+def test_tools_in_the_window(screenshots=None):
+    """Dragging clicks, lens, scene list, remembered settings, and picking in the 3d view."""
+    if not HAVE_GUI:
+        print("GUI packages are not installed: skipped")
+        return
+    from PySide6 import QtGui, QtTest
+    from multitrackpy import scene as sc
+    from multitrackpy.gui import view3d
+    from multitrackpy.gui.mainwindow import MainWindow
+    app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+    with tempfile.TemporaryDirectory() as tmp:
+        main, rig, result = write_result(tmp)
+        settings = QtCore.QSettings(str(Path(tmp) / 'settings.ini'), QtCore.QSettings.IniFormat)
+        window = MainWindow(settings)
+        window.show()
+        assert window.open(main) and window.recent_menu.isEnabled()
+        app.processEvents()
+        session, marking, view = window.session, window.marking, window.video_views[0]
+        window.set_frame(40)
+        rng = np.random.default_rng(0)
+        view.set_image(view.frame, rng.integers(0, 255, (1080, 1440), dtype=np.uint8))
+        app.processEvents()
+
+        def mouse(kind, xy, buttons):
+            viewport = view.graphics.viewport()
+            pos = view.graphics.mapFromScene(view.box.mapViewToScene(QtCore.QPointF(*xy)))
+            button = QtCore.Qt.NoButton if kind == QtCore.QEvent.MouseMove else QtCore.Qt.LeftButton
+            app.sendEvent(viewport, QtGui.QMouseEvent(kind, QtCore.QPointF(pos), viewport.mapToGlobal(QtCore.QPointF(pos)),
+                                                      button, buttons, QtCore.Qt.NoModifier))
+            QtTest.QTest.qWait(30)
+
+        def drag(start, end):
+            left, none = QtCore.Qt.LeftButton, QtCore.Qt.NoButton
+            mouse(QtCore.QEvent.MouseMove, start, none)
+            mouse(QtCore.QEvent.MouseButtonPress, start, left)
+            for k in (0.3, 0.6, 1.0):
+                mouse(QtCore.QEvent.MouseMove, np.add(start, np.multiply(np.subtract(end, start), k)), left)
+            visible = view.lens.isVisible()
+            mouse(QtCore.QEvent.MouseButtonRelease, end, left)
+            return visible
+
+        # With real mouse events: a click of the marked object moves, and the image does not
+        marking.select('xyplane', 'p2')
+        marking.mark.setChecked(True)
+        (point,), (start,), _ = (v[:1] for v in session.clicks_in_view('xyplane', 40, 0))
+        before, n_clicks = view.box.viewRange(), len(session.objects['xyplane'].click_point)
+        assert point == 0 and drag(start, start + [80, 60])  # the lens shows meanwhile
+        assert not view.lens.isVisible() and view.box.viewRange() == before and marking.current_point() == 'p0'
+        obj = session.objects['xyplane']
+        moved = obj.click_xy[(obj.click_point == 0) & (obj.click_camera == 0)]
+        assert len(obj.click_point) == n_clicks and np.abs(moved - (start + [80, 60])).max() < 4
+        window.undo()
+        assert np.allclose(session.clicks_in_view('xyplane', 40, 0)[1][0], start)
+        window.undo(redo=True)
+        assert np.abs(session.clicks_in_view('xyplane', 40, 0)[1] - start).max(axis=1).min() > 50
+        window.undo()
+        # Next to it, the image is moved
+        assert not drag(start + [200, 0], start + [260, 0]) and view.box.viewRange() != before
+        # A marked LED, dragged onto a blob
+        window.correcting.mark.setChecked(True)
+        view.fit()
+        blob, widths = session.blobs(40, 0)[0], (window.frame_dock.width(), window.mdi.width())
+        window.correcting.click(40, 0, *(blob + [60, 60]), tolerance=1)
+        app.processEvents()
+        assert 'not enough' in window.frame_text.text()  # a long line, which must not push the views away
+        assert (window.frame_dock.width(), window.mdi.width()) == widths
+        drag(blob + [60, 60], blob + 2)
+        assert np.allclose(session.led_marks(40, 0)[0][1], blob)
+        window.undo(), window.undo()
+        # Lens
+        window.lens_action.setChecked(True)
+        mouse(QtCore.QEvent.MouseMove, (700, 500), QtCore.Qt.NoButton)
+        assert view.lens.isVisible() and not view.lens.pixmap().isNull()
+        view.lens.show_at(view._image, (0, 255), 0.0, 0.0)  # at the corner of the image
+        if screenshots is not None:
+            window.grab().save(str(Path(screenshots) / "7_tools.png"))
+
+        # Scene list: press on an icon and drag down
+        tree, display = window.scene_list, window.display
+        keys = [(sc.SYSTEM, 'camera_system'), (sc.SYSTEM, 'world'), (sc.SYSTEM, 'tracking_leds'), (sc.SYSTEM, 'anat')]
+        window.resizeDocks([window.scene_dock, window.marking_dock], [600, 150], QtCore.Qt.Vertical)
+        app.processEvents()
+        tree.scrollToItem(tree._rows[keys[0]], QtWidgets.QAbstractItemView.PositionAtTop)
+        at = [QtCore.QPoint(tree.columnViewportPosition(2) + 10, tree.visualItemRect(tree._rows[k]).center().y()) for k in keys]
+        assert not any(display.is_shown(k, 'video') for k in keys)
+        QtTest.QTest.mousePress(tree.viewport(), QtCore.Qt.LeftButton, pos=at[0])
+        for pos in at[1:3]:
+            app.sendEvent(tree.viewport(), QtGui.QMouseEvent(
+                QtCore.QEvent.MouseMove, QtCore.QPointF(pos), tree.viewport().mapToGlobal(QtCore.QPointF(pos)),
+                QtCore.Qt.NoButton, QtCore.Qt.LeftButton, QtCore.Qt.NoModifier))
+        QtTest.QTest.mouseRelease(tree.viewport(), QtCore.Qt.LeftButton, pos=at[2])
+        assert [display.is_shown(k, 'video') for k in keys] == [True, True, True, False]
+        QtTest.QTest.mouseClick(tree.viewport(), QtCore.Qt.LeftButton, pos=at[0])
+        assert [display.is_shown(k, 'video') for k in keys] == [False, True, True, False]
+
+        # Import and removal through the panel
+        assert not marking.import_object(Path(tmp) / 'a_object_xyplane.yml') and 'already' in marking.info.text()
+        assert marking.import_object(Path(tmp) / 'a_object_xyplane.yml', 'copy') and marking.current_object() == 'copy'
+        assert (sc.OBJECT, 'copy') in tree._rows and 'imported' in marking.info.text()
+        marking.remove_object()  # has no files: no question
+        assert (sc.OBJECT, 'copy') not in tree._rows and marking.current_object() is not None
+        session.modified.clear()
+
+        # Picking in the 3d view
+        if view3d.available() is None:
+            import pyvista as pv
+            view_3d = window.views_3d[0]
+            view_3d.plotter.close()
+            view_3d.plotter = pv.Plotter(off_screen=True, window_size=(900, 700))
+            view_3d._drawn, view_3d._first = {}, True
+            display.set_shown((sc.OBJECT_TRAJECTORY, 'leds'), '3d', True)
+            view_3d.plotter.screenshot(None, return_img=True)
+            base = view_3d.base.currentText()
+            xyz = session.scene.geometry((sc.OBJECT, 'xyplane'), base, 40)[0]['xyz']
+            renderer = view_3d.plotter.renderer
+            for k, (x, y) in enumerate(view_3d._on_screen(xyz)):  # the same as VTK itself
+                renderer.SetWorldPoint(*xyz[k], 1.0)
+                renderer.WorldToDisplay()
+                assert np.allclose(renderer.GetDisplayPoint()[:2], (x * 900, (1 - y) * 700), atol=1)
+                assert view_3d.pick(x + 0.003, y) == ('point', 'xyplane', f'p{k}')
+            path = session.scene.geometry((sc.OBJECT_TRAJECTORY, 'leds'), base, 40)[0]
+            found = [view_3d.pick(x, y, 0.002) for x, y in view_3d._on_screen(path['xyz'][20:30])]
+            frames = [f[1] for f in found if f is not None and f[0] == 'frame']
+            assert len(frames) >= 5 and len(set(frames) & set(range(20, 30))) >= 5
+            assert view_3d.pick(0.01, 0.01) is None
+            view_3d.pointPicked.emit('xyplane', 'p3')
+            assert marking.current_point() == 'p3'
+            view_3d.pointPicked.emit('leds', 'led4')
+            assert window.correcting.current_led() == 'led4'
+            view_3d.framePicked.emit(55)
+            assert window.fridx == 55
+
+        # Settings: the arrangement of the views is there again
+        window.video_views[3].parent().close()
+        app.processEvents()
+        sub = window.mdi.subWindowList(QtWidgets.QMdiArea.CreationOrder)[0]
+        sub.setGeometry(30, 20, 400, 300)
+
+        def relative(window):  # the window itself is restored smaller if it does not fit on the screen
+            r, area = window.mdi.subWindowList(QtWidgets.QMdiArea.CreationOrder)[0].geometry(), window.mdi.viewport().rect()
+            return np.array([r.x() / area.width(), r.y() / area.height(), r.width() / area.width(), r.height() / area.height()])
+
+        arranged = relative(window)
+        n_views = len(window.mdi.subWindowList())
+        window.close()
+        app.processEvents()
+        settings.sync()
+        window = MainWindow(QtCore.QSettings(str(Path(tmp) / 'settings.ini'), QtCore.QSettings.IniFormat))
+        window.show()
+        assert window.lens_action.isChecked() and window._recent() == [str(main)]
+        assert window.open(window._recent()[0])
+        app.processEvents()
+        assert [v.i_cam for v in window.video_views] == [0, 1, 2] and len(window.mdi.subWindowList()) == n_views == 4
+        assert np.abs(relative(window) - arranged).max() < 0.01, (relative(window), arranged, window.size())
+        assert window.video_views[0].lens_on
+        # Settings that cannot be read do not keep a result from opening
+        window.settings.setValue('views_4', 'nonsense'), window.settings.setValue('recent', '3')
+        window.session.modified.clear()
+        window.settings, kept = None, window.settings
+        window.close_session()
+        window.settings = kept
+        assert window._recent() == [] and window.open(main) and len(window.video_views) == 4
+        window.close()
+        app.processEvents()
+
+
 if __name__ == '__main__':
     for name, fun in list(globals().items()):
         if name.startswith('test_'):

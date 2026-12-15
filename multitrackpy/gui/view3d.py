@@ -4,7 +4,7 @@ from PySide6 import QtCore, QtWidgets
 
 from multitrackpy.gui.display import AXIS_COLORS, VIEW_3D
 from multitrackpy.naming import CAMERA_SYSTEM, WORLD
-from multitrackpy.scene import CAMERAS
+from multitrackpy.scene import CAMERAS, OBJECT
 
 
 def available():
@@ -32,10 +32,13 @@ def _polyline_segments(xyz):
 
 class View3D(QtWidgets.QWidget):
     closed = QtCore.Signal(object)  # this view
+    framePicked = QtCore.Signal(int)  # a trajectory was clicked: the frame there
+    pointPicked = QtCore.Signal(str, str)  # a point of an object was clicked: object, point
 
     def __init__(self, session, display, parent=None):
         super().__init__(parent)
         self._closed = False
+        self._shown, self._pressed = [], None  # what can be picked; where the mouse was pressed
         from pyvistaqt import QtInteractor
         self.session, self.display = session, display
         self.fridx = 0
@@ -67,6 +70,55 @@ class View3D(QtWidgets.QWidget):
         layout.addLayout(bar)
         layout.addWidget(self.plotter.interactor, 1)
         display.changed.connect(self._on_display)
+        self.plotter.interactor.installEventFilter(self)
+
+    # -----------------------------------------------------------------------------------------------------------------
+    def eventFilter(self, watched, event):
+        """A left click without dragging picks; everything goes on to VTK, which turns the view."""
+        kind = event.type()
+        if kind == QtCore.QEvent.MouseButtonPress:
+            self._pressed = event.position() if event.button() == QtCore.Qt.LeftButton else None
+        elif kind == QtCore.QEvent.MouseButtonRelease and self._pressed is not None and not self._closed:
+            pos, moved = event.position(), event.position() - self._pressed
+            self._pressed = None
+            if event.button() == QtCore.Qt.LeftButton and abs(moved.x()) + abs(moved.y()) < 4:
+                found = self.pick(pos.x() / max(watched.width(), 1), pos.y() / max(watched.height(), 1),
+                                  12 / max(watched.height(), 1))
+                if found is not None:
+                    # Not from within the event: what follows draws this view again
+                    signal = self.framePicked if found[0] == 'frame' else self.pointPicked
+                    QtCore.QTimer.singleShot(0, self, lambda: signal.emit(*found[1:]))
+        return super().eventFilter(watched, event)
+
+    def _on_screen(self, xyz):
+        """Points (n, 3) of the scene -> position in the view (n, 2): (0, 0) is its upper left corner, (1, 1) the
+        lower right one. NaN for points behind the camera."""
+        renderer = self.plotter.renderer
+        vtk_matrix = self.plotter.camera.GetCompositeProjectionTransformMatrix(renderer.GetTiledAspectRatio(), -1, 1)
+        matrix = np.array([[vtk_matrix.GetElement(i, j) for j in range(4)] for i in range(4)])
+        p = np.concatenate((xyz, np.ones((len(xyz), 1))), axis=1) @ matrix.T
+        with np.errstate(divide='ignore', invalid='ignore'):
+            ndc = np.where(p[:, 3:] > 0, p[:, :2] / p[:, 3:], np.nan)
+        return np.stack(((ndc[:, 0] + 1) / 2, (1 - ndc[:, 1]) / 2), axis=1)
+
+    def pick(self, x, y, tolerance=0.02):
+        """What is shown at a position of the view (parts of its width and height, from the upper left): ('point',
+        object, point), else ('frame', frame) of a trajectory, else None. tolerance: part of the height."""
+        width, height = self.plotter.window_size
+        best = {'point': (tolerance, None), 'frame': (tolerance, None)}
+        for (what, name), prim in self._shown:
+            if what == OBJECT and prim['kind'] == 'points':
+                kind, values = 'point', [(name, str(label)) for label in prim['labels']]
+            elif prim['kind'] == 'polyline':
+                kind, values = 'frame', [(int(fridx),) for fridx in prim['fridx']]
+            else:
+                continue
+            at = self._on_screen(np.asarray(prim['xyz'], dtype=float))
+            distance = np.hypot((at[:, 0] - x) * width / height, at[:, 1] - y)
+            if np.any(np.isfinite(distance)) and np.nanmin(distance) < best[kind][0]:
+                k = int(np.nanargmin(distance))
+                best[kind] = float(distance[k]), (kind, *values[k])
+        return best['point'][1] or best['frame'][1]
 
     def _fill_base(self):
         systems = self.session.scene.systems()
@@ -100,7 +152,7 @@ class View3D(QtWidgets.QWidget):
     # -----------------------------------------------------------------------------------------------------------------
     def update_scene(self):
         base = self.base.currentText() or CAMERA_SYSTEM
-        wanted = {}
+        wanted, self._shown = {}, []
         for item in self.session.scene.items():
             if not self.display.is_shown(item.key, VIEW_3D):
                 continue
@@ -108,6 +160,7 @@ class View3D(QtWidgets.QWidget):
             color = self.display.color(item.key)
             for i, prim in enumerate(primitives):
                 wanted[f"{item.key[0]}/{item.key[1]}/{i}"] = (prim, color, (stamp, base))
+                self._shown.append((item.key, prim))
         for name in [n for n in self._drawn if n.split('#')[0] not in wanted]:
             self.plotter.remove_actor(name, render=False)
             del self._drawn[name]

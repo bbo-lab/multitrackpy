@@ -13,10 +13,12 @@ Status: plan with the decisions of 2026-12-15. Implemented:
   offset), marking tool (left click sets the selected point, right click removes a click), rays of the other
   clicks of a point in all views (for points on the tracked object also from other frames, through the poses),
   table of points with views and errors, undo, saving, question before closing with unsaved changes;
-- correction (`corrections.py`, `apply_corrections.py`, `gui/correcting.py`, `tests/test_corrections.py`).
+- correction (`corrections.py`, `apply_corrections.py`, `gui/correcting.py`, `tests/test_corrections.py`);
+- dragging clicks, lens, import of objects, removing objects and points, redo, dragging over the icons of the scene
+  list, settings per computer (window, views, last results), picking in 3d.
 
-Not yet: dragging clicks, zoom lens, import of objects, removing objects and points, redo, settings
-per computer, picking in 3d, levels and gamma beyond presets, meshes.
+Not yet: asking for files that are not found, "view from camera" in 3d, playing, nudging clicks with keys, levels
+and gamma beyond presets, meshes, rectangles and regions, opening a recording without poses.
 
 ## Purpose
 
@@ -298,8 +300,10 @@ PREFIX_transformation_FROM_to_TO.yml    from, to, time; fixed: R, t, rule, made_
 - Files of versions before 3.0 (`PREFIX_model.yml`, `PREFIX_poses.*`) are not read.
 
 Using an object of another result (the xy plane of the same calibration, the anatomy of the same animal and head
-stage) is "import object": it copies the object's files to the current result and solves it there, for `tracking_leds`
-after checking that the object models agree.
+stage) is "import object". It takes over the solved positions (`given` in the object file, with the file they are
+from), not the clicks: those belong to the frames, and for `tracking_leds` to the poses, of the other recording.
+Points that are clicked in this recording get their position from these clicks instead. Objects in `camera_system`
+need the same calibration (hash); for `tracking_leds` the object models have to fit, and positions are converted.
 
 ## Correcting poses
 
@@ -382,8 +386,8 @@ correction are independent of each other.
 |---|---|---|
 | Core for objects | clicks → points, coordinate systems, object files | done |
 | Viewer | open a result, MDI video views with overlays, 3d view, timeline, navigation | done; 3d view to be checked on a real display |
-| Scene list | list with display icons, base coordinate system, objects / trajectories / coordinate systems in 3d and projected into the videos, cameras (positions, fields of view) | done; dragging over several icons is missing |
-| Marking | tool, objects dock, epipolar lines, errors, undo, saving; kinds `xyplane` and `anatomy` (with the pitch offset dialog); dynamic objects; import of objects | done, except: dragging clicks, zoom lens, import, removing objects |
+| Scene list | list with display icons, base coordinate system, objects / trajectories / coordinate systems in 3d and projected into the videos, cameras (positions, fields of view) | done |
+| Marking | tool, objects dock, epipolar lines, errors, undo, saving; kinds `xyplane` and `anatomy` (with the pitch offset dialog); dynamic objects; import of objects | done |
 | Correction | candidates, marking LEDs, solving, `corrections.py`, tracking again around corrections | done |
 | Further markings | rectangles / screens, regions, meshes; opening a recording without poses | marking |
 

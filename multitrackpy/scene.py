@@ -87,6 +87,11 @@ class Scene:
     def remove_object(self, name):
         self.objects.pop(name, None)
 
+    def order_objects(self, names):
+        """Puts the objects into this order (it is the one of the scene list and of the colours)."""
+        order = [n for n in names if n in self.objects]
+        self.objects = {n: self.objects[n] for n in order + [n for n in self.objects if n not in order]}
+
     def set_transformation(self, tr, target=None):
         """Sets a fixed transformation; tr None removes the one into `target`."""
         self._chains = {}
