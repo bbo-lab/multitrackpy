@@ -37,6 +37,9 @@ from multitrackpy.pose import noncollinear_triples, register_points
 
 logger = logging.getLogger(__name__)
 
+OBJECT_FORMAT = 'multitrackpy-object'  # file format shared with markedobjects.py
+KIND_LEDS = 'leds'
+
 
 @dataclass
 class ObjectModel:
@@ -56,23 +59,37 @@ class ObjectModel:
         return self.space_coords.shape[0]
 
     def to_dict(self):
+        """The model as it is stored: in the format of marked objects (markedobjects.py), because the LEDs are an
+        object like those, a set of named points that is fixed in time in the coordinate system tracking_leds (which
+        they define). It is only found in another way, and has struts in addition."""
+        names = [str(name) for name in self.led_names]
+        if len(set(names)) != len(names):
+            raise ValueError(f"LED names have to be unique: {names}")
         return {
-            'format': 'multitrackpy-objectmodel',
+            'format': OBJECT_FORMAT,
             'version': 1,
+            'name': 'leds',
+            'kind': KIND_LEDS,
+            'coordinate_system': 'tracking_leds',
+            'time': 'fixed',
             'unit': self.unit,
-            'led_names': list(self.led_names),
+            'point_names': names,
+            'points': {name: {'coords': [float(v) for v in row]} for name, row in zip(names, self.space_coords)},
             'struts': None if self.struts is None else [[int(i) for i in s] for s in self.struts],
-            'space_coords': [[float(v) for v in row] for row in self.space_coords],
             'info': textio.to_builtin(self.info),
         }
 
     @staticmethod
     def from_dict(data):
-        if 'space_coords' not in data:
-            raise ValueError("Object model does not contain space_coords")
-        return ObjectModel(space_coords=np.asarray(data['space_coords'], dtype=float),
-                           struts=data.get('struts'), led_names=data.get('led_names'), unit=data.get('unit'),
-                           info=data.get('info') or {})
+        if 'space_coords' in data:  # files of multitrackpy up to 2.1 (format multitrackpy-objectmodel)
+            coords, names = data['space_coords'], data.get('led_names')
+        elif data.get('format') == OBJECT_FORMAT and data.get('kind') == KIND_LEDS:
+            names = [str(name) for name in data['point_names']]
+            coords = [data['points'][name]['coords'] for name in names]
+        else:
+            raise ValueError("This is not an object model (LED positions)")
+        return ObjectModel(space_coords=np.asarray(coords, dtype=float), struts=data.get('struts'),
+                           led_names=names, unit=data.get('unit'), info=data.get('info') or {})
 
     def save(self, filename, header=None):
         """header: entries of a comment header (see provenance.py) that is written before the model."""

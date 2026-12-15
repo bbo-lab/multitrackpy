@@ -110,7 +110,7 @@ were moved. What is not found is asked for once and remembered per computer (not
 - **MDI area** (`QMdiArea`): one subwindow per camera video and one (or more) 3d views. Tile, cascade, maximize,
   close and reopen from a "Views" menu; the arrangement is remembered. A second subwindow of the same camera is
   allowed (overview and zoom on the head).
-- **Docks**: objects (left), frame and coordinate systems (right), timeline (bottom).
+- **Docks**: scene list with properties (left), frame information (right), timeline (bottom).
 - One **current frame index** (`fridx`) for all views. Each camera view shows the frame of its video that belongs
   to it (frame map: offsets or frame times).
 
@@ -125,8 +125,8 @@ were moved. What is not found is asked for once and remembered per computer (not
   - the alternative poses of an ambiguous frame,
   - the clicks of the marked objects, with the line to their solved point projected back (the error of the click),
   - the epipolar line of the point that is being marked, from the views where it is already clicked,
-  - everything that is selected for projection in the content tree of the 3d view (objects, trajectories,
-    coordinate systems, see below),
+  - everything whose "video" icon is on in the scene list (objects, trajectories, coordinate systems, see
+    below), projected with the calibration,
   - a 3d model (mesh) projected into the image, if one is loaded and placed.
 - Pixel position and value under the cursor in the status bar.
 
@@ -136,25 +136,59 @@ were moved. What is not found is asked for once and remembered per computer (not
   (`camera_system`, `world`, `tracking_leds`, `anat`). The scene is drawn in it, with ticks in calibration units.
   `world` is what users will mostly want (z up); with `tracking_leds` or `anat` as base, the head stands still and
   the room moves around it. A system that is not defined yet (no xy plane, no anatomy) cannot be chosen.
-- **Content**: selectable from a tree with check boxes, per 3d view. Everything is converted into the base system
-  through the chain of transformations, per frame where a dynamic one is involved.
-
-  | Content | Shown as |
-  |---|---|
-  | any object, at the current frame | its points with names; LEDs with struts; an `xyplane` as a semitransparent rectangle (around its points, with a margin); cameras as frustums |
-  | the trajectory of any object | lines through the positions of its points over time (decimated; coloured by time or status) |
-  | any coordinate system | three axes from its origin, red, green, blue for x, y, z, with its name |
-  | the trajectory of the origin of any coordinate system | a line (e.g. origin of `anat` in `world`: the path of the head) |
-
-  "Object" here includes what is not marked: the LEDs (object model, in `tracking_leds`) and the cameras (in
-  `camera_system`). A trajectory only exists where something moves in the base system: a fixed object in
-  `tracking_leds` has one in `world`, an object fixed in `camera_system` has none in `world`.
-- **Projection into the videos**: one switch per content entry ("also in videos"). The same content is then drawn
-  into every video view by projecting it with the calibration: points, trajectories, the rectangle of the xy
-  plane, axes of coordinate systems. So a selection is made once and seen in 3d and in all cameras.
+- **Content**: chosen in the scene list (next section). Everything is converted into the base system through the
+  chain of transformations, per frame where a dynamic one is involved.
 - Trajectories take a range: everything, or a window around the current frame (e.g. ± 2 s).
 - Orbit, pan, zoom; "view from camera N"; "centre on object".
 - Picking: clicking a trajectory point jumps to its frame; clicking a marked point selects it.
+
+### Scene list: what is shown where
+
+The left dock, in the manner of the object list (outliner) of Blender: one row per thing that can be shown, with
+its name on the left and small toggle icons on the right that say where it is displayed.
+
+```
+Scene                                   3d   video
+v Objects
+    leds                                 o     o      point icon: the object at the current frame
+      trajectory                         o     .      (child row: its trajectory)
+    xyplane                              o     o
+    anatomy                              o     .
+      trajectory                         .     .
+    target                               o     o
+      trajectory                         o     o
+v Coordinate systems
+    camera_system                        .     .      axes icon: three axes, red green blue for x y z
+    world                                o     o
+    tracking_leds                        o     .
+      origin trajectory                  .     .
+    anat                                 o     o
+      origin trajectory                  o     .
+v Cameras
+    positions                            o     -
+    fields of view                       .     -
+```
+
+- **Two icons per row**: shown in the 3d views, and projected into the videos. Clicking toggles; dragging down a
+  column toggles several rows, as in Blender. The icon of a group row switches all rows below it.
+- **Rows**
+  - *Objects*: every object of the result. The LEDs are one of them (see "Marked objects"); marked objects
+    follow. Shown as points with names; LEDs with their struts; an `xyplane` as a semitransparent rectangle
+    around its points, with a margin.
+  - *Trajectory* (child row of an object): lines through the positions of its points over time, decimated,
+    coloured by time or status. Only where the object moves in the base system: a fixed object in `tracking_leds`
+    has a trajectory in `world`, an object fixed in `camera_system` has none there.
+  - *Coordinate systems*: three axes from the origin, red, green, blue for x, y, z, with the name.
+  - *Origin trajectory* (child row of a coordinate system): e.g. the origin of `anat` in `world` is the path of
+    the head.
+  - *Cameras*: a special case, not an object with points. Two rows, switchable separately: **positions** (a
+    marker with the camera number and its viewing direction) and **fields of view** (the viewing pyramid of each
+    camera, semitransparent, cut off at a chosen distance or at the xy plane). No projection into the videos.
+- Selecting a row shows its properties below the list (colour, size, range of the trajectory; for marked objects
+  the points with their views and errors, and the tools to mark). Rows of things that are not defined yet (no xy
+  plane: no `world`) are greyed out.
+- The toggles apply to all 3d views and all video views. If different views should show different content, this
+  becomes a setting per view later; the list stays the same.
 
 ### Timeline
 
@@ -165,7 +199,12 @@ were moved. What is not found is asked for once and remembered per computer (not
 
 ## Marked objects
 
-A marked object is a set of named points. On creation, the user says
+An object is a set of named points in a coordinate system. The **LEDs are an object like any other**: fixed in
+time, in `tracking_leds` (which they define), only found by tracking instead of by clicks. The model file
+`PREFIX_model.yml` is therefore written in the same format as marked objects (kind `leds`, no marks table, struts
+in addition), and everything that lists, shows or reads objects treats it the same way.
+
+A marked object is created by the user, who says
 
 - its **name**,
 - the **coordinate system** it lives in: `camera_system` or `tracking_leds`,
@@ -311,7 +350,7 @@ correction are independent of each other.
 |---|---|---|
 | Core for objects | clicks → points, coordinate systems, object files | done |
 | Viewer | open a result, MDI video views with overlays, 3d view, timeline, navigation | – |
-| Content and systems | content tree, base coordinate system, objects / trajectories / coordinate systems in 3d and projected into the videos | viewer |
+| Scene list | list with display icons, base coordinate system, objects / trajectories / coordinate systems in 3d and projected into the videos, cameras (positions, fields of view) | viewer |
 | Marking | tool, objects dock, epipolar lines, errors, undo, saving; kinds `xyplane` and `anatomy` (with the pitch offset dialog); dynamic objects; import of objects | viewer |
 | Correction | candidates, marking LEDs, solving, `corrections.py`, tracking again around corrections | viewer |
 | Further markings | rectangles / screens, regions, meshes; opening a recording without poses | marking |

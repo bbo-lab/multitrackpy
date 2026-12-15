@@ -237,6 +237,8 @@ z: down. See `multitrackpy/objectmodel.py` for the rules used if struts have equ
 found.
 
 To supply a model, write a yml file with `space_coords: [[x, y, z], ...]` (in calibration units). It is used as is.
+(The model files that multitrackpy writes store the LEDs as named `points`, in the format of marked objects, see
+`multitrackpy/markedobjects.py`; both forms are read.)
 
 # Code structure
 

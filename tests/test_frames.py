@@ -284,6 +284,22 @@ def test_marked_objects_and_their_files():
                 assert np.allclose(stored.R, obj.transformation().R, atol=1e-9)
                 assert np.allclose(stored.t, obj.transformation().t, atol=1e-5)
                 assert np.allclose(loaded.transformation().R, stored.R, atol=1e-3)
+            stored = mo.read_points(file)
+            assert (stored['kind'], stored['coordinate_system'], stored['dynamic']) == (obj.kind, obj.coordinate_system, obj.dynamic)
+            assert np.allclose(stored['points'], obj.solution['points'], atol=1e-4, equal_nan=True)
+        # The LEDs are an object in the same format: fixed points in tracking_leds, found by tracking
+        result.model.save(tmp / 'repo' / 'a_model.yml')
+        leds = mo.read_points(tmp / 'repo' / 'a_model.yml')
+        assert (leds['kind'], leds['coordinate_system'], leds['dynamic'], leds['unit']) == ('leds', 'tracking_leds', False, 'cm')
+        assert leds['point_names'] == result.model.led_names and np.allclose(leds['points'], MODEL)
+        again = objectmodel.ObjectModel.load(tmp / 'repo' / 'a_model.yml')
+        assert np.allclose(again.space_coords, MODEL) and again.led_names == result.model.led_names
+        assert results.TrackingResult.load(tmp / 'repo' / 'a_poses.yml').model.n_leds == len(MODEL)
+        # Model files of earlier versions, and hand written ones, are still read
+        old = objectmodel.ObjectModel.from_dict({'format': 'multitrackpy-objectmodel', 'space_coords': MODEL.tolist(),
+                                                 'led_names': [f'l{i}' for i in range(len(MODEL))]})
+        assert np.allclose(old.space_coords, MODEL) and old.led_names[1] == 'l1'
+        assert objectmodel.ObjectModel.from_dict({'space_coords': MODEL.tolist()}).n_leds == len(MODEL)
         table = np.loadtxt(tmp / 'repo' / 'a_object_target_points.csv', comments='#', skiprows=0, dtype=str, delimiter='\t')
         assert table[0].tolist() == ['fridx', 'point', 'x', 'y', 'z', 'n_views', 'pixel_error'] and len(table) == 5
     for bad in ('a b', 'a/b', ''):

@@ -16,6 +16,10 @@ Two kinds of object additionally define a coordinate system, as a fixed transfor
 Points are always stored in the system they were marked in, never in world or anat: those two depend on rules and
 manual adjustment, and can change without any click changing.
 
+The LEDs themselves are such an object, too: named points, fixed in time, in tracking_leds. They are only found by
+tracking instead of by clicks. The object model (PREFIX_model.yml, objectmodel.py) is therefore stored in the same
+format, as an object of kind 'leds' without marks table, and read_points() reads both.
+
 Files, next to the poses (PREFIX_poses.yml) and moved together with them:
 
     PREFIX_object_NAME.yml          the object: system, points, transformation; refers to the tables
@@ -303,6 +307,38 @@ class MarkedObject:
             obj.click_fridx, obj.click_camera = tab['fridx'].astype(np.int64), tab['camera'].astype(int)
             obj.click_xy = np.stack((tab['x'], tab['y']), axis=1)
         return obj
+
+
+def read_points(filename):
+    """The points of any object file as they are stored, without solving anything: marked objects, and the LEDs
+    (PREFIX_model.yml), which are an object of kind 'leds' in tracking_leds that was found by tracking instead of
+    marking.
+
+    Returns a dict: name, kind, coordinate_system, dynamic, unit, point_names, and
+        fixed objects:   points (n_points, 3), NaN for points that are not solved
+        dynamic objects: fridx (k,) and points (k, n_points, 3), NaN where a point has no position
+    """
+    filename = Path(filename)
+    info = textio.read_yaml(filename)
+    if info.get('format') != FORMAT:
+        raise ValueError(f"{filename} does not describe a multitrackpy object")
+    names = [str(name) for name in info.get('point_names') or []]
+    out = {'name': info.get('name'), 'kind': info.get('kind', KIND_POINTS), 'unit': info.get('unit'),
+           'coordinate_system': info['coordinate_system'], 'dynamic': info.get('time') == 'dynamic',
+           'point_names': names}
+    if out['dynamic']:
+        tab = textio.read_table(filename.with_name(info['files']['points']), text_columns=('point',))
+        out['fridx'] = np.unique(tab['fridx'].astype(np.int64))
+        out['points'] = np.full((len(out['fridx']), len(names), 3), np.nan)
+        if len(out['fridx']):
+            i_frame = np.searchsorted(out['fridx'], tab['fridx'].astype(np.int64))
+            i_point = np.array([names.index(name) for name in tab['point']])
+            out['points'][i_frame, i_point] = np.stack((tab['x'], tab['y'], tab['z']), axis=1)
+    else:
+        stored = info.get('points') or {}
+        out['points'] = np.array([(stored.get(name) or {}).get('coords') or [np.nan] * 3 for name in names],
+                                 dtype=float).reshape(len(names), 3)
+    return out
 
 
 def stored_transformation(filename):
