@@ -71,14 +71,14 @@ def write_result(folder, n_frames=120, objects=True):
 
 
 def test_session_opens_a_result():
-    from multitrackpy.gui.session import Session  # no Qt in there
+    from multitrackpy.session import Session  # no Qt in there
     with tempfile.TemporaryDirectory() as tmp:
         main, rig, result = write_result(tmp)
         for file in (main, main.with_suffix('.csv'), naming.object_file(main.parent / 'a', 'anatomy')):
             session = Session(file)  # any file of the result
             assert session.tracking_file == main and session.prefix == main.parent / 'a'
         assert session.n_cams == 4 and session.video_found == [False] * 4 and len(session.notes) == 1
-        assert sorted(session.objects) == ['anatomy', 'xyplane']
+        assert sorted(session.marking.objects) == ['anatomy', 'xyplane']
         assert session.scene.systems() == ['camera_system', 'world', 'tracking_leds', 'anat']
         assert session.frame_range() == (0, 399)  # the detections know the length of the videos
         assert session.camera_frame(17, 2) == 17 and session.camera_frame(4000, 0) == -1
@@ -104,88 +104,88 @@ def test_marking_in_a_session():
     """What the marking tools of the GUI do, without the GUI."""
     from bbo import header as bbo_header
     from multitrackpy import scene as sc
-    from multitrackpy.gui.session import Session
+    from multitrackpy.session import Session
     with tempfile.TemporaryDirectory() as tmp:
         main, rig, result = write_result(tmp, objects=False)
         session = Session(main)
-        assert session.objects == {} and session.scene.systems() == ['camera_system', 'tracking_leds']
+        assert session.marking.objects == {} and session.scene.systems() == ['camera_system', 'tracking_leds']
         assert session.undo() is None and session.save() == []
-        assert 'xyplane' in session.system_problem('world')
+        assert 'xyplane' in session.marking.system_problem('world')
 
         def pixel(point, i_cam):
             return rig.project_pixels(np.asarray(point, dtype=float)[None])[i_cam, 0]
 
         # An xy plane: world appears with the third point
-        plane = session.add_object('floor', kind=mo.KIND_XYPLANE)
+        plane = session.marking.add_object('floor', kind=mo.KIND_XYPLANE)
         assert plane.point_names == [] and session.modified == {'floor'}
         for i, p in enumerate(FLOOR[:3]):
             for i_cam in (0, 1, 3):
-                session.set_click('floor', f'p{i}', 5 * i, i_cam, pixel(p, i_cam))
+                session.marking.set_click('floor', f'p{i}', 5 * i, i_cam, pixel(p, i_cam))
             assert ('world' in session.scene.systems()) == (i == 2)
-        assert 'world' in session.modified and session.system_problem('world') is None
-        rows = session.point_table('floor')
+        assert 'world' in session.modified and session.marking.system_problem('world') is None
+        rows = session.marking.point_table('floor')
         assert [r[:3] for r in rows] == [('p0', 3, 3), ('p1', 3, 3), ('p2', 3, 3)] and all(r[3] < 0.01 and r[4] for r in rows)
         to_world = session.scene.fixed['world']
         assert np.allclose(to_world.apply(FLOOR[:3]), [[0, 0, 0], [16, 0, 0], [16, 16, 0]], atol=1e-3)
         # Clicks on something fixed in camera_system show in every frame of their camera
-        points, xy, errors = session.clicks_in_view('floor', 77, 1)
+        points, xy, errors = session.marking.clicks_in_view('floor', 77, 1)
         assert points.tolist() == [0, 1, 2] and np.allclose(xy[2], pixel(FLOOR[2], 1)) and np.all(errors < 0.01)
-        assert len(session.clicks_in_view('floor', 77, 2)[0]) == 0
-        assert session.click_at('floor', 77, 1, pixel(FLOOR[1], 1) + 3, 8) == ('p1', 5)
-        assert session.click_at('floor', 77, 1, pixel(FLOOR[1], 1) + 30, 8) is None
+        assert len(session.marking.clicks_in_view('floor', 77, 2)[0]) == 0
+        assert session.marking.click_at('floor', 77, 1, pixel(FLOOR[1], 1) + 3, 8) == ('p1', 5)
+        assert session.marking.click_at('floor', 77, 1, pixel(FLOOR[1], 1) + 30, 8) is None
         # A fourth point: after one click, its ray shows where it is in the other views
-        session.add_point('floor', 'p3')
-        assert session.epipolar_lines('floor', 'p3', 0) == []
-        session.set_click('floor', 'p3', 0, 0, pixel(FLOOR[3], 0))
-        (camera, ray), = session.epipolar_lines('floor', 'p3', 50)
+        session.marking.add_point('floor', 'p3')
+        assert session.marking.epipolar_lines('floor', 'p3', 0) == []
+        session.marking.set_click('floor', 'p3', 0, 0, pixel(FLOOR[3], 0))
+        (camera, ray), = session.marking.epipolar_lines('floor', 'p3', 50)
         line = sc.project(rig, 2, ray)
         assert camera == 0 and np.linalg.norm(line - pixel(FLOOR[3], 2), axis=1).min() < 15
-        row = session.point_table('floor')[3]  # one click: not solved, so no click is used yet
+        row = session.marking.point_table('floor')[3]  # one click: not solved, so no click is used yet
         assert row[:3] == ('p3', 1, 0) and np.isnan(row[3]) and not row[4]
         # Undo, step by step; removing a click
-        assert session.undo() == 'floor' and session.point_table('floor')[3][1] == 0
+        assert session.undo() == 'floor' and session.marking.point_table('floor')[3][1] == 0
         assert session.undo() == 'floor' and plane.point_names == ['p0', 'p1', 'p2']
-        session.remove_click('floor', 'p2', i_cam=0)
-        session.remove_click('floor', 'p2', i_cam=1)
-        assert 'world' not in session.scene.systems() and 'first two' not in session.system_problem('world')
+        session.marking.remove_click('floor', 'p2', i_cam=0)
+        session.marking.remove_click('floor', 'p2', i_cam=1)
+        assert 'world' not in session.scene.systems() and 'first two' not in session.marking.system_problem('world')
         assert session.scene.geometry(('object', 'leds'), 'world', 20) == []
         session.undo(), session.undo()
         assert 'world' in session.scene.systems() and len(plane.click_point) == 9
         for bad in (('floor',), ('a b',), ('leds',)):
             try:
-                session.add_object(*bad)
+                session.marking.add_object(*bad)
                 raise AssertionError(bad)
             except ValueError:
                 pass
         try:
-            session.add_point('floor', 'p 9')
+            session.marking.add_point('floor', 'p 9')
             raise AssertionError("no error for a point name with a space")
         except ValueError:
             pass
 
         # Anatomy, marked on the moving head at several frames; anat appears with eyes and nose
-        anatomy = session.add_object('head', 'tracking_leds', kind=mo.KIND_ANATOMY)
+        anatomy = session.marking.add_object('head', 'tracking_leds', kind=mo.KIND_ANATOMY)
         assert anatomy.point_names == ['eye_left', 'eye_right', 'nose'] and 'anat' not in session.scene.systems()
         for name, x in ANATOMY.items():
             for fridx in (10, 40, 90):
                 for i_cam in (fridx % 4, (fridx + 2) % 4):
-                    session.set_click('head', name, fridx, i_cam, pixel(result.R[fridx] @ x + result.t[fridx], i_cam))
+                    session.marking.set_click('head', name, fridx, i_cam, pixel(result.R[fridx] @ x + result.t[fridx], i_cam))
         assert session.scene.systems() == ['camera_system', 'world', 'tracking_leds', 'anat']
         assert np.abs(anatomy.solution['points'] - np.array(list(ANATOMY.values()))).max() < 1e-3
-        assert len(session.clicks_in_view('head', 40, 0)[0]) == 3 and len(session.clicks_in_view('head', 41, 0)[0]) == 0
+        assert len(session.marking.clicks_in_view('head', 40, 0)[0]) == 3 and len(session.marking.clicks_in_view('head', 41, 0)[0]) == 0
         # Rays of clicks at other frames move with the head: at frame 60 they pass through the nose
         nose_now = result.R[60] @ ANATOMY['nose'] + result.t[60]
-        lines = session.epipolar_lines('head', 'nose', 60)
+        lines = session.marking.epipolar_lines('head', 'nose', 60)
         assert len(lines) == 6 and all(np.linalg.norm(ray - nose_now, axis=1).min() < 3 for _, ray in lines)
-        assert session.epipolar_lines('head', 'nose', 7) == []  # no pose at this frame
+        assert session.marking.epipolar_lines('head', 'nose', 7) == []  # no pose at this frame
         # Pitch offset: belongs to the transformation
         flat = session.scene.fixed['anat'].apply(ANATOMY['nose'])
-        assert abs(flat[2]) < 1e-3 and session.pitch == ('none', 0.0)
-        session.set_pitch('rat')
+        assert abs(flat[2]) < 1e-3 and session.marking.pitch == ('none', 0.0)
+        session.marking.set_pitch('rat')
         pitched = session.scene.fixed['anat'].apply(ANATOMY['nose'])
         assert np.isclose(np.rad2deg(np.arctan2(-pitched[2], pitched[0])), 30, atol=0.01)
         try:
-            session.set_pitch('custom')
+            session.marking.set_pitch('custom')
             raise AssertionError("no error for a custom pitch without angle")
         except ValueError:
             pass
@@ -202,13 +202,13 @@ def test_marking_in_a_session():
                 if file.suffix != '.h5':
                     assert bbo_header.check_header(file, recursive=True), file
         again = Session(main)
-        assert sorted(again.objects) == ['floor', 'head'] and again.made_from == {'world': 'floor', 'anat': 'head'}
-        assert again.pitch == ('rat', 30.0) and again.modified == set()
+        assert sorted(again.marking.objects) == ['floor', 'head'] and again.marking.made_from == {'world': 'floor', 'anat': 'head'}
+        assert again.marking.pitch == ('rat', 30.0) and again.modified == set()
         assert np.allclose(again.scene.fixed['anat'].R, session.scene.fixed['anat'].R, atol=1e-6)
         # Changing the pitch only writes the transformation again
-        again.set_pitch('custom', 12.5)
+        again.marking.set_pitch('custom', 12.5)
         assert [f.name for f in again.save()] == ['a_transformation_tracking_leds_to_anat.yml']
-        assert Session(main).pitch == ('custom', 12.5)
+        assert Session(main).marking.pitch == ('custom', 12.5)
 
 
 def test_status_strip():
@@ -432,7 +432,7 @@ def test_3d_view_drawing(screenshots=None):
     from multitrackpy import scene as sc
     from multitrackpy.gui import view3d
     from multitrackpy.gui.display import Display, VIEW_3D
-    from multitrackpy.gui.session import Session
+    from multitrackpy.session import Session
     if view3d.available() is not None:
         print("PyVista is not installed: skipped")
         return
@@ -598,7 +598,7 @@ def test_marking_in_the_window(screenshots=None):
         # A click in a camera replaces the one of another frame there (the plane does not move)
         window.set_frame(30)
         panel.click(30, 0, *(pixel(FLOOR[3], 0) + 40))
-        assert len(session.objects['floor'].click_point) == 12 and 'not defined' not in panel.info.text()
+        assert len(session.marking.objects['floor'].click_point) == 12 and 'not defined' not in panel.info.text()
         assert float(panel.points.topLevelItem(3).text(3)) > 5  # the wrong click shows as error
         window.undo()
         assert float(panel.points.topLevelItem(3).text(3)) < 0.1
@@ -619,7 +619,7 @@ def test_marking_in_the_window(screenshots=None):
         assert dialog.name.text() == 'anatomy' and not dialog.pitch.isHidden()
         dialog.accept()
         panel.object_created(dialog.created)
-        assert session.pitch == ('mouse', 40.0) and panel.current_point() == 'eye_left'
+        assert session.marking.pitch == ('mouse', 40.0) and panel.current_point() == 'eye_left'
         for name, x in ANATOMY.items():
             panel.points.setCurrentItem(panel.points.findItems(name, QtCore.Qt.MatchExactly)[0])
             for fridx in (10, 40, 90):
@@ -630,7 +630,7 @@ def test_marking_in_the_window(screenshots=None):
         assert not panel.pitch.isHidden() and panel.pitch.value() == ('mouse', None)
         panel.pitch.choice.setCurrentIndex(panel.pitch.choice.findData('custom'))
         panel.pitch.degrees.setValue(25.0)
-        assert session.pitch == ('custom', 25.0)
+        assert session.marking.pitch == ('custom', 25.0)
         window.set_frame(60)  # the nose is selected: its rays from the other frames are drawn
         app.processEvents()
         if screenshots is not None:
@@ -666,7 +666,7 @@ LED_VIEWS = [(0, 0), (1, 0), (1, 3), (2, 3), (2, 5), (0, 5)]  # (camera, LED): e
 
 def test_correcting_in_a_session():
     from bbo import header as bbo_header
-    from multitrackpy.gui.session import CORRECTED, Session
+    from multitrackpy.session import CORRECTED, Session
     with tempfile.TemporaryDirectory() as tmp:
         main, rig, right = write_wrong_result(tmp)
         session = Session(main)
@@ -678,56 +678,56 @@ def test_correcting_in_a_session():
 
         def mark(fridx, views=LED_VIEWS):
             for cam, led in views:
-                session.set_led_mark(fridx, cam, names[led], rig.project_pixels(true[fridx])[cam, led])
+                session.correcting.set_led_mark(fridx, cam, names[led], rig.project_pixels(true[fridx])[cam, led])
 
-        assert error(70) > 1 and session.corrections == {} and session.correction_text(70) == 'not corrected'
-        before, anatomy = session.result.R[70].copy(), session.objects['anatomy'].solution['points'].copy()
+        assert error(70) > 1 and session.correcting.corrections == {} and session.correcting.correction_text(70) == 'not corrected'
+        before, anatomy = session.result.R[70].copy(), session.marking.objects['anatomy'].solution['points'].copy()
         mark(70, LED_VIEWS[:3])
-        assert 'at least' in session.correction_problem(70) and np.array_equal(session.result.R[70], before)
+        assert 'at least' in session.correcting.correction_problem(70) and np.array_equal(session.result.R[70], before)
         assert session.modified >= {CORRECTED}
         mark(70, LED_VIEWS[3:])
-        assert session.correction_problem(70) is None and error(70) < 0.1 and session.result.status[70] == 4
+        assert session.correcting.correction_problem(70) is None and error(70) < 0.1 and session.result.status[70] == 4
         assert session.scene.geometry(('object', 'leds'), 'camera_system', 70)[0]['xyz'].shape == (8, 3)
         shown = session.scene.geometry(('object', 'leds'), 'camera_system', 70)[0]['xyz']
         assert np.abs(shown - true[70]).max() < 0.1  # the scene follows
-        table = {name: (cams, rms) for name, cams, rms in session.led_table(70)}
+        table = {name: (cams, rms) for name, cams, rms in session.correcting.led_table(70)}
         assert table[names[0]][0] == [0, 1] and table[names[0]][1] < 2 and table[names[1]][0] == []
         # Too few marks are left: back to the tracked pose, then undo
-        session.remove_led_mark(70, 0, names[0])
-        session.remove_led_mark(70, 0, names[5])
-        session.remove_led_mark(70, 1, names[0])
+        session.correcting.remove_led_mark(70, 0, names[0])
+        session.correcting.remove_led_mark(70, 0, names[5])
+        session.correcting.remove_led_mark(70, 1, names[0])
         assert np.array_equal(session.result.R[70], before) and session.result.status[70] == 1
         for _ in range(3):
             assert session.undo() == CORRECTED
-        assert error(70) < 0.1 and len(session.corrections[70].marks) == 6
+        assert error(70) < 0.1 and len(session.correcting.corrections[70].marks) == 6
         # Following the pose, undo, and again
-        changes = session.track_around(70, 100)
+        changes = session.correcting.track_around(70, 100)
         assert error(65) > 1
-        session.set_poses(70, changes)
+        session.correcting.set_poses(70, changes)
         assert max(error(i) for i in range(58, 84)) < 0.1 and session.result.status[65] == 2
         assert session.undo() == CORRECTED and error(65) > 1 and error(70) < 0.1
-        session.set_poses(70, changes)
-        assert np.abs(session.objects['anatomy'].solution['points'] - anatomy).max() < 0.05
+        session.correcting.set_poses(70, changes)
+        assert np.abs(session.marking.objects['anatomy'].solution['points'] - anatomy).max() < 0.05
 
         # Candidates
-        assert 100 in session.problem_frames() and [c[3] for c in session.candidates(100)] == [False, False]
-        session.choose_candidate(100, 1)
-        assert error(100) < 0.1 and [c[3] for c in session.candidates(100)] == [False, True]
-        assert 100 not in session.problem_frames() and session.candidates(99) == []
-        session.reject(7)
-        assert 7 not in session.problem_frames() and session.correction_text(7) == 'rejected: no pose'
-        session.reject(40)
-        session.remove_correction(40)
-        assert error(40) < 0.1 and session.result.status[40] == 1 and 40 not in session.corrections
+        assert 100 in session.problem_frames() and [c[3] for c in session.correcting.candidates(100)] == [False, False]
+        session.correcting.choose_candidate(100, 1)
+        assert error(100) < 0.1 and [c[3] for c in session.correcting.candidates(100)] == [False, True]
+        assert 100 not in session.problem_frames() and session.correcting.candidates(99) == []
+        session.correcting.reject(7)
+        assert 7 not in session.problem_frames() and session.correcting.correction_text(7) == 'rejected: no pose'
+        session.correcting.reject(40)
+        session.correcting.remove_correction(40)
+        assert error(40) < 0.1 and session.result.status[40] == 1 and 40 not in session.correcting.corrections
         for fridx in (300, 10 ** 6):
             try:
-                session.reject(fridx)
+                session.correcting.reject(fridx)
                 raise AssertionError("no error for a frame that was not tracked")
             except ValueError:
                 pass
         # Snapping to a blob
         blob = session.blobs(50, 0)[0]
-        assert np.allclose(session.snap(50, 0, blob + 2, 5), blob) and session.snap(50, 0, (-50, -50), 5) == (-50, -50)
+        assert np.allclose(session.correcting.snap(50, 0, blob + 2, 5), blob) and session.correcting.snap(50, 0, (-50, -50), 5) == (-50, -50)
 
         # Saving: everything valid, and the same when opened again
         files = [f.name for f in session.save()]
@@ -739,11 +739,11 @@ def test_correcting_in_a_session():
                 if file.suffix != '.h5':
                     assert bbo_header.check_header(file, recursive=True), file
         again = Session(main)
-        assert sorted(again.corrections) == [7, 70, 100] and again.notes == session.notes
+        assert sorted(again.correcting.corrections) == [7, 70, 100] and again.notes == session.notes
         assert np.allclose(again.result.t, session.result.t, atol=1e-4, equal_nan=True)
         assert np.array_equal(again.result.status, session.result.status) and again.modified == set()
         # A correction from an earlier session, taken back: the frame is tracked again
-        again.remove_correction(100)
+        again.correcting.remove_correction(100)
         assert again.result.status[100] in (1, 2)
         assert np.linalg.norm(again.result.led_positions()[100] - true[100], axis=1).max() < 0.1
 
@@ -828,7 +828,7 @@ def test_removing_redo_and_importing():
     import warnings
     from bbo import header as bbo_header
     from multitrackpy import results
-    from multitrackpy.gui.session import CORRECTED, Session
+    from multitrackpy.session import CORRECTED, Session
 
     def names(folder):
         return sorted(f.name for f in Path(folder).glob('*') if '_object_' in f.name or '_to_anat' in f.name
@@ -846,11 +846,11 @@ def test_removing_redo_and_importing():
         session = Session(main)
         files = names(tmp)
         # Removing an object takes its coordinate system along; undo brings all back, redo removes it again
-        world, order, points = session.scene.fixed['world'], list(session.scene.objects), session.point_table('xyplane')
-        session.remove_object('xyplane')
+        world, order, points = session.scene.fixed['world'], list(session.scene.objects), session.marking.point_table('xyplane')
+        session.marking.remove_object('xyplane')
         assert 'world' not in session.scene.systems() and 'xyplane' not in session.scene.objects and session.modified
         assert session.undo() == 'xyplane' and list(session.scene.objects) == order
-        assert session.point_table('xyplane') == points
+        assert session.marking.point_table('xyplane') == points
         # (made again from the clicks in the file, which are rounded to 0.01 px)
         assert np.abs(session.scene.fixed['world'].R - world.R).max() < 1e-4
         assert session.redo() == 'xyplane' and 'world' not in session.scene.systems() and session.redo() is None
@@ -864,30 +864,30 @@ def test_removing_redo_and_importing():
         session.save()
         assert names(tmp) == files and session.deleted == []
         # Points
-        assert 'needs the point nose' in error(session.remove_point, 'anatomy', 'nose') and not session.modified
-        session.remove_point('xyplane', 'p1')
-        assert [r[:2] for r in session.point_table('xyplane')] == [('p0', 3), ('p2', 3), ('p3', 3)]
-        assert np.allclose(session.objects['xyplane'].solution['points'][1], FLOOR[2], atol=0.05)
+        assert 'needs the point nose' in error(session.marking.remove_point, 'anatomy', 'nose') and not session.modified
+        session.marking.remove_point('xyplane', 'p1')
+        assert [r[:2] for r in session.marking.point_table('xyplane')] == [('p0', 3), ('p2', 3), ('p3', 3)]
+        assert np.allclose(session.marking.objects['xyplane'].solution['points'][1], FLOOR[2], atol=0.05)
         session.undo()
-        assert session.point_table('xyplane') == points
+        assert session.marking.point_table('xyplane') == points
         # A new change ends what can be made again; poses and pitch are part of it
-        session.set_pitch('mouse')
+        session.marking.set_pitch('mouse')
         session.undo()
-        assert session.pitch == ('rat', 30.0)
+        assert session.marking.pitch == ('rat', 30.0)
         session.redo()
-        assert session.pitch == ('mouse', 40.0)
+        assert session.marking.pitch == ('mouse', 40.0)
         session.undo()
-        session.reject(50)
+        session.correcting.reject(50)
         assert session.redo() is None and session.undo() == CORRECTED and np.isfinite(session.result.t[50, 0])
-        assert session.redo() == CORRECTED and np.isnan(session.result.t[50, 0]) and 50 in session.corrections
+        assert session.redo() == CORRECTED and np.isnan(session.result.t[50, 0]) and 50 in session.correcting.corrections
         session.undo()
         # Two planes: if the one that world is made from is removed, the other one takes over
-        session.add_object('second', kind=mo.KIND_XYPLANE)
+        session.marking.add_object('second', kind=mo.KIND_XYPLANE)
         for i, p in enumerate(FLOOR[[2, 3, 0]]):
             for cam in (0, 1, 2):
-                session.set_click('second', f'p{i}', 0, cam, rig.project_pixels(p[None])[cam, 0])
-        session.remove_object('xyplane')
-        assert session.made_from['world'] == 'second' and np.allclose(session.scene.fixed['world'].apply(FLOOR[2]), 0, atol=1e-3)
+                session.marking.set_click('second', f'p{i}', 0, cam, rig.project_pixels(p[None])[cam, 0])
+        session.marking.remove_object('xyplane')
+        assert session.marking.made_from['world'] == 'second' and np.allclose(session.scene.fixed['world'].apply(FLOOR[2]), 0, atol=1e-3)
 
         # Importing into another recording, whose LEDs are described in another coordinate system and order
         other, _, _ = write_result(tmp2, objects=False)
@@ -899,31 +899,31 @@ def test_removing_redo_and_importing():
         there.meta['leds'] = None
         there.save(other)
         session = Session(other)
-        session.import_object(Path(tmp) / 'a_object_anatomy.yml')
-        obj = session.import_object(str(Path(tmp) / 'a_object_xyplane.yml'), 'floor')
-        assert len(obj.click_point) == 0 and [r[:3] for r in session.point_table('floor')][0] == ('p0', 0, 0)
-        assert session.scene.systems() == ['camera_system', 'world', 'tracking_leds', 'anat'] and session.pitch == ('rat', 30.0)
+        session.marking.import_object(Path(tmp) / 'a_object_anatomy.yml')
+        obj = session.marking.import_object(str(Path(tmp) / 'a_object_xyplane.yml'), 'floor')
+        assert len(obj.click_point) == 0 and [r[:3] for r in session.marking.point_table('floor')][0] == ('p0', 0, 0)
+        assert session.scene.systems() == ['camera_system', 'world', 'tracking_leds', 'anat'] and session.marking.pitch == ('rat', 30.0)
         original = Session(main)  # the head is at the same place in camera_system, so both have to give the same
         for key, base in ((('object', 'anatomy'), 'camera_system'), (('system', 'anat'), 'world')):
             a, b = (s.scene.geometry(key, base, 40, axis_length=1.0)[0]['xyz'] for s in (original, session))
             assert np.abs(a - b).max() < 2e-3, (key, base, a, b)
         # Clicks made here count more than the imported position
-        session.set_click('floor', 'p0', 3, 0, rig.project_pixels(FLOOR[:1] + 1)[0, 0])
-        assert np.allclose(session.objects['floor'].solution['points'][0], FLOOR[0], atol=0.05)
-        session.set_click('floor', 'p0', 3, 1, rig.project_pixels(FLOOR[:1] + 1)[1, 0])
-        assert np.allclose(session.objects['floor'].solution['points'][0], FLOOR[0] + 1, atol=0.05)
+        session.marking.set_click('floor', 'p0', 3, 0, rig.project_pixels(FLOOR[:1] + 1)[0, 0])
+        assert np.allclose(session.marking.objects['floor'].solution['points'][0], FLOOR[0], atol=0.05)
+        session.marking.set_click('floor', 'p0', 3, 1, rig.project_pixels(FLOOR[:1] + 1)[1, 0])
+        assert np.allclose(session.marking.objects['floor'].solution['points'][0], FLOOR[0] + 1, atol=0.05)
         session.save()
         with warnings.catch_warnings():
             warnings.simplefilter('ignore', bbo_header.GeneratorMismatchWarning)
             for name in names(tmp2):
                 assert bbo_header.check_header(Path(tmp2) / name, recursive=True), name
         again = Session(other)
-        assert np.allclose(again.objects['anatomy'].solution['points'], session.objects['anatomy'].solution['points'], atol=1e-4)
+        assert np.allclose(again.marking.objects['anatomy'].solution['points'], session.marking.objects['anatomy'].solution['points'], atol=1e-4)
         # What cannot be used
-        assert 'already' in error(session.import_object, Path(tmp) / 'a_object_anatomy.yml')
-        assert 'LEDs' in error(session.import_object, Path(tmp) / 'a_object_leds.yml')
+        assert 'already' in error(session.marking.import_object, Path(tmp) / 'a_object_anatomy.yml')
+        assert 'LEDs' in error(session.marking.import_object, Path(tmp) / 'a_object_leds.yml')
         session.result.header['dep-hash_calibration'] = 'another'
-        assert 'another calibration' in error(session.import_object, Path(tmp) / 'a_object_xyplane.yml', 'x')
+        assert 'another calibration' in error(session.marking.import_object, Path(tmp) / 'a_object_xyplane.yml', 'x')
 
 
 def test_importing_with_other_leds(screenshots=None):
@@ -935,7 +935,7 @@ def test_importing_with_other_leds(screenshots=None):
     from multitrackpy import results, tracker
     from multitrackpy.gui import marking as marking_module, retracking
     from multitrackpy.gui.mainwindow import MainWindow
-    from multitrackpy.gui.session import CORRECTED, RETRACKED, Session
+    from multitrackpy.session import CORRECTED, RETRACKED, Session
     app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
     turn, shift = Rotation.from_euler('zyx', [4, -3, 5], degrees=True).as_matrix(), np.array([0.1, -0.2, 0.05])
     noise = np.random.default_rng(1).normal(scale=0.01, size=MODEL.shape)
@@ -968,7 +968,7 @@ def test_importing_with_other_leds(screenshots=None):
         assert window.open(ours)
         session, marking = window.session, window.marking
         window.set_frame(40)
-        question = retracking.ImportQuestion('anatomy', comparison, session.retracking_problem(), marking)
+        question = retracking.ImportQuestion('anatomy', comparison, session.retracking.problem(), marking)
         assert question.retrack.isEnabled() and '8 in common' in question.informativeText()
         if screenshots is not None:
             question.show()
@@ -978,7 +978,7 @@ def test_importing_with_other_leds(screenshots=None):
         questions, answers = [], [None, retracking.ALIGN]
         marking._ask_import = lambda name, leds: (questions.append(name), answers.pop(0))[1]
         file = Path(tmp) / 'a_object_anatomy.yml'
-        assert not marking.import_object(file) and not session.objects and not session.modified  # cancelled
+        assert not marking.import_object(file) and not session.marking.objects and not session.modified  # cancelled
 
         def nose():
             return session.scene.points_in('anatomy', 'camera_system', 40)[0, 2]
@@ -986,12 +986,12 @@ def test_importing_with_other_leds(screenshots=None):
         expected = true.R[40] @ [1.6, 0.0, 1.9] + true.t[40]
         assert marking.import_object(file) and np.allclose(nose(), expected, atol=0.06)
         assert questions == ['anatomy'] * 2 and np.array_equal(session.result.model.space_coords, MODEL)
-        aligned = session.objects['anatomy'].given['points']['nose']
+        aligned = session.marking.objects['anatomy'].given['points']['nose']
 
         # A second object keeps the first one, which is only known by its position: it has to follow the LEDs
         answers = [retracking.RETRACK, retracking.RETRACK]
-        session.reject(50)
-        assert 'not saved' in session.retracking_problem()
+        session.correcting.reject(50)
+        assert 'not saved' in session.retracking.problem()
         session.undo()
         session.modified.discard(CORRECTED)
         original = marking_module.track_again
@@ -1002,10 +1002,10 @@ def test_importing_with_other_leds(screenshots=None):
         assert marking.import_object(file, 'again'), marking.info.text()
         new = session.result
         assert new is not old and np.allclose(new.model.space_coords, there.model.space_coords, atol=1e-6)
-        assert np.allclose(session.objects['again'].given['points']['nose'],
+        assert np.allclose(session.marking.objects['again'].given['points']['nose'],
                            mo.read_points(file)['points'][2], atol=1e-6)  # as it is
         assert np.allclose(nose(), expected, atol=0.06) and not np.allclose(
-            session.objects['anatomy'].given['points']['nose'], aligned, atol=0.05)
+            session.marking.objects['anatomy'].given['points']['nose'], aligned, atol=0.05)
         assert np.count_nonzero(np.isfinite(new.t[:, 0])) >= 119 and np.array_equal(new.fridx, old.fridx)
         assert {f.name: f.read_bytes() for f in Path(tmp2).iterdir()} == before  # nothing is written yet
         shown = [np.stack(i.getData(), axis=1) for i in window.video_views[1].overlay.items()
@@ -1015,10 +1015,10 @@ def test_importing_with_other_leds(screenshots=None):
         # Undo and redo: first the object, then the tracking
         assert session.undo() == 'again'
         window.undo()
-        assert session.result is old and session.objects['anatomy'].given['points']['nose'] == aligned
+        assert session.result is old and session.marking.objects['anatomy'].given['points']['nose'] == aligned
         assert old.summary() == summary and np.allclose(nose(), expected, atol=0.06)
         window.undo(redo=True)
-        assert session.result is new and session.redo() == 'again' and RETRACKED in [s[0] for s in session._undo]
+        assert session.result is new and session.redo() == 'again' and RETRACKED in session.history.names()
         # Saved: the files belong together, and give the same again
         assert window.save() and not session.modified
         with warnings.catch_warnings():
@@ -1030,7 +1030,7 @@ def test_importing_with_other_leds(screenshots=None):
         assert again.detections is not None and again.result.meta['calibration'] == './calibration.yml'
         assert again.result.meta['model_replaced']['old_poses_used'] and not again.missing[4:]
         assert np.allclose(again.result.t[40], new.t[40], atol=1e-3)
-        assert np.allclose(again.objects['anatomy'].solution['points'], session.objects['anatomy'].solution['points'],
+        assert np.allclose(again.marking.objects['anatomy'].solution['points'], session.marking.objects['anatomy'].solution['points'],
                            atol=1e-3)
         # The same LEDs now: no question any more
         assert marking.import_object(file, 'third') and not answers[1:] and len(questions) == 4
@@ -1040,7 +1040,7 @@ def test_importing_with_other_leds(screenshots=None):
         session.save()
         assert retracking.track_again(session, Path(tmp) / 'fewer.yml')
         window._on_retracked()
-        assert [r[0] for r in session.led_table(40)] == fewer.led_names == [
+        assert [r[0] for r in session.correcting.led_table(40)] == fewer.led_names == [
             window.correcting.leds.topLevelItem(k).text(0) for k in range(7)]
         window.set_frame(41)
         window.set_frame(40)
@@ -1056,7 +1056,7 @@ def test_importing_with_other_leds(screenshots=None):
         session.result.model.space_coords[0] -= 0.01
         # What goes wrong is said, and changes nothing
         command = [sys.executable, '-c', "import sys; print('Solving poses: 5/10 frames', flush=True); sys.exit('broken')"]
-        session.retracking_command = lambda *args: command
+        session.retracking.command =lambda *args: command
         try:
             retracking.track_again(session, file)
             raise AssertionError("no error")
@@ -1122,17 +1122,17 @@ def test_tools_in_the_window(screenshots=None):
         # With real mouse events: a click of the marked object moves, and the image does not
         marking.select('xyplane', 'p2')
         marking.mark.setChecked(True)
-        (point,), (start,), _ = (v[:1] for v in session.clicks_in_view('xyplane', 40, 0))
-        before, n_clicks = view.box.viewRange(), len(session.objects['xyplane'].click_point)
+        (point,), (start,), _ = (v[:1] for v in session.marking.clicks_in_view('xyplane', 40, 0))
+        before, n_clicks = view.box.viewRange(), len(session.marking.objects['xyplane'].click_point)
         assert point == 0 and drag(start, start + [80, 60])  # the lens shows meanwhile
         assert not view.lens.isVisible() and view.box.viewRange() == before and marking.current_point() == 'p0'
-        obj = session.objects['xyplane']
+        obj = session.marking.objects['xyplane']
         moved = obj.click_xy[(obj.click_point == 0) & (obj.click_camera == 0)]
         assert len(obj.click_point) == n_clicks and np.abs(moved - (start + [80, 60])).max() < 4
         window.undo()
-        assert np.allclose(session.clicks_in_view('xyplane', 40, 0)[1][0], start)
+        assert np.allclose(session.marking.clicks_in_view('xyplane', 40, 0)[1][0], start)
         window.undo(redo=True)
-        assert np.abs(session.clicks_in_view('xyplane', 40, 0)[1] - start).max(axis=1).min() > 50
+        assert np.abs(session.marking.clicks_in_view('xyplane', 40, 0)[1] - start).max(axis=1).min() > 50
         window.undo()
         # Next to it, the image is moved
         assert not drag(start + [200, 0], start + [260, 0]) and view.box.viewRange() != before
@@ -1145,7 +1145,7 @@ def test_tools_in_the_window(screenshots=None):
         assert 'not enough' in window.frame_text.text()  # a long line, which must not push the views away
         assert (window.frame_dock.width(), window.views.width()) == widths
         drag(blob + [60, 60], blob + 2)
-        assert np.allclose(session.led_marks(40, 0)[0][1], blob)
+        assert np.allclose(session.correcting.led_marks(40, 0)[0][1], blob)
         window.undo(), window.undo()
         # Lens
         window.lens_action.setChecked(True)
@@ -1398,7 +1398,7 @@ def test_playing_and_rectangles_in_the_window(screenshots=None):
     from PySide6 import QtGui
     from multitrackpy import detection, scene as sc
     from multitrackpy.gui.mainwindow import MainWindow, PLAY_RATES
-    from multitrackpy.gui.session import Session
+    from multitrackpy.session import Session
     from multitrackpy.gui.tone import Tone
     app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
     read, cameras = [], []  # frames; names of the videos they are from
@@ -1543,7 +1543,7 @@ def test_playing_and_rectangles_in_the_window(screenshots=None):
             # A rectangle: complete with three corners
             session, marking = window.session, window.marking
             screen = np.array([[-6, -5, -2.0], [6, -5, -2], [6, 4, -2], [-6, 4, -2]])
-            marking.object_created(session.add_object('screen', kind=mo.KIND_RECTANGLE))
+            marking.object_created(session.marking.add_object('screen', kind=mo.KIND_RECTANGLE))
             assert 'at least 3' in marking.info.text() and marking.current_point() == 'corner0'
             for p in screen[:3]:
                 for i_cam in (0, 1, 2):
@@ -1559,14 +1559,14 @@ def test_playing_and_rectangles_in_the_window(screenshots=None):
             if screenshots is not None:
                 app.processEvents()
                 window.grab().save(str(Path(screenshots) / "10_rectangle.png"))
-            assert 'corner0' in marking.session.objects['screen'].point_names
+            assert 'corner0' in marking.session.marking.objects['screen'].point_names
             marking.select('screen', 'corner0')
             marking.remove_point()
             assert 'needs the point corner0' in marking.info.text()
             assert window.save()
             stored = yaml.safe_load(naming.object_file(Path(tmp) / 'a', 'screen').read_text())['rectangle']
             assert np.isclose(stored['width'], 11.8, atol=0.05) and stored['max_distance'] > 0.05
-            again = Session(main).objects['screen']
+            again = Session(main).marking.objects['screen']
             assert np.allclose(again.rectangle().corners, stored['corners'], atol=2e-3)
             window.close()
             app.processEvents()
@@ -1585,7 +1585,7 @@ def test_playing_and_rectangles_in_the_window(screenshots=None):
 
 def test_locations():
     """Looking for files that were moved, without the GUI."""
-    from multitrackpy.gui import locations
+    from multitrackpy import locations
     with tempfile.TemporaryDirectory() as tmp:
         new = Path(tmp) / 'mnt' / 'lab'
         for file in ('rec1/cam1/video.ccv', 'rec1/cam2/video.ccv', 'rec2/video.ccv', 'flat/a.ccv'):
@@ -1612,9 +1612,9 @@ def test_locating_files_in_the_window(screenshots=None):
         print("GUI packages are not installed: skipped")
         return
     from multitrackpy import results
-    from multitrackpy.gui.locations import FilesMissing
+    from multitrackpy.locations import FilesMissing
     from multitrackpy.gui.mainwindow import MainWindow
-    from multitrackpy.gui.session import Session
+    from multitrackpy.session import Session
     app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
     with tempfile.TemporaryDirectory() as tmp:
         tmp = Path(tmp)
@@ -1665,8 +1665,8 @@ def test_locating_files_in_the_window(screenshots=None):
         assert window.session.video_found == [True] * 4 and window.session.missing == [] and window.fridx == 33
         assert window.locate_button.isHidden() and not window.locate_action.isEnabled() and window.notes.isHidden()
         # What is marked is stored as usual
-        window.session.set_pitch('mouse')
-        assert window.save() and Session(main, window.moves).pitch == ('mouse', 40.0)
+        window.session.marking.set_pitch('mouse')
+        assert window.save() and Session(main, window.moves).marking.pitch == ('mouse', 40.0)
         window.close()
         app.processEvents()
         settings.sync()

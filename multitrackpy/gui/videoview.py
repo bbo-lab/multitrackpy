@@ -264,7 +264,7 @@ class VideoView(QtWidgets.QWidget):
 
     def _draw_correction(self):
         """The LEDs that are marked in this frame, and the candidate pose that is selected."""
-        marks = self.session.led_marks(self.fridx, self.i_cam)
+        marks = self.session.correcting.led_marks(self.fridx, self.i_cam)
         if marks:
             xy = np.array([p for _, p in marks])
             self.overlay.points(xy, MARK_COLOR, 's', size=16, width=2, z=14)
@@ -287,9 +287,9 @@ class VideoView(QtWidgets.QWidget):
     def _draw_marking(self):
         """The clicks of the object that is marked, and for the selected point the rays of its other clicks."""
         session, name, point = self.session, self.marking.current_object(), self.marking.current_point()
-        obj = session.objects[name]
+        obj = session.marking.objects[name]
         color = self.display.color((sc.OBJECT, name))
-        index, xy, _ = session.clicks_in_view(name, self.fridx, self.i_cam)
+        index, xy, _ = session.marking.clicks_in_view(name, self.fridx, self.i_cam)
         if len(xy):
             self.overlay.points(xy, color, 'x', size=12, width=2, z=14)
             selected = index == (obj.point_names.index(point) if point in obj.point_names else -1)
@@ -297,7 +297,7 @@ class VideoView(QtWidgets.QWidget):
                 self.overlay.points(xy[selected], (255, 255, 255), 'o', size=20, width=1.5, z=15)
         if not self.marking.active() or point is None:
             return
-        for _, ray in session.epipolar_lines(name, point, self.fridx):
+        for _, ray in session.marking.epipolar_lines(name, point, self.fridx):
             line = sc.project(session.rig, self.i_cam, ray)
             ok = np.isfinite(line[:, 0])
             if np.count_nonzero(ok) > 1 and np.linalg.norm(np.ptp(line[ok], axis=0)) > 3:  # not the click's own view

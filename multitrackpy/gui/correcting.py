@@ -1,5 +1,5 @@
 """Correcting the pose of a frame: the dock with its candidates and LEDs, and what a click in a video does. The work
-is done by the session (session.py) and the core (corrections.py); this only collects the input."""
+is done by session/correcting.py; this only collects the input."""
 import logging
 
 import numpy as np
@@ -9,16 +9,16 @@ logger = logging.getLogger(__name__)
 
 
 class _Tracking(QtCore.QThread):
-    """Session.track_around in the background."""
+    """Correcting.track_around in the background."""
 
-    def __init__(self, session, fridx, max_frames, parent=None):
+    def __init__(self, correcting, fridx, max_frames, parent=None):
         super().__init__(parent)
-        self.session, self.fridx, self.max_frames = session, fridx, max_frames
+        self.correcting, self.fridx, self.max_frames = correcting, fridx, max_frames
         self.changes, self.error = {}, None
 
     def run(self):
         try:
-            self.changes = self.session.track_around(self.fridx, self.max_frames, self.isInterruptionRequested)
+            self.changes = self.correcting.track_around(self.fridx, self.max_frames, self.isInterruptionRequested)
         except Exception as e:
             if not isinstance(e, ValueError):
                 logger.exception("Tracking around a correction")
@@ -31,7 +31,7 @@ class CorrectionPanel(QtWidgets.QWidget):
 
     def __init__(self, session, parent=None):
         super().__init__(parent)
-        self.session, self.fridx = session, -1
+        self.session, self.correcting, self.fridx = session, session.correcting, -1
         self._tracking = None
         self.info = QtWidgets.QLabel("")
         self.info.setWordWrap(True)
@@ -88,8 +88,8 @@ class CorrectionPanel(QtWidgets.QWidget):
 
         self.use.clicked.connect(self.use_candidate)
         self.candidates.itemDoubleClicked.connect(lambda *args: self.use_candidate())
-        self.reject.clicked.connect(lambda: self._do(self.session.reject, self.fridx))
-        self.remove.clicked.connect(lambda: self._do(self.session.remove_correction, self.fridx))
+        self.reject.clicked.connect(lambda: self._do(self.correcting.reject, self.fridx))
+        self.remove.clicked.connect(lambda: self._do(self.correcting.remove_correction, self.fridx))
         self.around.clicked.connect(self.track_around)
         self.mark.toggled.connect(lambda on: self.selectionChanged.emit())
         self.leds.currentItemChanged.connect(lambda *args: self.selectionChanged.emit())
@@ -110,7 +110,7 @@ class CorrectionPanel(QtWidgets.QWidget):
     def preview(self):
         """(R, t) of the selected candidate if it is not the pose of the frame, None otherwise."""
         k = self.candidates.indexOfTopLevelItem(self.candidates.currentItem()) if self.candidates.currentItem() else -1
-        found = self.session.candidates(self.fridx)
+        found = self.correcting.candidates(self.fridx)
         return found[k][:2] if 0 <= k < len(found) and not found[k][3] else None
 
     def set_frame(self, fridx):
@@ -119,18 +119,18 @@ class CorrectionPanel(QtWidgets.QWidget):
 
     def refresh(self, message=None):
         """Shows the current frame as it is now. message: what went wrong, instead of its state."""
-        session, fridx, led = self.session, self.fridx, self.current_led()
+        session, correcting, fridx, led = self.session, self.correcting, self.fridx, self.current_led()
         for tree in (self.leds, self.candidates):
             tree.blockSignals(True)
             tree.clear()
-        for name, cams, rms in session.led_table(fridx):
+        for name, cams, rms in correcting.led_table(fridx):
             item = QtWidgets.QTreeWidgetItem(self.leds, [name, ' '.join(str(c + 1) for c in cams),
                                                          '' if not np.isfinite(rms) else f"{rms:.2f}"])
             if name == led:
                 self.leds.setCurrentItem(item)
         if self.leds.currentItem() is None and self.leds.topLevelItemCount():
             self.leds.setCurrentItem(self.leds.topLevelItem(0))
-        for k, (_, _, score, chosen) in enumerate(session.candidates(fridx)):
+        for k, (_, _, score, chosen) in enumerate(correcting.candidates(fridx)):
             item = QtWidgets.QTreeWidgetItem(self.candidates, [str(k + 1), f"{score:.1f}", "pose" if chosen else ''])
             if chosen:
                 self.candidates.setCurrentItem(item)
@@ -143,11 +143,12 @@ class CorrectionPanel(QtWidgets.QWidget):
         free = tracked and not self.busy()
         self.use.setEnabled(free and self.candidates.topLevelItemCount() > 0)
         self.reject.setEnabled(free)
-        self.remove.setEnabled(free and fridx in session.corrections)
+        self.remove.setEnabled(free and fridx in correcting.corrections)
         self.mark.setEnabled(not self.busy())
-        self.around.setEnabled(free and session.source is not None and bool(np.isfinite(session.result.t[i, 0])))
-        self.info.setText(message or ("tracking around the correction..." if self.busy() else
-                                      f"frame {fridx}: " + (session.correction_text(fridx) if tracked else "not tracked")))
+        self.around.setEnabled(free and correcting.source is not None and bool(np.isfinite(session.result.t[i, 0])))
+        self.info.setText(message or (
+            "tracking around the correction..." if self.busy() else
+            f"frame {fridx}: " + (correcting.correction_text(fridx) if tracked else "not tracked")))
 
     def _do(self, fun, *args):
         """Runs a change of the session, and says so if it is not possible. Returns whether it was."""
@@ -165,7 +166,7 @@ class CorrectionPanel(QtWidgets.QWidget):
     # -----------------------------------------------------------------------------------------------------------------
     def use_candidate(self):
         item = self.candidates.currentItem()
-        return item is not None and self._do(self.session.choose_candidate, self.fridx,
+        return item is not None and self._do(self.correcting.choose_candidate, self.fridx,
                                              self.candidates.indexOfTopLevelItem(item))
 
     def select_led(self, k):
@@ -179,12 +180,14 @@ class CorrectionPanel(QtWidgets.QWidget):
 
     def grab(self, fridx, i_cam, x, y, tolerance=10.0):
         """The marked LED at pixel (x, y) that can be dragged, None if there is none."""
-        return self.session.led_mark_at(fridx, i_cam, (x, y), tolerance) if self.active() and not self.busy() else None
+        if not self.active() or self.busy():
+            return None
+        return self.correcting.led_mark_at(fridx, i_cam, (x, y), tolerance)
 
     def drop(self, led, fridx, i_cam, x, y, tolerance=10.0):
-        """Moves the mark of an LED from grab() to pixel (x, y)."""
-        xy = self.session.snap(fridx, i_cam, (x, y), tolerance) if self.snap.isChecked() else (x, y)
-        self._do(self.session.set_led_mark, fridx, i_cam, led, xy)
+        """Marks an LED at pixel (x, y): its mark from grab() goes there."""
+        xy = self.correcting.snap(fridx, i_cam, (x, y), tolerance) if self.snap.isChecked() else (x, y)
+        return self._do(self.correcting.set_led_mark, fridx, i_cam, led, xy)
 
     def click(self, fridx, i_cam, x, y, remove=False, tolerance=10.0):
         """A click of the tool in the video of a camera at pixel (x, y). tolerance (pixels): for the blob to snap to,
@@ -192,17 +195,16 @@ class CorrectionPanel(QtWidgets.QWidget):
         if not self.active():
             return False
         if remove:
-            led = self.session.led_mark_at(fridx, i_cam, (x, y), tolerance)
-            return led is not None and self._do(self.session.remove_led_mark, fridx, i_cam, led)
+            led = self.correcting.led_mark_at(fridx, i_cam, (x, y), tolerance)
+            return led is not None and self._do(self.correcting.remove_led_mark, fridx, i_cam, led)
         led = self.current_led()
-        xy = self.session.snap(fridx, i_cam, (x, y), tolerance) if self.snap.isChecked() else (x, y)
-        return led is not None and self._do(self.session.set_led_mark, fridx, i_cam, led, xy)
+        return led is not None and self.drop(led, fridx, i_cam, x, y, tolerance)
 
     def track_around(self):
         """Starts following the pose of the frame in the background; _on_tracked takes over the result."""
         if self.busy():
             return
-        self._tracking = _Tracking(self.session, self.fridx, self.max_frames.value(), self)
+        self._tracking = _Tracking(self.correcting, self.fridx, self.max_frames.value(), self)
         self._tracking.finished.connect(self._on_tracked)
         self.refresh()
         self._tracking.start()
@@ -212,7 +214,7 @@ class CorrectionPanel(QtWidgets.QWidget):
         if job is None:  # stopped
             return
         if job.error is None:
-            self.session.set_poses(job.fridx, job.changes)
+            self.correcting.set_poses(job.fridx, job.changes)
         self.refresh(job.error or f"{len(job.changes)} frames around frame {job.fridx} changed"
                                   + (" (undo takes them back)" if job.changes else ": the poses agree already"))
         self.changed.emit()

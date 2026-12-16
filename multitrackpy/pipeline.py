@@ -22,9 +22,11 @@ from multitrackpy.paths import decode_path, encode_path, move_path
 from multitrackpy.pose import get_default_pose_opts
 from multitrackpy.progress import message
 from multitrackpy.results import STATUS_MANUAL, TrackingResult
+from multitrackpy.sources import Sources
 from multitrackpy.timing import make_framemap
 
 logger = logging.getLogger(__name__)
+
 
 @dataclass
 class OutputFiles:
@@ -190,13 +192,14 @@ def replace_model(poses, model, out=None, use_old_poses=True, detections=None, c
 
     # Files that the existing result names: relative to its folder, or moved next to it
     old_folder, here = poses.parent, files.poses.parent
-    calibration, det_file, dets, rig, framemap = _open_recording(old, poses, detections, calibration)
+    made_from = Sources(old, poses, calibration=calibration, detections=detections, strict=True)
+    calibration, rig = made_from.calibration, made_from.rig
     for key in ('videos', 'time_files'):
         if meta.get(key):
             meta[key] = [move_path(v, old_folder, here) for v in meta[key]]
     if meta.get('time_base_file'):
         meta['time_base_file'] = move_path(meta['time_base_file'], old_folder, here)
-    source = ObservationSource(dets, rig, framemap, n_cpu=n_cpu, progress=progress)
+    source = ObservationSource(made_from.detections, rig, made_from.framemap, n_cpu=n_cpu, progress=progress)
 
     init, n_common = None, 0
     if use_old_poses:
@@ -218,6 +221,7 @@ def replace_model(poses, model, out=None, use_old_poses=True, detections=None, c
     else:
         video_entries = {f'dep-file_video{i}': v for i, v in enumerate(meta.get('videos') or [])}
     _save_model(model_obj, files.model, calibration, model_source, carry=video_entries)
+    det_file = made_from.detections_file
     header = provenance.make_header({'calibration': calibration, 'leds': files.model, 'detections': det_file},
                                     carry=video_entries, relative_to=here)
     meta.update({'versions': provenance.versions(),
@@ -252,9 +256,10 @@ def apply_corrections(poses, track_around=0, detections=None, calibration=None, 
     if not file.is_file():
         raise FileNotFoundError(f"{file} not found: there are no corrections for {poses.name}")
     result, corrected = TrackingResult.load(poses), corr.load(file)
-    _, _, dets, rig, framemap = _open_recording(result, poses, detections, calibration)
-    solver = corr.solver_of(result, rig)
-    source = None if dets is None else corr.FrameBlobs(dets, rig, framemap)
+    made_from = Sources(result, poses, calibration=calibration, detections=detections, strict=True)
+    solver = corr.solver_of(result, made_from.rig)
+    source = None if made_from.detections is None else corr.FrameBlobs(made_from.detections, made_from.rig,
+                                                                       made_from.framemap)
     if source is not None:
         for fridx in result.fridx[result.status == STATUS_MANUAL].tolist():
             if fridx not in corrected:
@@ -281,30 +286,6 @@ def apply_corrections(poses, track_around=0, detections=None, calibration=None, 
 
 
 # ---------------------------------------------------------------------------------------------------------------------
-def _open_recording(result, poses, detections=None, calibration=None):
-    """What an existing result was made from, except for the videos: (calibration file, detections file, detections,
-    rig, frame map). poses: its main file. detections, calibration: files to use instead of those it names. The
-    detections are None if the result was made without."""
-    meta, header, folder = result.meta, result.header or {}, poses.parent
-    calibration = decode_path(calibration) if calibration is not None else provenance.find(
-        poses, meta['calibration'], meta.get('calibration_sha256'))
-    det_file = dets = framemap = None
-    if detections is not None:
-        det_file = decode_path(detections)
-    elif meta.get('detections'):
-        det_file = provenance.find(poses, meta['detections'], header.get('dep-hash_detections'))
-    offsets = meta.get('sensor_offsets')
-    if det_file is not None:
-        dets = detection.Detections.load(det_file)
-        offsets = dets.sensor_offsets if offsets is None else offsets
-        time_files = [decode_path(v, folder) for v in meta['time_files']] if meta.get('time_files') else None
-        time_base_file = decode_path(meta['time_base_file'], folder) if meta.get('time_base_file') else None
-        framemap = make_framemap(dets.n_frames, meta.get('frame_offsets'), time_files, time_base_file,
-                                 meta.get('interpolate', True))
-    rig = CameraRig.load(calibration, None if offsets is None else np.asarray(offsets, dtype=float))
-    return calibration, det_file, dets, rig, framemap
-
-
 def _carry_corrections(old_poses, new_poses, new_model):
     """The corrections of an existing result, for tracking again with new_model: {} if there are none. To be called
     before anything is written, because the LEDs of the existing result are needed."""

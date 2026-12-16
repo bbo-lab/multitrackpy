@@ -53,7 +53,7 @@ def test_nothing_is_left_out():
 def test_adding_a_curve():
     """The example of gui/curves/__init__.py, and files that do not work."""
     from multitrackpy.gui import curves
-    from multitrackpy.gui.session import Session
+    from multitrackpy.session import Session
     lines = curves.__doc__.split('\n')
     example = '\n'.join(line[4:] for line in lines if line.startswith('    '))
     assert 'def speed' in example
@@ -113,7 +113,7 @@ def use_everything():
         for fridx in (40, 41, 7, 300):
             window.set_frame(fridx)
             app.processEvents()
-        window.session.reject(50)
+        window.session.correcting.reject(50)
         window._on_retracked()
         assert window.save(), "not saved"
         assert window.open(main), "not opened again"

@@ -6,8 +6,8 @@ from pathlib import Path
 import numpy as np
 from PySide6 import QtCore, QtGui, QtWidgets
 
-from multitrackpy import plugins
-from multitrackpy.gui import locations, view3d
+from multitrackpy import locations, plugins
+from multitrackpy.gui import view3d
 from multitrackpy.gui.average import frames_to_average
 from multitrackpy.gui.correcting import CorrectionPanel
 from multitrackpy.gui.display import Display
@@ -15,13 +15,13 @@ from multitrackpy.gui.docks import Dock, OneUpdate, ViewRegion
 from multitrackpy.gui.marking import MarkingPanel
 from multitrackpy.gui.player import Player
 from multitrackpy.gui.scenelist import SceneList
-from multitrackpy.gui.session import CORRECTED, RETRACKED, Session
 from multitrackpy.gui.timeline import Timeline
 from multitrackpy.gui.tone import Tone
 from multitrackpy.gui.video import FrameSource
 from multitrackpy.gui.videoview import VideoView
 from multitrackpy.gui.widgets import fix_size
 from multitrackpy.naming import CAMERA_SYSTEM, WORLD
+from multitrackpy.session import CORRECTED, RETRACKED, Session
 
 logger = logging.getLogger(__name__)
 FILE_FILTER = "multitrackpy results (*_transformation_*.yml *_object_*.yml);;All files (*)"
@@ -116,7 +116,7 @@ class MainWindow(QtWidgets.QMainWindow):
         self.statusBar().showMessage("Open a result: File > Open")
         self._docks_arranged = False
         self._arrangement = {}  # of the views and the timeline, for the next result that is opened: key -> JSON
-        self.moves = self._stored_moves()  # where files are that are not at their recorded place (gui/locations.py)
+        self.moves = self._stored_moves()  # where files are that are not at their recorded place (locations.py)
         if settings is not None:
             if settings.value('remember_arrangement', False, type=bool):
                 self.remember_action.setChecked(True)
@@ -554,7 +554,7 @@ class MainWindow(QtWidgets.QMainWindow):
         if name in (CORRECTED, RETRACKED):
             self._on_retracked()
             return
-        self.marking.refresh(select_object=name if name in self.session.objects else None)
+        self.marking.refresh(select_object=name if name in self.session.marking.objects else None)
         self._on_marked()
 
     def _on_retracked(self):
@@ -711,7 +711,7 @@ class MainWindow(QtWidgets.QMainWindow):
 
     def _on_point_picked(self, name, point):
         """Selects a point that was clicked in a 3d view in the dock it belongs to."""
-        if name in self.session.objects:
+        if name in self.session.marking.objects:
             self.marking.select(name, point)
             self.marking_dock.raise_()
         elif point in self.session.result.model.led_names:

@@ -1,4 +1,4 @@
-"""Files that are not at their recorded place, e.g. since a drive is mounted elsewhere on this computer. No Qt in here.
+"""Files that are not at their recorded place, e.g. since a drive is mounted elsewhere on this computer.
 
 A "move" is a pair (old folder, new folder): everything below the old one is now at the same place below the new one.
 From one file that was found, learn() derives the widest move, so that it also helps with other recordings."""
@@ -8,9 +8,9 @@ from pathlib import Path
 class FilesMissing(FileNotFoundError):
     """A result cannot be opened without these files (paths where they should be)."""
 
-    def __init__(self, files):
+    def __init__(self, files, text):
         self.files = [Path(f) for f in files]
-        super().__init__("Not found: " + ", ".join(str(f) for f in self.files))
+        super().__init__(text)
 
 
 def _common_end(a, b):

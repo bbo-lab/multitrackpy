@@ -129,7 +129,7 @@ def track_again(session, leds_file, parent=None):
     """Tracks the recording of a session again with the LEDs in leds_file, and takes the result over into the session.
     Returns False if that was cancelled. Raises ValueError if it failed; the session is then unchanged."""
     with tempfile.TemporaryDirectory(prefix='multitrackpy_') as folder:
-        if not RetrackingDialog(session.retracking_command(leds_file, folder, usable_cpus()), folder, parent).run():
+        if not RetrackingDialog(session.retracking.command(leds_file, folder, usable_cpus()), folder, parent).run():
             return False
-        session.adopt_tracking(leds_file, folder)
+        session.retracking.adopt(leds_file, folder)
     return True
