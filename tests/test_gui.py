@@ -258,8 +258,9 @@ def test_main_window(screenshots=None):
         import warnings
         from multitrackpy.gui import timeline as tl
         timeline = window.timeline
-        assert list(timeline.plots) == timeline.shown() == timeline.measures[:1]  # the default: one plot
-        for name in timeline.measures:
+        measures = [curve.name for curve in timeline.curves.values() if curve.group == 'Quality']
+        assert list(timeline.plots) == timeline.shown() == measures[:1]  # the default: one plot
+        for name in measures:
             timeline.boxes[name].setChecked(name == 'rms')
         assert list(timeline.plots) == ['rms']
         kept, tl.MAX_POINTS = tl.MAX_POINTS, 20
@@ -304,8 +305,7 @@ def test_main_window(screenshots=None):
         assert len(x) == 120 and np.isclose(y[x == 40][0], pitch)
         shot('1_timeline')
         timeline.boxes['yaw'].setChecked(False)
-        x = angles.curves['yaw'].getData()[0]
-        assert (x is None or len(x) == 0) and 'yaw' not in angles.label.text()
+        assert list(angles.curves) == ['pitch', 'roll'] and 'yaw' not in angles.label.text()
         timeline.boxes['yaw'].setChecked(True)
         if base is not None:
             base.setCurrentText('camera_system')

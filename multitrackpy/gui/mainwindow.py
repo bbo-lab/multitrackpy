@@ -6,6 +6,7 @@ from pathlib import Path
 import numpy as np
 from PySide6 import QtCore, QtGui, QtWidgets
 
+from multitrackpy import plugins
 from multitrackpy.gui import locations, view3d
 from multitrackpy.gui.average import frames_to_average
 from multitrackpy.gui.correcting import CorrectionPanel
@@ -416,8 +417,8 @@ class MainWindow(QtWidgets.QMainWindow):
         return True
 
     def _show_notes(self, *more):
-        """What was not found: shown, but nothing to click away."""
-        notes = self.session.notes + list(more)
+        """What was not found or does not work: shown, but nothing to click away."""
+        notes = self.session.notes + list(plugins.problems.values()) + list(more)
         self.notes.setText("\n\n".join(notes))
         self.notes.setVisible(bool(notes))
         self.locate_button.setVisible(bool(self.session.missing))
@@ -580,7 +581,7 @@ class MainWindow(QtWidgets.QMainWindow):
     def _on_marked(self):
         """Objects, points or clicks changed."""
         self.display.scene_changed()  # all views draw again
-        self.timeline.update_angles()
+        self.timeline.update_values()
         self._update_title()
 
     def _on_marking_selection(self):

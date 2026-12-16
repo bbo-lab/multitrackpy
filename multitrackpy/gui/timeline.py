@@ -1,22 +1,16 @@
-"""Timeline: the status of every frame as a strip, and above it plots that can be chosen: the angles of the head, quality
-measures. All have the same frames and show the current one."""
+"""Timeline: the status of every frame as a strip, and above it plots that can be chosen (gui/curves). All have the same
+frames and show the current one."""
 import numpy as np
 import pyqtgraph as pg
 from PySide6 import QtCore, QtGui, QtWidgets
 
 from multitrackpy import results
-from multitrackpy.geometry import yaw_pitch_roll
+from multitrackpy.gui import curves
 from multitrackpy.gui.widgets import set_popup
-from multitrackpy.naming import ANAT, CAMERA_SYSTEM, TRACKING_LEDS
+from multitrackpy.naming import CAMERA_SYSTEM
 
 MAX_COLUMNS = 4000  # of the strip
 MAX_POINTS = 2000  # of a curve, at most what a screen can show: they are drawn again whenever the cursor moves
-ANGLE_PLOT = 'angles'
-# Name, column of yaw_pitch_roll, colour, tip
-ANGLES = (('pitch', 1, (235, 70, 70), "Positive: nose up"), ('roll', 2, (60, 170, 60), "Positive: right side down"),
-          ('yaw', 0, (80, 130, 250), "Positive: turned to the left, seen from above"))
-_ANGLE = {name: (column, color) for name, column, color, _ in ANGLES}
-HIGH_IS_BAD = ('rms', 'n_unexplained')
 STATUS_COLORS = {results.STATUS_FAILED: (200, 60, 60), results.STATUS_OK: (60, 150, 80),
                  results.STATUS_RESOLVED: (70, 130, 200), results.STATUS_AMBIGUOUS: (230, 160, 40),
                  results.STATUS_MANUAL: (170, 110, 220)}
@@ -90,8 +84,7 @@ class _Plot(pg.PlotWidget):
         self.hideButtons()
         self.disableAutoRange(axis='x')  # else, a new plot would change the frames that all linked plots show
         self.setLimits(xMin=timeline.first - 1, xMax=timeline.last + 1)
-        axis = self.getAxis('left')
-        axis.setWidth(50)  # the frames are at the same place in all plots
+        self.getAxis('left').setWidth(50)  # the frames are at the same place in all plots
         for name in ('left', 'bottom'):
             self.getAxis(name).enableAutoSIPrefix(False)  # numbers as they are, not in thousands
         self.cursor_line = pg.InfiniteLine(pos=timeline.fridx, angle=90, movable=True,
@@ -100,8 +93,28 @@ class _Plot(pg.PlotWidget):
         self.addItem(self.cursor_line)
         self.cursor_line.sigPositionChanged.connect(lambda: timeline.choose(self.cursor_line.value()))
         self.scene().sigMouseClicked.connect(lambda event: self._on_click(event, timeline))
-        self.curves = {}
-        self.label = _Text(self)  # what is shown, with the values at the current frame
+
+    def _on_click(self, event, timeline):
+        if event.button() == QtCore.Qt.LeftButton and self.sceneBoundingRect().contains(event.scenePos()):
+            timeline.choose(self.getPlotItem().vb.mapSceneToView(event.scenePos()).x())
+
+    def move_cursor(self, fridx):
+        with QtCore.QSignalBlocker(self.cursor_line):
+            self.cursor_line.setValue(fridx)
+
+
+class _CurvePlot(_Plot):
+    """One or several curves with a common scale, and their values at the current frame."""
+
+    def __init__(self, timeline):
+        super().__init__(timeline)
+        self.hideAxis('bottom')
+        self.setMinimumHeight(54)
+        self.setXLink(timeline.strip_plot)
+        self.zero_line = self.addLine(y=0, pen=pg.mkPen((90, 90, 90), width=1))
+        self.shown, self.curves = [], {}  # list of Curve; name -> what is drawn
+        self.fridx, self.values, self.note = np.zeros(0, dtype=int), {}, ''
+        self.label = _Text(self)
         self.label.move(56, 2)
 
     def resizeEvent(self, event):
@@ -109,51 +122,79 @@ class _Plot(pg.PlotWidget):
         if hasattr(self, 'label'):
             self.label.resize(max(self.width() - 60, 1), self.label.fontMetrics().height() + 2)
 
-    def _on_click(self, event, timeline):
-        if event.button() == QtCore.Qt.LeftButton and self.sceneBoundingRect().contains(event.scenePos()):
-            timeline.choose(self.getPlotItem().vb.mapSceneToView(event.scenePos()).x())
+    def set_curves(self, shown):
+        self.shown, self.values = shown, {}
+        for name in self.curves.keys() - {curve.name for curve in shown}:
+            self.removeItem(self.curves.pop(name))
+        for curve in shown:
+            if curve.name not in self.curves:
+                self.curves[curve.name] = self.plot(pen=pg.mkPen(curve.color or (200, 200, 200), width=1))
+        self.zero_line.setVisible(any(curve.zero_line for curve in shown))
 
-    def set_frame(self, fridx):
-        with QtCore.QSignalBlocker(self.cursor_line):
-            self.cursor_line.setValue(fridx)
-
-    def write(self, text):
-        self.label.setText(text)
-
-    def scale(self, values):
-        """Sets the range of values to what there is."""
+    def update_values(self, session, base):
+        """Calculates the curves. Returns whether they have to be drawn again."""
+        old, self.fridx = (self.fridx, self.values), np.array(session.result.fridx)
+        self.values = {curve.name: curve.calculate(session, base) for curve in self.shown}
+        self.note = ', '.join(filter(None, dict.fromkeys(curve.describe(session, base) for curve in self.shown)))
+        if np.array_equal(old[0], self.fridx) and old[1].keys() == self.values.keys() and all(
+                np.array_equal(old[1][name], values, equal_nan=True) for name, values in self.values.items()):
+            return False
+        values = np.concatenate([np.zeros(0), *self.values.values()])
         values = values[np.isfinite(values)]
         if len(values):
             low, high = float(values.min()), float(values.max())
             self.setYRange(low, high if high > low else low + 1.0, padding=0.05)
+        return True
+
+    def draw(self, x0, x1):
+        """The curves for the frames that are visible: when zoomed in, every frame."""
+        a, b, step = _part(self.fridx, x0, x1, MAX_POINTS)
+        for curve in self.shown if self.values else []:  # none right after another choice, until they are calculated
+            values, connect = self.values[curve.name][a:b], 'finite'
+            if step > 1 and curve.worst:  # fmax and fmin: without NaN, unless the whole group has no value
+                groups = values[:len(values) // step * step].reshape(-1, step)
+                values = (np.fmax if curve.worst == 'high' else np.fmin).reduce(groups, axis=1)
+            else:
+                values = values[::step]
+            if curve.period:  # no line through gaps, and none from one end to the other
+                with np.errstate(invalid='ignore'):
+                    connect = np.append(np.abs(np.diff(values)) < curve.period / 2, False).astype(np.int32)
+                values = np.nan_to_num(values)
+            self.curves[curve.name].setData(self.fridx[a:b:step][:len(values)], values, connect=connect)
+
+    def write(self, index):
+        """The values at a position of the result (None: the frame is not in there)."""
+        parts = []
+        for curve in self.shown:
+            value = np.nan if index is None else self.values[curve.name][index]
+            text = f"{curve.name} {curve.text.format(value)}" if np.isfinite(value) else curve.name
+            parts.append(text if curve.color is None else f'<span style="color: rgb{curve.color}">{text}</span>')
+        self.label.setText(' '.join(parts) + (f" ({self.note})" if self.note else ''))
 
 
 class Timeline(QtWidgets.QWidget):
     frameChosen = QtCore.Signal(int)
 
     def __init__(self, session, shown=None, parent=None):
-        """shown: names of what is plotted (angles, quality measures); default: the first measure."""
+        """shown: names of the curves that are plotted, None: what is shown at the start."""
         super().__init__(parent)
         self.session = session
         self.first, self.last = session.frame_range()
         self.fridx = self.first
-        result = session.result
-        self.base, self.angles = CAMERA_SYSTEM, None  # see set_base; (n, 3) for the frames of the result
-        self._angles_from, self._angles_text = None, ''  # the transformation that the angles are from; what they are of
-        self.measures = [name for name, values in result.quality.items() if np.any(np.isfinite(values))]
+        self.base = CAMERA_SYSTEM  # see set_base
+        self.curves = curves.available(session)
 
         # The strip with the status, always there
         self.strip_plot = _Plot(self)
         self.strip_plot.setFixedHeight(46)
         self.strip_plot.getAxis('left').setStyle(showValues=False)
         self.strip_plot.setYRange(0, 1, padding=0)
-        self.strip_plot.label.hide()
         self.strip = pg.ImageItem(axisOrder='row-major')
         self.strip.setZValue(-10)
         self.strip_plot.addItem(self.strip)
         self.strip_plot.getPlotItem().vb.sigXRangeChanged.connect(lambda *args: self._on_range())
 
-        self.plots = {}  # ANGLE_PLOT or name of a measure -> _Plot, for what is shown
+        self.plots = {}  # name of the plot -> _CurvePlot, for what is shown
         rows = QtWidgets.QWidget()
         self._rows = QtWidgets.QVBoxLayout(rows)
         self._rows.setContentsMargins(0, 0, 0, 0)
@@ -169,21 +210,18 @@ class Timeline(QtWidgets.QWidget):
         panel = QtWidgets.QWidget()
         boxes = QtWidgets.QVBoxLayout(panel)
         self.boxes = {}
-        for title, entries in (("Head", [(name, tip) for name, _, _, tip in ANGLES]),
-                               ("Quality", [(name, '') for name in self.measures])):
-            boxes.addWidget(QtWidgets.QLabel(title))
-            for name, tip in entries:
-                box = self.boxes[name] = QtWidgets.QCheckBox(name)
-                box.setToolTip(tip)
-                if name in _ANGLE:
-                    box.setStyleSheet(f"color: rgb{_ANGLE[name][1]}; font-weight: bold;")
-                boxes.addWidget(box)
+        for group in dict.fromkeys(curve.group for curve in self.curves.values()):
+            boxes.addWidget(QtWidgets.QLabel(group))
+            for curve in self.curves.values():
+                if curve.group == group:
+                    box = self.boxes[curve.name] = QtWidgets.QCheckBox(curve.name)
+                    box.setChecked(curve.start if shown is None else curve.name in shown)
+                    box.setToolTip(curve.tip)
+                    if curve.color is not None:
+                        box.setStyleSheet(f"color: rgb{curve.color}; font-weight: bold;")
+                    box.toggled.connect(lambda on: self._make_plots())
+                    boxes.addWidget(box)
         set_popup(choose, panel)
-        for name in self.measures[:1] if shown is None else shown:
-            if name in self.boxes:
-                self.boxes[name].setChecked(True)
-        for box in self.boxes.values():
-            box.toggled.connect(lambda on: self._make_plots())
 
         # Coloured boxes, not a character for them: one that the font does not have made Qt crash on some desktops
         legend = QtWidgets.QGridLayout()
@@ -206,84 +244,49 @@ class Timeline(QtWidgets.QWidget):
         layout.setContentsMargins(4, 2, 4, 2)
         layout.addLayout(plots, 1)
         layout.addLayout(side)
-        self.update_angles()
         self._make_plots()
         # Start with what was tracked (zooming out shows the whole recording)
-        tracked = (int(result.fridx.min()), int(result.fridx.max())) if len(result.fridx) else (self.first, self.last)
+        fridx = session.result.fridx
+        tracked = (int(fridx.min()), int(fridx.max())) if len(fridx) else (self.first, self.last)
         self.strip_plot.setXRange(*tracked, padding=0.03)
 
     def shown(self):
-        """Names of what is plotted."""
+        """Names of the curves that are plotted."""
         return [name for name, box in self.boxes.items() if box.isChecked()]
 
     # -----------------------------------------------------------------------------------------------------------------
     def _make_plots(self):
-        """One plot per measure, and one for all angles."""
-        shown = self.shown()
-        wanted = [ANGLE_PLOT] * any(name in _ANGLE for name in shown) + [n for n in shown if n not in _ANGLE]
-        for name in [n for n in self.plots if n not in wanted]:
+        wanted = {}  # name of the plot -> its curves
+        for name in self.shown():
+            curve = self.curves[name]
+            wanted.setdefault(curve.plot or name, []).append(curve)
+        for name in self.plots.keys() - wanted.keys():
             plot = self.plots.pop(name)
             plot.setXLink(None)
             self._rows.removeWidget(plot)
             plot.hide()
             plot.deleteLater()
-        for i, name in enumerate(wanted):
+        for i, (name, shown) in enumerate(wanted.items()):
             if name not in self.plots:
-                plot = self.plots[name] = _Plot(self)
-                plot.hideAxis('bottom')
-                plot.setMinimumHeight(54)
-                plot.setXLink(self.strip_plot)
-                if name == ANGLE_PLOT:
-                    plot.addLine(y=0, pen=pg.mkPen((90, 90, 90), width=1))
-                for curve in _ANGLE if name == ANGLE_PLOT else [name]:
-                    color = _ANGLE[curve][1] if name == ANGLE_PLOT else (200, 200, 200)
-                    plot.curves[curve] = plot.plot(pen=pg.mkPen(color, width=1))
-                self._rows.insertWidget(i, plot)
+                self.plots[name] = _CurvePlot(self)
+                self._rows.insertWidget(i, self.plots[name])
+            self.plots[name].set_curves(shown)
         self.plots = {name: self.plots[name] for name in wanted}  # from top to bottom
         self._scroll.setVisible(bool(wanted))
-        self._scale()
-        self._draw()
+        self.update_values()
         self.set_frame(self.fridx)
 
-    def _scale(self):
-        shown = self.shown()
-        for name, plot in self.plots.items():
-            if name != ANGLE_PLOT:
-                plot.scale(np.asarray(self.session.result.quality[name], dtype=float))
-            elif self.angles is not None:
-                plot.scale(self.angles[:, [column for n, (column, _) in _ANGLE.items() if n in shown]])
+    def _visible(self):
+        return self.strip_plot.getPlotItem().vb.viewRange()[0]
 
     def _on_range(self):
         self._update_strip()
-        self._draw()
-
-    def _draw(self):
-        """The curves for the frames that are visible: when zoomed in, every frame."""
-        (x0, x1), _ = self.strip_plot.getPlotItem().vb.viewRange()
-        fridx, shown = np.asarray(self.session.result.fridx), self.shown()
-        if len(fridx) == 0:
-            return
-        a, b, step = _part(fridx, x0, x1, MAX_POINTS)
-        for plot_name, plot in self.plots.items():
-            for name, curve in plot.curves.items():
-                if plot_name != ANGLE_PLOT:
-                    values = np.asarray(self.session.result.quality[name][a:b], dtype=float)
-                    if step > 1:  # the worst value of each group of frames: the lowest, or for some the highest
-                        n = len(values) // step * step
-                        # fmax and fmin: without NaN, unless the whole group has no value
-                        values = (np.fmax if name in HIGH_IS_BAD else np.fmin).reduce(values[:n].reshape(-1, step), axis=1)
-                    curve.setData(fridx[a:b:step][:len(values)], values, connect='finite')
-                elif name in shown and self.angles is not None:
-                    values = self.angles[a:b:step, _ANGLE[name][0]]
-                    with np.errstate(invalid='ignore'):  # no line through gaps, and none from 180 to -180 degrees
-                        connect = np.append(np.abs(np.diff(values)) < 180, False)
-                    curve.setData(fridx[a:b:step], np.nan_to_num(values), connect=connect.astype(np.int32))
-                else:
-                    curve.setData([], [])
+        for plot in self.plots.values():
+            plot.draw(*self._visible())
 
     def _update_strip(self):
         """The status strip for the frames that are visible, so that single frames show when zoomed in."""
-        (x0, x1), _ = self.strip_plot.getPlotItem().vb.viewRange()
+        x0, x1 = self._visible()
         first, last = max(self.first, int(np.floor(x0))), min(self.last, int(np.ceil(x1)))
         if last < first:
             return
@@ -293,57 +296,33 @@ class Timeline(QtWidgets.QWidget):
         self.strip.setImage(colors[None, :, :], autoLevels=False, levels=(0, 255))
         self.strip.setRect(QtCore.QRectF(first - 0.5, 0, len(colors) * per_column, 1))
 
-    def refresh(self):
-        """Shows the poses of the result as they are now."""
-        self.update_angles()
-        self._update_strip()
-        self._scale()
-        self._draw()
+    # -----------------------------------------------------------------------------------------------------------------
+    def update_values(self):
+        """Calculates the curves from the result and the objects as they are now, and draws those that changed."""
+        for plot in self.plots.values():
+            if plot.update_values(self.session, self.base):
+                plot.draw(*self._visible())
         self._write()
 
-    # -----------------------------------------------------------------------------------------------------------------
-    def set_base(self, base):
-        """The coordinate system that the angles of the head are shown in."""
-        self.base = base
-        self.update_angles()
+    def refresh(self):
+        """Shows the poses of the result as they are now."""
+        self._update_strip()
+        self.update_values()
 
-    def update_angles(self):
-        """Pitch, roll and yaw of anat, or of tracking_leds as long as anat is not defined, as they are now."""
-        scene = self.session.scene
-        source = ANAT if scene.transformation(ANAT, CAMERA_SYSTEM) is not None else TRACKING_LEDS
-        tr = scene.transformation(source, self.base)
-        if tr is not None and tr is self._angles_from:
-            return  # nothing changed
-        self._angles_from = tr
-        moves = tr is not None and tr.dynamic
-        self.angles = yaw_pitch_roll(tr.R) if moves else None
-        self._angles_text = f"{source} in {self.base}" if moves else f"{source} does not move in {self.base}"
-        if ANGLE_PLOT in self.plots:
-            self._scale()
-            self._draw()
-            self._write()
+    def set_base(self, base):
+        """The coordinate system that the curves are shown in."""
+        self.base = base
+        self.update_values()
 
     def _write(self):
-        """The values at the current frame."""
         index = self.session.index(self.fridx)
-        for plot_name, plot in self.plots.items():
-            if plot_name != ANGLE_PLOT:
-                value = np.nan if index is None else float(self.session.result.quality[plot_name][index])
-                plot.write(f"{plot_name} {value:.4g}" if np.isfinite(value) else plot_name)
-                continue
-            parts = []
-            for name in self.shown():
-                if name in _ANGLE:
-                    column, color = _ANGLE[name]
-                    value = np.nan if self.angles is None or index is None else self.angles[index, column]
-                    text = f"{name} {value:.1f}°" if np.isfinite(value) else name
-                    parts.append(f'<span style="color: rgb{color}">{text}</span>')
-            plot.write(f"{' '.join(parts)} ({self._angles_text})")
+        for plot in self.plots.values():
+            plot.write(index)
 
     def set_frame(self, fridx):
         self.fridx = fridx
         for plot in (self.strip_plot, *self.plots.values()):
-            plot.set_frame(fridx)
+            plot.move_cursor(fridx)
         self._write()
 
     def choose(self, x):
