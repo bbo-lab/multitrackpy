@@ -66,15 +66,14 @@ def test_world_from_horizontal_plane():
     # A tilted floor below the cameras, in calibration coordinates
     tilt = Rotation.from_euler('xy', [0.2, -0.15]).as_matrix()
     floor_origin = np.array([1.0, 2.0, -3.0])
-    on_floor = np.array([[0, 0, 0], [10, 0, 0], [0, 8, 0], [-7, -6, 0], [5, -9, 0], [-4, 7, 0.0]])
+    on_floor = np.array([[0, 0, 0], [10, 0, 0], [0, 8, 0], [-4, 7, 0], [-7, -6, 0], [5, -9, 0.0]])  # counterclockwise
     points = on_floor @ tilt.T + floor_origin
     cams, xy, index = clicks(rig, points, rng, noise=0.2)
     solved = np.array([triangulate.world_point(rig, cams[index == i], xy[index == i]).point for i in range(len(points))])
     assert np.abs(solved - points).max() < 0.05
-    up = rig.centers.mean(axis=0)
 
     # z up, origin at the first point, x from the first to the second point
-    frame, plane = frames.world_from_plane(solved, up)
+    frame, plane = frames.world_from_plane(solved)
     assert plane.rms < 0.03 and np.allclose(np.cross(frame.R[0], frame.R[1]), frame.R[2])
     assert np.allclose(frame.R @ frame.R.T, np.eye(3), atol=1e-12)
     in_world = frame.apply(points)
@@ -83,20 +82,28 @@ def test_world_from_horizontal_plane():
     assert np.allclose(frame.inverse().apply(in_world), points)
     first, second = frame.apply(solved[0]), frame.apply(solved[1])
     assert np.allclose(first[:2], 0, atol=1e-9) and second[0] > 9 and abs(second[1]) < 1e-9
-    # Whatever the order of the other points and the side that "up" is given from the fit as
-    assert np.allclose(frames.world_from_plane(solved[[0, 1, 5, 4, 3, 2]], up)[0].R, frame.R, atol=1e-9)
+    # The order gives the direction of z (right-hand rule), wherever it starts and whatever the direction of the floor
+    for turn in (np.eye(3), Rotation.from_rotvec([3.0, 0.2, 0]).as_matrix(), Rotation.from_rotvec([0, 1.6, 0.4]).as_matrix()):
+        for k in range(len(solved)):
+            around = np.roll(solved, k, axis=0) @ turn.T
+            assert np.allclose(frames.right_hand_plane(around).normal, turn @ plane.normal, atol=1e-9)
+            assert np.allclose(frames.right_hand_plane(around[::-1]).normal, -turn @ plane.normal, atol=1e-9)
+    clockwise, down = frames.world_from_plane(solved[[0, 1, 5, 4, 3, 2]])
+    assert np.allclose(clockwise.R, frame.R * [[1], [-1], [-1]], atol=1e-9) and np.allclose(down.distance[:2], -plane.distance[:2])
     # Other origin and x; points off the plane are projected onto it
-    other, _ = frames.world_from_plane(solved, up, origin=solved[2], x_point=solved[3])
+    other, _ = frames.world_from_plane(solved, origin=solved[2], x_point=solved[3])
     assert np.allclose(other.apply(solved[2])[:2], 0, atol=1e-9) and np.allclose(other.R[2], frame.R[2])
-    lifted, _ = frames.world_from_plane(solved, up, origin=solved[0] + 5 * plane.normal, x_point=solved[1] + 2 * plane.normal)
+    lifted, _ = frames.world_from_plane(solved, origin=solved[0] + 5 * plane.normal, x_point=solved[1] + 2 * plane.normal)
     assert np.allclose(lifted.R, frame.R, atol=1e-9) and np.allclose(lifted.t, frame.t, atol=1e-9)
-    # Points on a line give no plane
-    for bad in (solved[:2], np.outer(np.arange(4.0), [1, 2, 3])):
+    # Points on a line give no plane, and an outline that crosses itself or goes back on itself no direction
+    square = np.array([[0, 0, 0], [1, 0, 0], [1, 1, 0], [0, 1, 0.0]])
+    for bad, why in ((solved[:2], 'at least 3'), (np.outer(np.arange(4.0), [1, 2, 3]), 'on a line'),
+                     (square[[0, 1, 3, 2]], 'crosses itself'), (square[[0, 1, 2, 1]], 'no area')):
         try:
-            frames.world_from_plane(bad, up)
+            frames.world_from_plane(bad)
             raise AssertionError("no error for points that define no plane")
-        except ValueError:
-            pass
+        except ValueError as e:
+            assert why in str(e), e
 
 
 def test_anatomy_from_eyes_and_nose():
@@ -198,7 +205,11 @@ def test_marked_objects_and_their_files():
     assert (to_world.source, to_world.target, to_world.dynamic, to_world.made_from) == (
         'camera_system', 'world', False, 'xyplane')
     assert np.abs(to_world.apply(floor) - on_floor).max() < 0.1 and to_world.quality['plane_rms'] < 0.05
-    assert to_world.rule['origin'] == 'p0' and to_world.rule['x_towards'] == 'p1'
+    assert to_world.axes == 'enu' and to_world.rule == {
+        'method': 'plane_fit', 'normal': 'right_hand', 'origin': 'p0', 'up': 'normal', 'east': ['p0', 'p1'],
+        'north': 'orthogonal', 'steps': ['up', 'east', 'north']}
+    assert kinds.of('xyplane').warning(plane.solution['points'], rig) == ''
+    assert 'away from them' in kinds.of('xyplane').warning(plane.solution['points'][::-1], rig)
     # Three points define a plane, two do not: the points are solved, but there is no transformation
     plane.remove_click('p2'), plane.remove_click('p3'), plane.remove_click('p4', camera=0)
     assert plane.solve(rig)['n_views'].tolist() == [3, 3, 0, 0, 2] and tf.from_object(plane, rig) is not None
@@ -230,6 +241,7 @@ def test_marked_objects_and_their_files():
     to_anat = tf.from_object(anatomy, rig, 'rat')
     assert (to_anat.source, to_anat.target, to_anat.made_from) == ('tracking_leds', 'anat', 'anatomy')
     assert to_anat.rule['pitch_offset'] == 'rat' and to_anat.rule['pitch_offset_deg'] == 30.0
+    assert to_anat.axes == 'flu' and list(to_anat.rule)[-1] == 'steps' and set(to_anat.rule['steps']) <= set(to_anat.rule)
     a = to_anat.apply(sol['points'])
     assert a[0, 1] > 0 > a[1, 1] and np.allclose(a[0] + a[1], 0, atol=1e-9)  # FLU, origin between the eyes
     assert np.isclose(np.rad2deg(np.arctan2(-a[2, 2], a[2, 0])), 30)  # forward is 30 degrees above the eyes-nose line
@@ -318,8 +330,8 @@ def test_marked_objects_and_their_files():
         assert info['rule']['pitch_offset'] == 'rat' and info['rule']['pitch_offset_deg'] == 30.0
         for tr in (to_world, to_anat):
             stored = tf.read(naming.transformation_file(repo / 'a', tr.source, tr.target))
-            assert (stored.source, stored.target, stored.made_from, stored.rule) == (
-                tr.source, tr.target, tr.made_from, tr.rule)
+            assert (stored.source, stored.target, stored.axes, stored.made_from, stored.rule) == (
+                tr.source, tr.target, tr.axes, tr.made_from, tr.rule)
             assert np.allclose(stored.R, tr.R, atol=1e-9) and np.allclose(stored.t, tr.t, atol=1e-5)
         stored = tf.read(naming.tracking_file(repo / 'a'))
         assert stored.dynamic and (stored.source, stored.target) == ('tracking_leds', 'camera_system')
@@ -451,7 +463,7 @@ def test_scene_geometry_in_any_base_system():
 
 
 def test_outline_of_an_xy_plane():
-    """The marked points are the corners of the area that is drawn, in whatever order they were marked."""
+    """The marked points are the corners of the area that is drawn, in their order."""
     from itertools import permutations
     from scipy.spatial.transform import Rotation as Rot
     from multitrackpy import kinds
@@ -464,7 +476,7 @@ def test_outline_of_an_xy_plane():
 
     arena = np.array([[0, 0, 0], [40, 0, 0], [40, 25, 0], [0, 25, 0]]) @ R.T + shift
     for order in permutations(range(4)):
-        assert same_way_round(outline(arena[list(order)]), arena)
+        assert np.allclose(outline(arena[list(order)]), arena[list(order)])
         assert same_way_round(outline(arena[list(order[:3])]), arena)  # the fourth corner is found
     assert same_way_round(outline(np.insert(arena, 1, np.nan, axis=0)), arena)  # a point that is not solved
     skewed = np.array([[0, 0, 0], [40, 0, 0], [50, 25, 0], [10, 25, 0]]) @ R.T + shift
@@ -473,7 +485,9 @@ def test_outline_of_an_xy_plane():
     angle = np.deg2rad(60 * np.arange(6))
     hexagon = np.stack((20 * np.cos(angle), 20 * np.sin(angle), np.zeros(6)), axis=1)
     uneven = hexagon + np.outer([1, -1, 1, -1, 1, -1], [0, 0, 0.3])
-    assert same_way_round(outline((uneven @ R.T + shift)[[0, 3, 1, 5, 2, 4]]), hexagon @ R.T + shift)
+    assert same_way_round(outline(uneven @ R.T + shift), hexagon @ R.T + shift)
+    bent = np.array([[0, 0, 0], [4, 0, 0], [4, 1, 0], [1, 1, 0], [1, 3, 0], [0, 3, 0.0]]) @ R.T + shift  # an L
+    assert np.allclose(outline(bent), bent) and np.allclose(frames.right_hand_plane(bent).normal, R[:, 2])
     assert outline(arena[:2]) is None and outline(np.outer(np.arange(4.0), [1, 2, 3])) is None
 
 

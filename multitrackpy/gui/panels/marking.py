@@ -273,6 +273,7 @@ class MarkingPanel(Panel):
         if self._defines(obj):
             problem = self.marking.system_problem(kind.DEFINES)
             lines.append(f"{kind.DEFINES} is " + ("defined" if problem is None else f"not defined: {problem}"))
+            lines.append(plugins.call(f"Kind {obj.kind}", kind.warning, obj.solution['points'], self.session.rig))
         lines.append(plugins.call(f"Kind {obj.kind}", kind.describe, None if obj.dynamic else obj.solution['points'],
                                   self.session.result.model.unit or ''))
         return "\n".join(line for line in lines if line)

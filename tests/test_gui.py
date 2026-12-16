@@ -15,7 +15,8 @@ from scipy.spatial.transform import Rotation
 sys.path.insert(0, str(Path(__file__).parent))
 from test_synthetic import MODEL, setup, track  # noqa: E402
 
-from multitrackpy import markedobjects as mo, naming, objectmodel, plugins, provenance, transformations as tf  # noqa: E402
+from multitrackpy import kinds, markedobjects as mo, naming, objectmodel, plugins, provenance  # noqa: E402
+from multitrackpy import transformations as tf  # noqa: E402
 from multitrackpy.frames import fit_rectangle  # noqa: E402
 
 try:
@@ -917,6 +918,18 @@ def test_removing_redo_and_importing():
         assert session.redo() is None and session.undo() == CORRECTED and np.isfinite(session.result.t[50, 0])
         assert session.redo() == CORRECTED and np.isnan(session.result.t[50, 0]) and 50 in session.correcting.corrections
         session.undo()
+        # A plane whose outline crosses itself gives no world; marked clockwise, z points down
+        for order, problem in (([0, 1, 3, 2], 'crosses itself'), ([0, 3, 2, 1], None), ([0, 1, 2, 3], None)):
+            for i, p in enumerate(FLOOR[order]):
+                for cam in (0, 1, 2):
+                    session.marking.set_click('xyplane', f'p{i}', 0, cam, rig.project_pixels(p[None])[cam, 0])
+            found = session.marking.system_problem('world')
+            assert found is None if problem is None else problem in found, found
+            warning = kinds.of('xyplane').warning(session.marking.objects['xyplane'].solution['points'], session.rig)
+            assert (warning != '') == (order == [0, 3, 2, 1])
+            if problem is None:
+                up = session.scene.fixed['world'].apply(FLOOR[0] + [0, 0, 1])[2]
+                assert np.isclose(up, -1 if warning else 1, atol=1e-3)
         # Two planes: if the one that world is made from is removed, the other one takes over
         session.marking.add_object('second', kind='xyplane')
         for i, p in enumerate(FLOOR[[2, 3, 0]]):

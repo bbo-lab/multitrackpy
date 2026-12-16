@@ -12,7 +12,9 @@ draw an area and say something about it, and can define a coordinate system. For
         LIVES_IN, DEFINES = CAMERA_SYSTEM, 'box_corner'
 
         def system(self, names, points, rig, number):
-            return frame_from_three_points(*points[:3]), {'origin': 'corner', 'x_towards': 'along_x'}, {}
+            rule = {'method': 'three_points', 'origin': 'corner', 'x': ['corner', 'along_x'], 'y': ['corner', 'along_y'],
+                    'z': 'orthogonal', 'steps': ['x', 'y', 'z']}
+            return frame_from_three_points(*points[:3]), rule, {}
 
         def describe(self, points, unit):
             return f"{np.linalg.norm(points[1] - points[0]):.2f} {unit} along x"
@@ -67,6 +69,7 @@ class Kind:
     POINTS = ()  # names of the points that every object of this kind has
     LIVES_IN = None  # CAMERA_SYSTEM or TRACKING_LEDS, if the objects have to be fixed there. None: anywhere, also dynamic
     DEFINES = None  # name of the coordinate system that follows from such an object, see system(). Needs LIVES_IN
+    AXES = None  # what x, y and z of it are, by their initials: 'enu' (east, north, up), 'flu' (forward, left, up)
     OPTION = None  # an Option for that
 
     def __init_subclass__(cls):
@@ -82,8 +85,17 @@ class Kind:
 
         Returns (frames.Frame from LIVES_IN into it, rule, quality); the last two are dicts that are written into the file of
         the transformation: how it was made, and how good it is. Raises ValueError with the reason if it is not defined (yet).
+
+        The rule is for programs, so it has keywords instead of sentences: `method`, `origin`, for every axis where it comes
+        from, and `steps`, the keys of the rule that set or turn the axes, in this order. An axis is `[a, b]` (from point a to
+        point b), `orthogonal` (by the right-hand rule from the other two) or the name of another direction. It is made
+        perpendicular to those of the steps before. The keys of the OPTION are added.
         """
         raise NotImplementedError
+
+    def warning(self, points, rig):
+        """Text for the user if the coordinate system is defined, but probably not as it was meant; else ''."""
+        return ''
 
     def polygon(self, points):
         """Corners (k, 3) of a flat area to draw, None if there is none."""

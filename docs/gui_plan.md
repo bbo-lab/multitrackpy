@@ -250,7 +250,7 @@ transformation is a rule applied to it and a file of its own, so a rule can chan
 
 | Kind | Lives in | Points | Transformation made from it |
 |---|---|---|---|
-| `xyplane` | `camera_system` | any number ≥ 3, not on a line | `camera_system` → `world`: z is the normal of the plane fitted to all points, pointing up (to the side of the cameras); the origin is the first point; x points from the first to the second point; y = z × x. |
+| `xyplane` | `camera_system` | any number ≥ 3, not on a line | `camera_system` → `world`: z is the normal of the plane fitted to all points, by the right-hand rule over the points in their order (counterclockwise as seen from above: up); the origin is the first point; x points from the first to the second point; y = z × x. |
 | `anatomy` | `tracking_leds` | `eye_left`, `eye_right`, `nose`; further points as needed | `tracking_leds` → `anat` (FLU): origin between the eyes; pre-forward from there to the nose; pre-up perpendicular to pre-forward and the line between the eyes; left perpendicular to both; forward and up are pre-forward and pre-up turned around left by the pitch offset. |
 
 **Pitch offset** of `anat`: asked for directly when an `anatomy` object is created, with the options

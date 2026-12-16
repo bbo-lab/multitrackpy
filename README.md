@@ -147,9 +147,11 @@ sets the selected point there, dragging moves a click, and a right click removes
 different frames. The dashed lines show where the selected point has to be according to its other clicks. Two
 kinds of objects define a coordinate system:
 
-- an **xy plane** (three or more points on the floor): `world`, with z up, the origin at the first point and x
-  towards the second. The area between the points is drawn, e.g. the arena if its corners are marked; with three
-  points, the fourth corner is that of a parallelogram;
+- an **xy plane** (three or more points on the floor, one after the other around an area and **counterclockwise as seen
+  from above**): `world`, with the origin at the first point and x towards the second. The order of the points gives the
+  direction of z, by the right-hand rule; the dock warns if z points away from the cameras. If the outline crosses
+  itself, there is no `world`. The area between the points is drawn, e.g. the arena if its corners are marked; with
+  three points, the fourth corner is that of a parallelogram;
 - an **anatomy** (`eye_left`, `eye_right`, `nose`): `anat`, with x forward, y left, z up, the origin between the
   eyes, and forward pitched up from the eyes–nose line by the pitch offset (none 0°, rat 30°, mouse 40°, or
   custom).
@@ -175,6 +177,33 @@ alignment are shown, and there are two ways:
 Ctrl+Z takes a step back, Ctrl+Shift+Z makes it again, Ctrl+S writes `PREFIX_object_NAME.yml` (with the clicks in `_marks.csv`) and the
 transformations `PREFIX_transformation_camera_system_to_world.yml` / `..._tracking_leds_to_anat.yml`. From
 Python, `multitrackpy.transformations.read` and `chain` give the transformations between all coordinate systems.
+
+These two files say what the axes are and how they were found:
+
+```yaml
+from: camera_system
+to: world
+axes: enu
+rule: {method: plane_fit, normal: right_hand, origin: p0, up: normal, east: [p0, p1], north: orthogonal,
+       steps: [up, east, north]}
+```
+```yaml
+from: tracking_leds
+to: anat
+axes: flu
+rule: {method: eyes_nose, origin: eyes_center, forward: [eyes_center, nose], left: [eye_right, eye_left],
+       up: orthogonal, pitch_offset: rat, pitch_offset_deg: 30.0, steps: [forward, left, up, pitch_offset]}
+```
+
+- `axes`: what x, y and z are: east-north-up or forward-left-up. East and north are only compass directions if the rule
+  says so; `east: [p0, p1]` is just the direction between two points.
+- `method`: `plane_fit` fits a plane to all solved points; its `normal` follows from their order by the right-hand rule.
+  `eyes_nose` uses the eyes and the nose; `eyes_center` is the point between the eyes.
+- `steps`: the keys that set or turn the axes, in this order. An axis is made perpendicular to those of the steps before
+  it, so only the first one is exactly as given.
+- Values of an axis: `normal` (of the plane), `[a, b]` (from point a to point b), or `orthogonal` (by the right-hand rule
+  from the other two).
+- `pitch_offset` turns the axes of the steps before it around `left`; a positive angle turns `forward` up.
 
 **Correcting** (dock "Correction") changes the pose of the current frame:
 

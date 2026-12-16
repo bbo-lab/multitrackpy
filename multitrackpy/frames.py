@@ -79,23 +79,45 @@ def fit_plane(points):
     return Plane(centroid, normal, (points - centroid) @ normal)
 
 
-def world_from_plane(plane_points, up, origin=None, x_point=None):
+def right_hand_plane(points):
+    """fit_plane() with the direction of the normal by the right-hand rule: seen from its tip, the points (n, 3) go
+    counterclockwise around the area that they enclose in their order. Raises ValueError if that outline crosses itself."""
+    points = np.asarray(points, dtype=float).reshape(-1, 3)
+    points = points[np.all(np.isfinite(points), axis=1)]
+    plane = fit_plane(points)
+    u = _unit(np.cross(plane.normal, np.eye(3)[np.argmin(np.abs(plane.normal))]), "The plane")
+    xy = (points - plane.point) @ np.stack((u, np.cross(plane.normal, u)), axis=1)
+
+    def side(a, b, p):
+        """> 0: p is left of the line from a to b."""
+        return (b[0] - a[0]) * (p[1] - a[1]) - (b[1] - a[1]) * (p[0] - a[0])
+
+    edges = list(zip(xy, np.roll(xy, -1, axis=0)))
+    for i, (a, b) in enumerate(edges):
+        for c, d in edges[i + 1:]:
+            if side(a, b, c) * side(a, b, d) < 0 and side(c, d, a) * side(c, d, b) < 0:
+                raise ValueError("The outline through the points in their order crosses itself, so the direction of the "
+                                 "normal is not defined. They have to go around the area one after the other")
+    area = sum(a[0] * b[1] - a[1] * b[0] for a, b in edges) / 2
+    if abs(area) < 1e-9 * np.max(np.ptp(xy, axis=0)) ** 2:
+        raise ValueError("The points enclose no area in their order, so the direction of the normal is not defined")
+    return plane if area > 0 else Plane(plane.point, -plane.normal, -plane.distance)
+
+
+def world_from_plane(plane_points, origin=None, x_point=None):
     """World system with z along gravity, from points on a horizontal plane (the xy plane of the world).
 
-    plane_points (n, 3): points on the plane, in the order in which they were marked, in calibration coordinates.
+    plane_points (n, 3): points on the plane, in calibration coordinates, one after the other around an area and
+        counterclockwise as seen from above: z follows from their order by the right-hand rule (right_hand_plane).
         The plane is fitted to all of them.
-    up: a point on the upper side of the plane, e.g. a camera position for cameras above the arena (the plane fit
-        itself cannot tell up from down).
     origin: point that becomes the origin after projection onto the plane. Default: the first plane point.
     x_point: +x points from the origin towards this point (projected onto the plane). Default: the second plane
         point.
 
-    z points up, y = z cross x. Returns (Frame calibration -> world, Plane with its normal pointing up).
+    y = z cross x. Returns (Frame calibration -> world, Plane with z as its normal).
     """
     plane_points = np.asarray(plane_points, dtype=float).reshape(-1, 3)
-    plane = fit_plane(plane_points)
-    if (np.asarray(up, dtype=float) - plane.point) @ plane.normal < 0:
-        plane = Plane(plane.point, -plane.normal, -plane.distance)
+    plane = right_hand_plane(plane_points)
     z = plane.normal
     o = plane.project(plane_points[0] if origin is None else origin)
     x = np.asarray(plane_points[1] if x_point is None else x_point, dtype=float) - o
