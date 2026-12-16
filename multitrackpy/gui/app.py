@@ -1,5 +1,6 @@
 """multitrackpy-gui [RESULT]: start of the program."""
 import argparse
+import faulthandler
 import logging
 import sys
 
@@ -12,6 +13,7 @@ def main(argv=None):
     parser.add_argument('result', nargs='?', default=None)
     parser.add_argument('--verbose', action='store_true')
     args = parser.parse_args(argv)
+    faulthandler.enable()  # a crash in Qt or VTK says where in Python it happened
     logging.basicConfig(level=logging.INFO if args.verbose else logging.WARNING, format='%(message)s')
     try:
         from PySide6 import QtCore, QtWidgets

@@ -227,6 +227,7 @@ def test_main_window(screenshots=None):
     if not HAVE_GUI:
         print("GUI packages are not installed: skipped")
         return
+    from PySide6 import QtGui
     from multitrackpy import scene as sc
     from multitrackpy.gui import view3d
     from multitrackpy.gui.mainwindow import MainWindow
@@ -245,6 +246,24 @@ def test_main_window(screenshots=None):
             app.processEvents()
             if screenshots is not None:
                 window.grab().save(str(Path(screenshots) / f"{name}.png"))
+
+        # No characters that a font may not have: looking for another font crashed (in fontconfig) on a real desktop
+        texts = [w.text() for kind in (QtWidgets.QLabel, QtWidgets.QAbstractButton) for w in window.findChildren(kind)]
+        texts += [a.text() for a in window.findChildren(QtGui.QAction)]
+        texts += [w.itemText(i) for w in window.findChildren(QtWidgets.QComboBox) for i in range(w.count())]
+        assert 'ambiguous' in texts and all(ord(c) < 256 for text in texts for c in text) and '&#' not in ''.join(texts)
+        # Groups of frames without any value in a long recording: a gap, no warning
+        import warnings
+        from multitrackpy.gui import timeline as tl
+        kept, tl.MAX_COLUMNS = tl.MAX_COLUMNS, 5
+        rms = window.session.result.quality['rms']
+        original, rms[:12] = rms.copy(), np.nan
+        with warnings.catch_warnings():
+            warnings.simplefilter('error')
+            window.timeline._plot_measure('rms')
+        shown = window.timeline.curve.getData()[1]
+        assert len(shown) == 20 and np.all(np.isnan(shown[:2])) and np.isclose(shown[2], np.nanmax(original[12:18]))
+        rms[:], tl.MAX_COLUMNS = original, kept
 
         window.set_frame(40)
         app.processEvents()

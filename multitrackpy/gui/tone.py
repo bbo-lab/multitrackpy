@@ -90,7 +90,7 @@ class ToneControl(QtWidgets.QToolButton):
             slider.setValue(int(round(100 * np.log2(getattr(tone, name)))))
             slider.blockSignals(False)
             self.values[name].setText(f"{getattr(tone, name):.2f}")
-        self.setText("Contrast" if tone == Tone() else f"Contrast {tone.contrast:.1f}  γ {tone.gamma:.1f}")
+        self.setText("Contrast" if tone == Tone() else f"Contrast {tone.contrast:.1f}, gamma {tone.gamma:.1f}")
 
     def _on_slider(self):
         self.changed.emit(Tone(*(2 ** (self.sliders[name].value() / 100) for name in ('contrast', 'gamma'))))

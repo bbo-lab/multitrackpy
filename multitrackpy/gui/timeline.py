@@ -1,7 +1,7 @@
 """Timeline: the status of every frame as a strip, a quality measure as a curve, and the current frame."""
 import numpy as np
 import pyqtgraph as pg
-from PySide6 import QtCore, QtWidgets
+from PySide6 import QtCore, QtGui, QtWidgets
 
 from multitrackpy import results
 
@@ -46,6 +46,8 @@ class Timeline(QtWidgets.QWidget):
         self.plot.setMouseEnabled(x=True, y=False)
         self.plot.showAxis('left', True)
         self.plot.setLabel('bottom', 'frame')
+        for axis in ('left', 'bottom'):
+            self.plot.getAxis(axis).enableAutoSIPrefix(False)  # frame numbers as they are, not in thousands
         self.plot.setLimits(xMin=self.first - 1, xMax=self.last + 1)
         self.curve = self.plot.plot(pen=pg.mkPen((200, 200, 200), width=1), connect='finite')
         self.strip = pg.ImageItem(axisOrder='row-major')
@@ -64,12 +66,20 @@ class Timeline(QtWidgets.QWidget):
         self.measure.addItems(names)
         self.measure.setToolTip("Quality measure that is plotted")
         self.measure.currentTextChanged.connect(self._plot_measure)
-        legend = QtWidgets.QLabel(' '.join(
-            f'<span style="color: rgb{STATUS_COLORS[s]}">&#9632;</span> {results.STATUS_NAMES[s]}'
-            for s in results.STATUS_NAMES))
+        # Coloured boxes, not a character for them: one that the font does not have made Qt crash on some desktops
+        legend = QtWidgets.QHBoxLayout()
+        legend.setSpacing(4)
+        for status, name in results.STATUS_NAMES.items():
+            box = QtGui.QPixmap(9, 9)
+            box.fill(QtGui.QColor(*STATUS_COLORS[status]))
+            label = QtWidgets.QLabel()
+            label.setPixmap(box)
+            legend.addWidget(label)
+            legend.addWidget(QtWidgets.QLabel(name))
+        legend.addStretch(1)
         side = QtWidgets.QVBoxLayout()
         side.addWidget(self.measure)
-        side.addWidget(legend)
+        side.addLayout(legend)
         side.addStretch(1)
         layout = QtWidgets.QHBoxLayout(self)
         layout.setContentsMargins(4, 2, 4, 2)
@@ -89,8 +99,8 @@ class Timeline(QtWidgets.QWidget):
             if step > 1:  # the worst value of each group of frames: the lowest, for the rms the highest
                 n = len(values) // step * step
                 grouped = values[:n].reshape(-1, step)
-                with np.errstate(all='ignore'):
-                    values = np.nanmax(grouped, axis=1) if name in ('rms', 'n_unexplained') else np.nanmin(grouped, axis=1)
+                # fmax and fmin: without NaN, unless the whole group has no value (a warning with nanmax and nanmin)
+                values = (np.fmax if name in ('rms', 'n_unexplained') else np.fmin).reduce(grouped, axis=1)
                 fridx = fridx[:n:step]
             self.curve.setData(fridx, values)
             finite = values[np.isfinite(values)]
