@@ -16,11 +16,28 @@ class Dock(QtWidgets.QDockWidget):
 
     def __init__(self, title, parent=None):
         super().__init__(title, parent)
+        self._mouse_events = 0  # that are being handled
         self.topLevelChanged.connect(lambda floating: self._check_frame())
 
     def showEvent(self, event):
         super().showEvent(event)
         self._check_frame()
+
+    def event(self, event):
+        if event.type() != QtCore.QEvent.MouseMove:
+            return super().event(event)
+        self._mouse_events += 1
+        try:
+            return super().event(event)
+        finally:
+            self._mouse_events -= 1
+
+    def _dragged(self):
+        """Whether the dock is being dragged. On Wayland, the desktop moves the window, and Qt waits for the end of that
+        while it handles the mouse event that started it, without knowing whether the button is pressed. With a new
+        window meanwhile, it would wait forever and ignore the mouse in the whole program."""
+        return (self._mouse_events > 0 or QtWidgets.QWidget.mouseGrabber() is self
+                or QtWidgets.QApplication.mouseButtons() != QtCore.Qt.NoButton)
 
     def _check_frame(self):
         if self._needs_frame():
@@ -32,7 +49,7 @@ class Dock(QtWidgets.QDockWidget):
     def _give_frame(self):
         if not self._needs_frame():
             return
-        if QtWidgets.QApplication.mouseButtons() != QtCore.Qt.NoButton:  # it is still being dragged
+        if self._dragged():
             QtCore.QTimer.singleShot(100, self, self._give_frame)
             return
         geometry = self.geometry()
