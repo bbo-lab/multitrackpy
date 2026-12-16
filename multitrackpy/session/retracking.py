@@ -3,9 +3,7 @@ writes into a temporary folder. Its result is taken over like any other change: 
 import sys
 from pathlib import Path
 
-import numpy as np
-
-from multitrackpy import corrections as corr, methods, naming, provenance, results, tracker
+from multitrackpy import corrections as corr, markedobjects, methods, naming, provenance, results, tracker
 from multitrackpy.session.history import CORRECTED, RETRACKED
 
 
@@ -57,9 +55,8 @@ class Retracking:
         new.output_opts = old.output_opts
         leds_header = provenance.make_header({'leds_source': leds_file}, relative_to=session.tracking_file.parent,
                                              carry=provenance.entries(old.header, 'calibration', 'video'))
-        given = {name: values and {**values, 'points': {
-            point: tuple(float(v) for v in to_new.R @ np.asarray(xyz) + to_new.t)
-            for point, xyz in values['points'].items()}} for name, values in session.marking.given_on_leds().items()}
+        given = {name: values and markedobjects.move_given(values, to_new.R, to_new.t)
+                 for name, values in session.marking.given_on_leds().items()}
         if self._leds_header is None:  # to come back to
             self._leds_header = provenance.read_header(naming.object_file(session.prefix, naming.LEDS))
         session.history.add(RETRACKED, self._state(), self._state, self._set_state)

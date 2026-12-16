@@ -69,7 +69,8 @@ class Sources:
 
     def _find_calibration(self):
         try:
-            return self._find(self._meta['calibration'], self._meta.get('calibration_sha256'))
+            return self._find(self._meta['calibration'], self._meta.get('calibration_sha256')
+                              or self._header.get('dep-hash_calibration'))
         except FileNotFoundError as e:
             raise locations.FilesMissing([self._path(self._meta['calibration'])], str(e)) from None
 

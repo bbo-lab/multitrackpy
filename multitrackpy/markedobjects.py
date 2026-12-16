@@ -21,6 +21,10 @@ poses:
     PREFIX_object_NAME.yml          the object: kind, coordinate system, fixed or dynamic, points
     PREFIX_object_NAME_marks.csv    the clicks: point, fridx, camera, x, y (pixels of the video, 0-based)
     PREFIX_object_NAME_points.csv   dynamic objects only: fridx, point, x, y, z, n_views, pixel_error
+
+Objects can also come from elsewhere: files need no more than format, coordinate_system and the positions (coords of each
+point, or the table of points with fridx, point, x, y, z). Header, clicks, n_views, ray_distance and pixel_error can be
+missing. Points without clicks stay where the file has them.
 """
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -30,7 +34,7 @@ import numpy as np
 from multitrackpy import kinds, naming, plugins, provenance, textio, triangulate
 from multitrackpy.geometry import rms
 from multitrackpy.naming import CAMERA_SYSTEM, TRACKING_LEDS
-from multitrackpy.objectmodel import KIND_LEDS, OBJECT_FORMAT as FORMAT
+from multitrackpy.objectmodel import KIND_LEDS, OBJECT_FORMAT as FORMAT, OBJECT_FORMATS
 from multitrackpy.timing import find_frames
 
 KIND_POINTS = 'points'
@@ -48,11 +52,13 @@ class MarkedObject:
     click_fridx: np.ndarray = None  # (m,)
     click_camera: np.ndarray = None  # (m,)
     click_xy: np.ndarray = None  # (m, 2) pixels of the video
-    # Positions taken over from an object of another recording (import_object), for points that are not solved from
-    # clicks: {'from': its file, 'points': {point name: (x, y, z)}}
+    # Positions that do not come from clicks, used where those do not give one: 'points' {point name: (x, y, z)}, and
+    # 'from', the file of another recording that they were imported from (import_object), None if they are from the file of
+    # the object itself. Dynamic objects: 'points' {point name: (k, 3)}, with the frames in 'fridx' {point name: (k,)}
     given: dict = None
-    # What follows from the clicks (solve)
+    # What follows from both (solve)
     solution: dict = None
+    unit: str = None  # that the file names, None if it was not loaded from one
 
     def __post_init__(self):
         naming.object_file('x', self.name)  # checks the name
@@ -108,7 +114,7 @@ class MarkedObject:
 
     # -----------------------------------------------------------------------------------------------------------------
     def solve(self, rig, result=None):
-        """Computes the points from the clicks.
+        """Computes the points from the clicks; those that have none keep the positions in self.given.
 
         rig: cameras.CameraRig of the recording. result: the TrackingResult, needed for objects in tracking_leds.
         Fills and returns self.solution:
@@ -131,13 +137,16 @@ class MarkedObject:
                 return triangulate.object_point(rig, self.click_camera[sel], self.click_xy[sel], R[sel], t[sel])
             return triangulate.world_point(rig, self.click_camera[sel], self.click_xy[sel])
 
-        frame_ids = np.unique(self.click_fridx) if self.dynamic else np.array([-1])
+        given = {} if self.given is None else {n: p for n, p in self.given['points'].items() if n in self.point_names}
+        clicked = frame_ids = np.unique(self.click_fridx) if self.dynamic else np.array([-1])
+        if self.dynamic and given:
+            frame_ids = np.unique(np.concatenate([clicked] + [self.given['fridx'][name] for name in given]))
         k = len(frame_ids)
         points = np.full((k, n_points, 3), np.nan)
         n_views = np.zeros((k, n_points), dtype=int)
         ray_distance, pixel_error = np.full((k, n_points), np.nan), np.full((k, n_points), np.nan)
         click_error, click_used = np.full(m, np.nan), np.zeros(m, dtype=bool)
-        for i_frame, fridx in enumerate(frame_ids):
+        for i_frame, fridx in zip(np.searchsorted(frame_ids, clicked), clicked):
             for i_point in range(n_points):
                 sel = self.click_point == i_point
                 if self.dynamic:
@@ -151,10 +160,11 @@ class MarkedObject:
                     pixel_error[i_frame, i_point] = rms(sol.pixel_error)
                     click_error[sel], click_used[sel] = sol.pixel_error, sol.used
 
-        if self.given is not None and not self.dynamic:
-            for i_point, name in enumerate(self.point_names):
-                if name in self.given['points'] and not np.all(np.isfinite(points[0, i_point])):
-                    points[0, i_point] = self.given['points'][name]
+        for name, xyz in given.items():
+            i_point, xyz = self.point_names.index(name), np.reshape(xyz, (-1, 3))
+            rows = np.searchsorted(frame_ids, self.given['fridx'][name]) if self.dynamic else np.array([0])
+            fill = ~np.all(np.isfinite(points[rows, i_point]), axis=1)
+            points[rows[fill], i_point] = xyz[fill]
 
         solution = {'click_pixel_error': click_error, 'click_used': click_used}
         if self.dynamic:
@@ -178,25 +188,31 @@ class MarkedObject:
         prefix = naming.prefix_of(tracking_file)
         yml_file, marks_file, points_file = object_files(prefix, self.name)
         folder = yml_file.parent
-        # Sources: the calibration (as the result names it), and the poses for objects that are solved through them
+        # Sources: the calibration (as the result names it); in tracking_leds, the poses that clicks are solved through, or
+        # only the LEDs if there are no clicks
         poses_csv = naming.tracking_file(prefix).with_suffix('.csv')
         poses_header = (result.header if result is not None and result.header else
                         provenance.read_header(poses_csv) if poses_csv.is_file() else None) or {}
+        has_clicks, on_leds = len(self.click_point) > 0, self.coordinate_system == TRACKING_LEDS
+        has_marks = has_clicks or marks_file.is_file()  # without clicks, only to replace those that were there
         carry = provenance.entries(poses_header, 'calibration')
         marks_header = provenance.format_header(provenance.make_header(carry=carry, relative_to=folder))
-        hashed = {'marks': marks_file}
-        if self.coordinate_system == TRACKING_LEDS:
+        hashed = {'marks': marks_file} if has_marks else {}
+        if on_leds and has_clicks:
             hashed['tracking'] = poses_csv
+        elif on_leds:
+            carry = {**carry, **provenance.entries(poses_header, 'leds')}
 
         fmt_int, fmt_float = textio.format_int, textio.format_float
         names = np.array(self.point_names, dtype=str)
-        order = np.lexsort((self.click_camera, self.click_fridx, self.click_point))
-        textio.write_table(marks_file, [
-            ('point', names[self.click_point[order]] if len(order) else []),
-            ('fridx', fmt_int(self.click_fridx[order])), ('camera', fmt_int(self.click_camera[order])),
-            ('x', fmt_float(self.click_xy[order, 0], 2)), ('y', fmt_float(self.click_xy[order, 1], 2)),
-            ('used', fmt_int(sol['click_used'][order])), ('pixel_error', fmt_float(sol['click_pixel_error'][order], 2)),
-        ], marks_header)
+        if has_marks:
+            order = np.lexsort((self.click_camera, self.click_fridx, self.click_point))
+            textio.write_table(marks_file, [
+                ('point', names[self.click_point[order]] if len(order) else []),
+                ('fridx', fmt_int(self.click_fridx[order])), ('camera', fmt_int(self.click_camera[order])),
+                ('x', fmt_float(self.click_xy[order, 0], 2)), ('y', fmt_float(self.click_xy[order, 1], 2)),
+                ('used', fmt_int(sol['click_used'][order])), ('pixel_error', fmt_float(sol['click_pixel_error'][order], 2)),
+            ], marks_header)
         header = provenance.format_header(provenance.make_header(hashed, carry=carry, relative_to=folder))
 
         info = {
@@ -208,100 +224,147 @@ class MarkedObject:
             'time': 'dynamic' if self.dynamic else 'fixed',
             'unit': None if result is None else result.model.unit,
             'point_names': list(self.point_names),
-            'files': {'marks': marks_file.name},
-            'columns': {
-                'marks': {  # one click per row
-                    'point': 'name of the point',
-                    'fridx': 'frame index, 0-based',
-                    'camera': 'camera index, 0-based',
-                    'x': 'pixel of the video, 0-based',
-                    'y': 'pixel of the video, 0-based',
-                    'used': {'values': {'no': 0, 'yes': 1}},  # no: not in the solution, e.g. no pose at this frame
-                    'pixel_error': 'distance of the reprojected point from the click (px)',
-                },
-            },
         }
+        files, columns = {}, {}
+        if has_marks:
+            files['marks'] = marks_file.name
+            columns['marks'] = {  # one click per row
+                'point': 'name of the point',
+                'fridx': 'frame index, 0-based',
+                'camera': 'camera index, 0-based',
+                'x': 'pixel of the video, 0-based',
+                'y': 'pixel of the video, 0-based',
+                'used': {'values': {'no': 0, 'yes': 1}},  # no: not in the solution, e.g. no pose at this frame
+                'pixel_error': 'distance of the reprojected point from the click (px)',
+            }
         if self.dynamic:
-            info['files']['points'] = points_file.name
-            info['columns']['points'] = {  # one point per row
+            files['points'] = points_file.name
+            i_frame, i_point = np.nonzero((sol['n_views'] > 0) | np.all(np.isfinite(sol['points']), axis=2))
+            table = [('fridx', fmt_int(sol['fridx'][i_frame])), ('point', names[i_point] if len(i_point) else [])]
+            table += [(c, fmt_float(sol['points'][i_frame, i_point, k], 4)) for k, c in enumerate('xyz')]
+            columns['points'] = {  # one point per row
                 'fridx': 'frame index, 0-based',
                 'point': 'name of the point',
                 **{c: f'position in {self.coordinate_system}, nan if not solved' for c in 'xyz'},
-                'n_views': 'clicks used',
-                'pixel_error': 'rms distance of the reprojected point from the clicks (px)',
             }
-            i_frame, i_point = np.nonzero(sol['n_views'] > 0)
-            textio.write_table(points_file, [
-                ('fridx', fmt_int(sol['fridx'][i_frame])), ('point', names[i_point] if len(i_point) else []),
-                *[(c, fmt_float(sol['points'][i_frame, i_point, k], 4)) for k, c in enumerate('xyz')],
-                ('n_views', fmt_int(sol['n_views'][i_frame, i_point])),
-                ('pixel_error', fmt_float(sol['pixel_error'][i_frame, i_point], 2)),
-            ], header)
-        else:
-            def number(value, digits):
-                return None if not np.isfinite(value) else round(float(value), digits)
-            info['points'] = {
-                name: {'coords': None if not np.all(np.isfinite(sol['points'][i])) else
-                       [round(float(v), 4) for v in sol['points'][i]],
-                       'n_views': int(sol['n_views'][i]), 'ray_distance': number(sol['ray_distance'][i], 4),
-                       'pixel_error': number(sol['pixel_error'][i], 2)}
-                for i, name in enumerate(self.point_names)}
+            if has_clicks:
+                table += [('n_views', fmt_int(sol['n_views'][i_frame, i_point])),
+                          ('pixel_error', fmt_float(sol['pixel_error'][i_frame, i_point], 2))]
+                columns['points'].update(n_views='clicks used, 0 if the position does not come from clicks',
+                                         pixel_error='rms distance of the reprojected point from the clicks (px)')
+            textio.write_table(points_file, table, header)
+        if files:
+            info.update(files=files, columns=columns)
+        if not self.dynamic:
+            solved = dict(zip(self.point_names, np.isfinite(sol['ray_distance'])))  # from clicks
+            info['points'] = {}
+            for i, name in enumerate(self.point_names):
+                xyz = sol['points'][i]
+                info['points'][name] = {'coords': [round(float(v), 4) for v in xyz] if np.all(np.isfinite(xyz)) else None}
+                if solved[name]:
+                    info['points'][name].update(
+                        n_views=int(sol['n_views'][i]), ray_distance=round(float(sol['ray_distance'][i]), 4),
+                        pixel_error=round(float(sol['pixel_error'][i]), 2))
             more = plugins.call(f"Kind {self.kind}", kinds.of(self.kind).info, sol['points']) or {}
             info.update({key: value for key, value in more.items() if key not in info})
-            if self.given is not None:  # used for points that have no position from clicks (n_views 0)
-                info['given'] = {'from': self.given['from'], 'points': {
-                    name: [round(float(v), 4) for v in xyz] for name, xyz in self.given['points'].items()}}
+            if self.given is not None:  # where it is from, and what clicks have replaced; the others are in points
+                replaced = {name: [round(float(v), 4) for v in xyz] for name, xyz in self.given['points'].items()
+                            if solved.get(name)}
+                given = {**({'from': self.given['from']} if self.given['from'] else {}),
+                         **({'points': replaced} if replaced else {})}
+                if given:
+                    info['given'] = given
         textio.write_yaml(yml_file, info, header, width=110)
         return yml_file
 
     @staticmethod
     def load(filename):
-        """Reads a marked object from its yml file, with the clicks from the marks table next to it. The points are
-        not read but computed again with solve(); read_points() gives what the file says."""
+        """Reads an object from its yml file, with the clicks from the marks table next to it, if it has one. Points with
+        clicks are computed again with solve(), the others are `given`; read_points() gives what the file says."""
         filename = Path(filename)
-        info = textio.read_yaml(filename)
-        if info.get('format') != FORMAT or 'marks' not in (info.get('files') or {}):
-            raise ValueError(f"{filename} does not describe a marked object of multitrackpy")
-        obj = MarkedObject(name=info['name'], coordinate_system=info['coordinate_system'],
-                           dynamic=info.get('time') == 'dynamic', kind=info.get('kind', KIND_POINTS),
-                           point_names=list(info.get('point_names') or []), given=info.get('given'))
-        tab = textio.read_table(filename.with_name(info['files']['marks']), text_columns=('point',))
-        if len(tab['fridx']):
-            for name in tab['point']:
-                if name not in obj.point_names:
-                    obj.point_names.append(str(name))
-            obj.click_point = np.array([obj.point_names.index(name) for name in tab['point']], dtype=int)
-            obj.click_fridx, obj.click_camera = tab['fridx'].astype(np.int64), tab['camera'].astype(int)
-            obj.click_xy = np.stack((tab['x'], tab['y']), axis=1)
+        info = _read_info(filename)
+        files = info.get('files') or {}
+        has_points = info.get('time') != 'dynamic' or 'points' in files or 'marks' not in files
+        data = read_points(filename) if has_points else {'point_names': info.get('point_names') or []}
+        obj = MarkedObject(name=info.get('name') or naming.object_name(filename), coordinate_system=info['coordinate_system'],
+                           dynamic=info.get('time') == 'dynamic', kind=info.get('kind') or KIND_POINTS,
+                           point_names=data['point_names'], unit=info.get('unit'))
+        used = np.zeros(0, dtype=bool)
+        if 'marks' in files:
+            tab = textio.read_table(filename.with_name(files['marks']), ('point',), ('fridx', 'camera', 'x', 'y', 'used'))
+            if len(tab['fridx']):
+                obj.point_names += [n for n in dict.fromkeys(tab['point'].tolist()) if n not in obj.point_names]
+                index = {name: i for i, name in enumerate(obj.point_names)}
+                obj.click_point = np.array([index[name] for name in tab['point'].tolist()], dtype=int)
+                obj.click_fridx, obj.click_camera = tab['fridx'].astype(np.int64), tab['camera'].astype(int)
+                obj.click_xy = np.stack((tab['x'], tab['y']), axis=1)
+                used = tab['used'] > 0 if 'used' in tab else np.ones(len(obj.click_point), dtype=bool)
+        if has_points:
+            obj._take_given(data, info.get('given') or {}, used)
         return obj
+
+    def _take_given(self, data, stored, used):
+        """Fills `given`. data: read_points() of the file, stored: its entry `given`, used: (m,) clicks that a position
+        in the file comes from."""
+        points, frames_of = {str(n): tuple(float(v) for v in xyz) for n, xyz in (stored.get('points') or {}).items()}, {}
+        finite = np.all(np.isfinite(data['points']), axis=-1)
+        for i, name in enumerate(data['point_names']):
+            clicked = used & (self.click_point == self.point_names.index(name))
+            if self.dynamic:
+                rows = finite[:, i] & ~np.isin(data['fridx'], self.click_fridx[clicked])
+                if np.any(rows):
+                    points[name], frames_of[name] = data['points'][rows, i], data['fridx'][rows]
+            elif finite[i] and not np.any(clicked):
+                points.setdefault(name, tuple(float(v) for v in data['points'][i]))
+        if points or stored.get('from'):
+            self.given = {'from': stored.get('from'), 'points': points, **({'fridx': frames_of} if self.dynamic else {})}
+
+
+def move_given(given, R, t):
+    """MarkedObject.given in another coordinate system: x_to = R @ x_from + t."""
+    points = {name: np.asarray(xyz, dtype=float) @ R.T + t for name, xyz in given['points'].items()}
+    return {**given, 'points': {name: xyz if xyz.ndim > 1 else tuple(xyz.tolist()) for name, xyz in points.items()}}
+
+
+def _read_info(filename):
+    info = textio.read_yaml(filename)
+    if not isinstance(info, dict) or info.get('format') not in OBJECT_FORMATS:
+        raise ValueError(f"{filename} does not describe an object (format: {FORMAT})")
+    if 'coordinate_system' not in info:
+        raise ValueError(f"{filename} does not name its coordinate_system ({CAMERA_SYSTEM} or {TRACKING_LEDS})")
+    return info
 
 
 def read_points(filename):
-    """The points of any object file as they are stored, without solving anything: marked objects, and the LEDs
-    (PREFIX_object_leds.yml).
+    """The points of any object file as they are stored, without solving anything: marked objects, the LEDs
+    (PREFIX_object_leds.yml), and files from elsewhere (see module docstring).
 
     Returns a dict: name, kind, coordinate_system, dynamic, unit, point_names, and
         fixed objects:   points (n_points, 3), NaN for points that are not solved
         dynamic objects: fridx (k,) and points (k, n_points, 3), NaN where a point has no position
     """
     filename = Path(filename)
-    info = textio.read_yaml(filename)
-    if info.get('format') != FORMAT:
-        raise ValueError(f"{filename} does not describe a multitrackpy object")
+    info = _read_info(filename)
     names = [str(name) for name in info.get('point_names') or []]
-    out = {'name': info.get('name'), 'kind': info.get('kind', KIND_POINTS), 'unit': info.get('unit'),
-           'coordinate_system': info['coordinate_system'], 'dynamic': info.get('time') == 'dynamic',
-           'point_names': names}
+    out = {'name': info.get('name') or naming.object_name(filename), 'kind': info.get('kind') or KIND_POINTS,
+           'unit': info.get('unit'), 'coordinate_system': info['coordinate_system'],
+           'dynamic': info.get('time') == 'dynamic', 'point_names': names}
     if out['dynamic']:
-        tab = textio.read_table(filename.with_name(info['files']['points']), text_columns=('point',))
+        table = (info.get('files') or {}).get('points')
+        if table is None:
+            raise ValueError(f"{filename} is dynamic, but does not name the table with its points (files: points)")
+        tab = textio.read_table(filename.with_name(table), ('point',), ('fridx', 'x', 'y', 'z'))
+        of_row = tab['point'].tolist()
+        names += [name for name in dict.fromkeys(of_row) if name not in names]
         out['fridx'] = np.unique(tab['fridx'].astype(np.int64))
         out['points'] = np.full((len(out['fridx']), len(names), 3), np.nan)
         if len(out['fridx']):
             i_frame = np.searchsorted(out['fridx'], tab['fridx'].astype(np.int64))
-            i_point = np.array([names.index(name) for name in tab['point']])
-            out['points'][i_frame, i_point] = np.stack((tab['x'], tab['y'], tab['z']), axis=1)
+            index = {name: i for i, name in enumerate(names)}
+            out['points'][i_frame, [index[name] for name in of_row]] = np.stack((tab['x'], tab['y'], tab['z']), axis=1)
     else:
-        stored = info.get('points') or {}
+        stored = {str(name): point for name, point in (info.get('points') or {}).items()}
+        names += [name for name in stored if name not in names]
         out['points'] = np.array([(stored.get(name) or {}).get('coords') or [np.nan] * 3 for name in names],
                                  dtype=float).reshape(len(names), 3)
     return out
@@ -354,7 +417,10 @@ def import_object(filename, result, name=None):
     if data['coordinate_system'] == CAMERA_SYSTEM:
         key = 'dep-hash_calibration'
         theirs, ours = (provenance.read_header(filename) or {}).get(key), (result.header or {}).get(key)
-        if theirs is None or theirs != ours:
+        if theirs is None:
+            raise ValueError(f"{filename.name} does not say which calibration it belongs to. If it is the one of this "
+                             f"recording, put the file next to the result, named PREFIX_object_NAME.yml, and open it again")
+        if theirs != ours:
             raise ValueError(f"{data['name']} was marked with another calibration: positions in {CAMERA_SYSTEM} cannot "
                              f"be taken over")
     else:

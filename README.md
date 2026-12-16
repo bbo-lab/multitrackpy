@@ -164,7 +164,7 @@ kinds of objects define a coordinate system:
 A **rectangle** (`corner0` ... `corner3`, one after the other around it; for a screen from its upper left corner
 clockwise, as seen from its front) can live in either system. The best rectangle through the corners is drawn, with its
 size and the distance of the corners from it in the dock; three corners are enough. For fixed rectangles, it is stored
-in the object file as `rectangle` (`corners`, `width`, `height`, `max_distance`), next to the corners as they were marked.
+in the object file as `rectangle: corners`, next to the corners as they were marked.
 
 "..." next to it removes an object (its files are deleted with the next save) or **imports** one from another
 recording, e.g. the xy plane of the same calibration, or the anatomy of the same animal and head stage. The positions
@@ -209,6 +209,41 @@ rule: {method: eyes_nose, origin: eyes_center, forward: [eyes_center, nose], lef
 - Values of an axis: `normal` (of the plane), `[a, b]` (from point a to point b), or `orthogonal` (by the right-hand rule
   from the other two).
 - `pitch_offset` turns the axes of the steps before it around `left`; a positive angle turns `forward` up.
+
+**Objects from other sources** need no clicks and do not have to be triangulated. Put a file `PREFIX_object_NAME.yml` next
+to the result, and it is shown when the result is opened. This is all that a fixed object needs, here a screen (three
+corners are enough):
+
+```yaml
+format: behaviortracking-object
+coordinate_system: camera_system   # or tracking_leds
+kind: rectangle                    # without it: just points, with any names
+unit: cm                           # optional, but then it has to be that of the recording
+points:
+  corner0: {coords: [-10, 18, 12]}
+  corner1: {coords: [10, 18, 12]}
+  corner2: {coords: [10, 18, 0]}
+```
+
+and this a dynamic one, with the positions in a tab separated table with the columns `fridx` (0-based), `point`, `x`, `y`,
+`z` (others are ignored):
+
+```yaml
+format: behaviortracking-object
+coordinate_system: camera_system
+time: dynamic
+files: {points: PREFIX_object_NAME_points.csv}
+```
+
+Optional are `kind` (with the point names that it needs, e.g. `eye_left`, `eye_right` and `nose` for `kind: anatomy`),
+`name` (default: the one in the file name), `point_names` (the order of the points; default: as in the file), the comment
+header, the clicks (`files: marks`), and what is known about the quality of a point: `n_views`, `ray_distance`,
+`pixel_error`. An `xyplane` or `anatomy` defines its coordinate system without a transformation file. Points without clicks
+stay where the file has them; clicks made in the GUI replace them.
+
+The formats of objects and transformations are called `behaviortracking-object` and `behaviortracking-transformation`,
+because they are not specific to multitrackpy. Files with their former names, `multitrackpy-object` and
+`multitrackpy-transformation`, are read as well.
 
 **Correcting** (dock "Correction") changes the pose of the current frame:
 

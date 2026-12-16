@@ -22,7 +22,7 @@ class XYPlane(Kind):
         rule = {'method': 'plane_fit', 'normal': 'right_hand', 'origin': names[0], 'up': 'normal',
                 'east': [names[0], names[1]], 'north': 'orthogonal', 'steps': ['up', 'east', 'north']}
         distance = {n: round(float(d), 4) for n, d in zip(np.array(names)[solved], plane.distance)}
-        return frame, rule, {'plane_distance': distance, 'plane_rms': round(plane.rms, 4)}
+        return frame, rule, {'plane_distance': distance}
 
     def polygon(self, points):
         return plane_outline(points[np.all(np.isfinite(points), axis=1)])

@@ -28,6 +28,12 @@ class Marking:
             file = naming.transformation_file(prefix, source, system)
             if file.is_file():
                 self._load(file, self._load_transformation)
+            else:  # an object from elsewhere comes without: save() writes it, but there is nothing that has to be saved
+                defining = [name for name, obj in self.objects.items() if kinds.of(obj.kind).DEFINES == system]
+                if defining:
+                    self.made_from[system] = defining[0]
+                    self._update_system(system)
+                    session.modified.discard(system)
         self._stored = set(self.objects)  # names of objects that have files
 
     def _load(self, file, load):
@@ -37,7 +43,9 @@ class Marking:
             self.session.notes.append(f"{file.name} could not be read: {e}")
 
     def _load_object(self, file):
-        obj = markedobjects.MarkedObject.load(file)
+        obj, unit = markedobjects.MarkedObject.load(file), self.session.result.model.unit
+        if obj.given is not None and obj.unit and unit and obj.unit != unit:
+            raise ValueError(f"its positions are in {obj.unit}, those of the recording in {unit}")
         obj.solve(self.session.rig, self.session.result)
         self.objects[obj.name] = obj
         self.session.scene.set_object(obj)
@@ -163,13 +171,14 @@ class Marking:
                 self._update_system(system)
 
     def poses_changed(self):
-        """Objects that were marked on the moving head follow from the poses."""
+        """Objects that were marked on the moving head follow from the poses; those without clicks only from the LEDs."""
         for name, obj in self.objects.items():
-            if obj.coordinate_system == TRACKING_LEDS:
+            if obj.coordinate_system == TRACKING_LEDS and (
+                    len(obj.click_point) or naming.LEDS in self.session.modified):
                 self._resolve(name)
 
     def given_on_leds(self):
-        """Imported positions of the objects in tracking_leds (None: not imported): name -> MarkedObject.given."""
+        """Positions of the objects in tracking_leds that do not come from clicks: name -> MarkedObject.given."""
         return {name: obj.given for name, obj in self.objects.items() if obj.coordinate_system == TRACKING_LEDS}
 
     # -----------------------------------------------------------------------------------------------------------------

@@ -53,8 +53,9 @@ def write_table(filename, columns, header=''):
             f.write('\t'.join(row) + '\n')
 
 
-def read_table(filename, text_columns=()):
-    """Tab separated table -> dict of columns (float arrays; strings for text_columns).
+def read_table(filename, text_columns=(), columns=None):
+    """Tab separated table -> dict of columns (float arrays; strings for text_columns). columns: the only ones to read, as
+    far as they are there (default: all).
 
     The file may start with comment lines (#); the first other line holds the column names."""
     n_comments = 0
@@ -65,7 +66,7 @@ def read_table(filename, text_columns=()):
             line = f.readline()
         names = line.rstrip('\n').split('\t')
         has_data = bool(f.readline().strip())
-    numeric = [i for i, name in enumerate(names) if name not in text_columns]
+    numeric = [i for i, name in enumerate(names) if name not in text_columns and (columns is None or name in columns)]
     if not has_data:
         return {name: np.zeros(0) for name in names}
     skip = n_comments + 1

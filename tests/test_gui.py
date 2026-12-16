@@ -976,6 +976,81 @@ def test_removing_redo_and_importing():
         assert 'another calibration' in error(session.marking.import_object, Path(tmp) / 'a_object_xyplane.yml', 'x')
 
 
+def test_objects_from_elsewhere():
+    """Files with nothing but positions: no header, clicks, point names or quality of the points."""
+    import warnings
+    from bbo import header as bbo_header
+    from multitrackpy import markedobjects as mo
+    from multitrackpy.session import Session
+    with tempfile.TemporaryDirectory() as tmp:
+        tmp = Path(tmp)
+        main, rig, result = write_result(tmp, objects=False)
+
+        def write(name, text, form='behaviortracking-object'):
+            (tmp / f'a_object_{name}.yml').write_text(f'format: {form}\n' + text)
+        write('screen', "coordinate_system: camera_system\nkind: rectangle\npoints:\n  corner0: {coords: [-10, 18, 12]}\n"
+                        "  corner1: {coords: [10, 18, 12]}\n  corner2: {coords: [10, 18, 0]}\n")
+        write('floor', "coordinate_system: camera_system\nkind: xyplane\npoints:\n  p0: {coords: [-8, -8, -3]}\n"
+                       "  p1: {coords: [8, -8, -3]}\n  p2: {coords: [8, 8, -3.0]}\n")
+        write('head', "coordinate_system: tracking_leds\nkind: anatomy\nunit: cm\npoints:\n  nose: {coords: [1.6, 0, 1.9]}\n"
+                      "  eye_left: {coords: [0.3, 0.6, 1.5]}\n  eye_right: {coords: [0.3, -0.6, 1.5]}\n  ear: {coords: null}\n")
+        write('ball', "coordinate_system: camera_system\ntime: dynamic\nfiles: {points: ball.csv}\n", 'multitrackpy-object')  # former name
+        (tmp / 'ball.csv').write_text("fridx\tpoint\tx\ty\tz\tnote\n5\tcenter\t1\t2\t3\tgood\n6\tcenter\t2\t2\t3\t-\n"
+                                      "6\tedge\t2.5\t2\t3\t-\n")
+        write('metres', "coordinate_system: camera_system\nunit: m\npoints:\n  p: {coords: [0.1, 0, 0]}\n")
+        write('lost', "points:\n  p: {coords: [0.1, 0, 0]}\n")
+        before = {f.name: f.read_bytes() for f in tmp.iterdir()}
+        session = Session(main)
+        objects = session.marking.objects
+        assert sorted(objects) == ['ball', 'floor', 'head', 'screen'] and session.modified == set()
+        drawn = [p['xyz'] for p in session.scene.geometry(('object', 'screen'), 'camera_system', 0)]
+        assert any(np.any(np.all(np.isclose(xyz, [-10, 18, 0]), axis=-1)) for xyz in drawn)  # with its fourth corner
+        assert any('metres' in n and 'are in m' in n for n in session.notes) and any('lost' in n for n in session.notes)
+        assert objects['head'].point_names == ['eye_left', 'eye_right', 'nose', 'ear']
+        # They define world and anat, and are shown
+        assert session.scene.systems() == ['camera_system', 'world', 'tracking_leds', 'anat']
+        assert np.allclose(session.scene.fixed['world'].apply([8, -8, -2.0]), [16, 0, 1])
+        assert np.allclose(session.scene.points_in('ball', 'camera_system', [5, 6, 7]),
+                           [[[1, 2, 3], [np.nan] * 3], [[2, 2, 3], [2.5, 2, 3]], [[np.nan] * 3] * 2], equal_nan=True)
+        # They do not depend on the poses, and are not written unless they are changed
+        session.correcting.reject(40)
+        assert 'head' not in session.modified
+        written = [f.name for f in session.save()]
+        assert not any('_object_' in f for f in written) and sum('_to_world' in f or '_to_anat' in f for f in written) == 2
+        assert all((tmp / name).read_bytes() == text for name, text in before.items() if '_object_' in name)
+
+        # Clicks replace single positions, and only as soon as they give one
+        def click(name, point, xyz, fridx, cams):
+            for cam in cams:
+                session.marking.set_click(name, point, fridx, cam, rig.project_pixels(np.array([xyz], dtype=float))[cam, 0])
+        click('ball', 'center', [2, 2, 4], 6, (0, 1))
+        click('ball', 'center', [9, 9, 9], 5, (0,))
+        click('ball', 'center', [3, 2, 3], 7, (0, 1))
+        click('floor', 'p2', [8, 9, -3], 0, (0, 1))
+        click('floor', 'p0', [9, 9, 9], 0, (0,))
+        click('head', 'ear', result.R[10] @ [0, 1, 1] + result.t[10], 10, (0, 1))
+        expected = {'ball': [[[1, 2, 3], [np.nan] * 3], [[2, 2, 4], [2.5, 2, 3]], [[3, 2, 3], [np.nan] * 3]],
+                    'floor': [[-8, -8, -3], [8, -8, -3], [8, 9, -3]],
+                    'head': [[0.3, 0.6, 1.5], [0.3, -0.6, 1.5], [1.6, 0, 1.9], [0, 1, 1]]}
+        session.save()
+        for opened in (session, Session(main)):
+            for name, points in expected.items():
+                assert np.allclose(opened.marking.objects[name].solution['points'], points, atol=0.01, equal_nan=True), name
+                assert np.allclose(mo.read_points(tmp / f'a_object_{name}.yml')['points'], points, atol=0.01, equal_nan=True)
+        stored = yaml.safe_load((tmp / 'a_object_floor.yml').read_text())
+        assert list(stored['points']['p0']) == ['coords'] and stored['points']['p2']['n_views'] == 2
+        assert stored['given'] == {'points': {'p2': [8, 8, -3]}}
+        opened.marking.remove_click('floor', 'p2')  # back to what the file had
+        assert np.allclose(opened.marking.objects['floor'].solution['points'][2], [8, 8, -3])
+        with warnings.catch_warnings():
+            warnings.simplefilter('ignore', bbo_header.GeneratorMismatchWarning)
+            for name in ('ball', 'floor', 'head'):
+                assert bbo_header.check_header(tmp / f'a_object_{name}.yml', recursive=True), name
+        # Other LEDs: all positions follow
+        moved = mo.move_given(objects['ball'].given, np.diag([-1.0, -1, 1]), np.array([0, 0, 1.0]))
+        assert np.allclose(moved['points']['edge'], [[-2.5, -2, 4]]) and moved['fridx'] is objects['ball'].given['fridx']
+
+
 def test_importing_with_other_leds(screenshots=None):
     """An anatomy of a recording with slightly other LEDs: aligned, or by tracking again with these LEDs."""
     if not HAVE_GUI:
@@ -1629,7 +1704,7 @@ def test_playing_and_rectangles_in_the_window(screenshots=None):
             assert 'needs the point corner0' in marking.info.text()
             assert window.save()
             stored = yaml.safe_load(naming.object_file(Path(tmp) / 'a', 'screen').read_text())['rectangle']
-            assert np.isclose(stored['width'], 11.8, atol=0.05) and stored['max_distance'] > 0.05
+            assert list(stored) == ['corners'] and np.shape(stored['corners']) == (4, 3)
             again = Session(main).marking.objects['screen']
             assert np.allclose(fit_rectangle(again.solution['points'][:4]).corners, stored['corners'], atol=2e-3)
             # Range and gamma: kept for the next result, and for the next start only if that is chosen

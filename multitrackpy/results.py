@@ -12,7 +12,8 @@ from multitrackpy import geometry, naming, options, provenance, textio
 from multitrackpy.objectmodel import ObjectModel
 from multitrackpy.timing import find_frames
 
-TRANSFORMATION_FORMAT = 'multitrackpy-transformation'  # shared with transformations.py
+TRANSFORMATION_FORMAT = 'behaviortracking-transformation'  # shared with transformations.py, and not only for multitrackpy
+TRANSFORMATION_FORMATS = (TRANSFORMATION_FORMAT, 'multitrackpy-transformation')  # that are read: the second one is its former name
 
 # Frame status
 STATUS_FAILED = 0  # No pose (R, t are NaN)
@@ -269,7 +270,7 @@ class TrackingResult:
         and the LEDs that it names."""
         csv_file, info_file, cand_file = result_files(filename)
         info = textio.read_yaml(info_file)
-        if (info.get('format'), info.get('time')) != (TRANSFORMATION_FORMAT, 'dynamic'):
+        if info.get('format') not in TRANSFORMATION_FORMATS or info.get('time') != 'dynamic':
             raise ValueError(f"{info_file} does not describe poses (a transformation per frame) of multitrackpy")
         file_header = provenance.read_header(info_file) or {}
         leds = (info.get('meta') or {}).get('leds')

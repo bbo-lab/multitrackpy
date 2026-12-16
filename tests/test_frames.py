@@ -204,7 +204,8 @@ def test_marked_objects_and_their_files():
     to_world = tf.from_object(plane, rig)
     assert (to_world.source, to_world.target, to_world.dynamic, to_world.made_from) == (
         'camera_system', 'world', False, 'xyplane')
-    assert np.abs(to_world.apply(floor) - on_floor).max() < 0.1 and to_world.quality['plane_rms'] < 0.05
+    assert np.abs(to_world.apply(floor) - on_floor).max() < 0.1 and (
+        np.abs(list(to_world.quality['plane_distance'].values())).max() < 0.1)
     assert to_world.axes == 'enu' and to_world.rule == {
         'method': 'plane_fit', 'normal': 'right_hand', 'origin': 'p0', 'up': 'normal', 'east': ['p0', 'p1'],
         'north': 'orthogonal', 'steps': ['up', 'east', 'north']}
@@ -333,12 +334,18 @@ def test_marked_objects_and_their_files():
         # Objects hold points, transformations hold the rule and what they were made from
         info = yaml_of(repo / 'a_object_anatomy.yml')
         assert (info['format'], info['coordinate_system'], info['time'], info['unit']) == (
-            'multitrackpy-object', 'tracking_leds', 'fixed', 'cm')
+            'behaviortracking-object', 'tracking_leds', 'fixed', 'cm')
         assert 'transformation' not in info and 'rule' not in info
         assert info['points']['nose']['n_views'] == 6 and len(info['points']['nose']['coords']) == 3
         info = yaml_of(repo / 'a_transformation_tracking_leds_to_anat.yml')
         assert (info['format'], info['from'], info['to'], info['time'], info['made_from']) == (
-            'multitrackpy-transformation', 'tracking_leds', 'anat', 'fixed', './a_object_anatomy.yml')
+            'behaviortracking-transformation', 'tracking_leds', 'anat', 'fixed', './a_object_anatomy.yml')
+        for name, read in (('a_transformation_tracking_leds_to_anat', tf.read), ('a_object_leds', objectmodel.ObjectModel.load)):
+            (tmp / 'former_name').mkdir(exist_ok=True)  # of the formats: still read
+            text = (repo / f'{name}.yml').read_text()
+            assert 'format: behaviortracking-' in text
+            (tmp / 'former_name' / f'{name}.yml').write_text(text.replace('format: behaviortracking-', 'format: multitrackpy-'))
+            assert read(tmp / 'former_name' / f'{name}.yml') is not None
         assert info['rule']['pitch_offset'] == 'rat' and info['rule']['pitch_offset_deg'] == 30.0
         for tr in (to_world, to_anat):
             stored = tf.read(naming.transformation_file(repo / 'a', tr.source, tr.target))
@@ -549,7 +556,8 @@ def test_rectangle():
     assert obj.point_names == ['corner0', 'corner1', 'corner2', 'corner3', 'logo']
     obj.solution = {'points': np.concatenate((three, [[np.nan] * 3]))}
     assert kinds.of('rectangle').describe(obj.solution['points'], 'cm').startswith('40.00 × 25.00 cm')
-    assert np.isclose(kinds.of('rectangle').info(obj.solution['points'])['rectangle']['width'], 40)
+    corners = np.array(kinds.of('rectangle').info(obj.solution['points'])['rectangle']['corners'])
+    assert np.isclose(np.linalg.norm(corners[1] - corners[0]), 40, atol=1e-3)
     scene = sc.Scene.__new__(sc.Scene)
     scene.objects = {'screen': sc.object_data(obj)}
     scene.points_in = lambda name, base, fridx: obj.solution['points'][None]

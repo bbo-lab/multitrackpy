@@ -36,6 +36,4 @@ class Rectangle(Kind):
             r = fit_rectangle(points[:4])
         except ValueError:
             return {'rectangle': None}
-        return {'rectangle': {'corners': [[round(float(v), 4) for v in xyz] for xyz in r.corners],
-                              'width': round(r.width, 4), 'height': round(r.height, 4),
-                              'max_distance': round(float(np.nanmax(r.distance)), 4)}}
+        return {'rectangle': {'corners': [[round(float(v), 4) for v in xyz] for xyz in r.corners]}}

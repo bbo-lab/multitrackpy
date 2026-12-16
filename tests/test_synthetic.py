@@ -287,7 +287,7 @@ def test_result_file_roundtrip(tmp_path=None):
             textio.write_table(Path(tmp) / name.replace('fine', 'old'), [
                 (k, v if k == 'match' else textio.format_float(v, 8)) for k, v in tab.items()])
         info.pop('pose')
-        textio.write_yaml(Path(tmp) / 'old.yml', info)
+        textio.write_yaml(Path(tmp) / 'old.yml', {**info, 'format': 'multitrackpy-transformation'})  # its former name
         old = results.TrackingResult.load(Path(tmp) / 'old.yml')
         textio.write_yaml(Path(tmp) / 'old.yml', {**info, 'pose': {'t': ['x', 'y', 'z'], 'euler': ['rx', 'ry', 'rz']}})
         try:
@@ -469,7 +469,7 @@ def test_results_can_be_moved_together():
         # The poses are a transformation per frame; the LEDs are not repeated in them
         info = yaml.safe_load(poses.read_text())
         assert (info['format'], info['from'], info['to'], info['time']) == (
-            'multitrackpy-transformation', 'tracking_leds', 'camera_system', 'dynamic')
+            'behaviortracking-transformation', 'tracking_leds', 'camera_system', 'dynamic')
         assert 'model' not in info and info['meta']['leds'] == './a_object_leds.yml'
 
         # Moved together: still valid, also recursively, and from any working directory

@@ -20,7 +20,7 @@ from pathlib import Path
 import numpy as np
 
 from multitrackpy import frames, kinds, naming, plugins, provenance, textio
-from multitrackpy.results import CONVENTION, TRANSFORMATION_FORMAT as FORMAT, TrackingResult
+from multitrackpy.results import CONVENTION, TRANSFORMATION_FORMAT as FORMAT, TRANSFORMATION_FORMATS, TrackingResult
 
 
 @dataclass
@@ -136,8 +136,8 @@ def read(filename):
     """Any transformation file of a result: a fixed one, or the poses of a tracking (then with fridx)."""
     filename = Path(filename).with_suffix('.yml')
     info = textio.read_yaml(filename)
-    if info.get('format') != FORMAT:
-        raise ValueError(f"{filename} does not describe a multitrackpy transformation")
+    if info.get('format') not in TRANSFORMATION_FORMATS:
+        raise ValueError(f"{filename} does not describe a transformation (format: {FORMAT})")
     if info.get('time') == 'dynamic':
         result = TrackingResult.load(filename)
         return Transformation(info['from'], info['to'], result.R, result.t, fridx=result.fridx)

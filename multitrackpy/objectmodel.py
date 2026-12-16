@@ -37,7 +37,8 @@ from multitrackpy.pose import noncollinear_triples, register_points
 
 logger = logging.getLogger(__name__)
 
-OBJECT_FORMAT = 'multitrackpy-object'  # file format shared with markedobjects.py
+OBJECT_FORMAT = 'behaviortracking-object'  # file format shared with markedobjects.py, and not only for multitrackpy
+OBJECT_FORMATS = (OBJECT_FORMAT, 'multitrackpy-object')  # that are read: the second one is its former name
 KIND_LEDS = 'leds'
 
 
@@ -91,9 +92,10 @@ class ObjectModel:
     def from_dict(data):
         if 'space_coords' in data:  # a model written by hand: just the positions, see README
             coords, names = data['space_coords'], data.get('led_names')
-        elif data.get('format') == OBJECT_FORMAT and data.get('kind') == KIND_LEDS:
-            names = [str(name) for name in data['point_names']]
-            coords = [data['points'][name]['coords'] for name in names]
+        elif data.get('format') in OBJECT_FORMATS and data.get('kind') == KIND_LEDS:
+            points = {str(name): point['coords'] for name, point in data['points'].items()}
+            names = [str(name) for name in data.get('point_names') or points]
+            coords = [points[name] for name in names]
         else:
             raise ValueError("This is not an object model (LED positions)")
         return ObjectModel(space_coords=np.asarray(coords, dtype=float), struts=data.get('struts'),

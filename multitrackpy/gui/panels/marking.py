@@ -247,7 +247,7 @@ class MarkingPanel(Panel):
             item = QtWidgets.QTreeWidgetItem(self.points, [point, str(n_clicks), str(used),
                                                            '' if not np.isfinite(rms) else f"{rms:.2f}"])
             item.setToolTip(0, "not solved yet: needs clicks in two views that differ" if not solved else
-                            "solved" if used else "position imported from another recording")
+                            "solved" if used else "not from clicks: imported, or as it is in the file")
             if not solved:
                 item.setForeground(0, self.palette().color(self.palette().ColorRole.PlaceholderText))
             if point == select:
@@ -269,7 +269,7 @@ class MarkingPanel(Panel):
     def _describe(self, obj):
         kind = kinds.of(obj.kind)
         lines = [f"{obj.kind}, {'dynamic' if obj.dynamic else 'fixed'} in {obj.coordinate_system}"
-                 + ("" if obj.given is None else ", imported")]
+                 + ("" if obj.given is None else ", imported" if obj.given['from'] else ", positions from its file")]
         if self._defines(obj):
             problem = self.marking.system_problem(kind.DEFINES)
             lines.append(f"{kind.DEFINES} is " + ("defined" if problem is None else f"not defined: {problem}"))
