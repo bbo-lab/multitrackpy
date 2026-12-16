@@ -1280,7 +1280,7 @@ def test_tools_in_the_window(screenshots=None):
         window.memory.settings.setValue('docks_4', 'nonsense'), window.memory.settings.setValue('recent', '3')
         window.memory.settings.sync()
         window = MainWindow(QtCore.QSettings(str(Path(tmp) / 'settings.ini'), QtCore.QSettings.IniFormat))
-        assert window.remember_action.isChecked() and window.memory._arrangement['docks_4'] == 'nonsense'
+        assert window.remember_action.isChecked() and window.memory._kept['docks_4'] == 'nonsense'
         assert window.memory.recent() == [] and window.open(main) and len(window.video_views) == 4
         window.close()
         app.processEvents()
@@ -1584,14 +1584,26 @@ def test_playing_and_rectangles_in_the_window(screenshots=None):
             assert np.isclose(stored['width'], 11.8, atol=0.05) and stored['max_distance'] > 0.05
             again = Session(main).marking.objects['screen']
             assert np.allclose(fit_rectangle(again.solution['points'][:4]).corners, stored['corners'], atol=2e-3)
-            window.close()
-            app.processEvents()
-            settings.sync()
-            window = MainWindow(QtCore.QSettings(str(Path(tmp) / 'settings.ini'), QtCore.QSettings.IniFormat))
-            window.show()
-            assert window.player.rate is None and window.open(main)
-            assert [window.work.display.tone(i) for i in range(4)] == [Tone(0, 80, 2), Tone(0, 80, 2), Tone(), Tone(0, 80, 2)]
-            assert window.video_views[0].tone.tone == Tone(0, 80, 2)
+            # Range and gamma: kept for the next result, and for the next start only if that is chosen
+            def started_again():
+                window.close()
+                app.processEvents()
+                window.memory.settings.sync()
+                again = MainWindow(QtCore.QSettings(str(Path(tmp) / 'settings.ini'), QtCore.QSettings.IniFormat))
+                again.show()
+                assert again.player.rate is None and again.open(main)
+                return again, [again.work.display.tone(i) for i in range(4)]
+
+            tones = [Tone(0, 80, 2), Tone(0, 80, 2), Tone(), Tone(0, 80, 2)]
+            assert not window.remember_ranges_action.isChecked() and window.open(main)
+            assert [window.work.display.tone(i) for i in range(4)] == tones
+            window.remember_ranges_action.setChecked(True)
+            window, found = started_again()
+            assert found == tones and window.video_views[0].tone.tone == tones[0]
+            assert window.remember_ranges_action.isChecked() and not window.remember_action.isChecked()
+            window.remember_ranges_action.setChecked(False)
+            window, found = started_again()
+            assert found == [Tone()] * 4 and 'ranges_4' not in window.memory.settings.allKeys()
             window.play_action.trigger()
             window.close()  # while it plays
             app.processEvents()

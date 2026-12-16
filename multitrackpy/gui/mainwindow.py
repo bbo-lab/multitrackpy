@@ -9,7 +9,7 @@ from PySide6 import QtCore, QtGui, QtWidgets
 from multitrackpy import locations, plugins
 from multitrackpy.gui import panels, view3d
 from multitrackpy.gui.docks import Dock, ViewRegion, paint_at_once
-from multitrackpy.gui.memory import Memory
+from multitrackpy.gui.memory import ARRANGEMENT, RANGES, Memory
 from multitrackpy.gui.player import Player
 from multitrackpy.gui.reading import Reading
 from multitrackpy.gui.videoview import VideoView
@@ -35,8 +35,8 @@ class MainWindow(QtWidgets.QMainWindow):
     """
 
     def __init__(self, settings=None):
-        """settings: QtCore.QSettings that remembers the last results, range and gamma, and (if chosen in the menu
-        "Views") the arrangement of the window on this computer. None: nothing is remembered."""
+        """settings: QtCore.QSettings that remembers the last results and (if chosen in the menu "Views") the arrangement
+        of the window, and range and gamma, on this computer. None: nothing is remembered."""
         super().__init__()
         self.memory = Memory(settings)
         self.setWindowTitle("multitrackpy")
@@ -153,8 +153,11 @@ class MainWindow(QtWidgets.QMainWindow):
         self.remember_action = self._switch(
             "Re&member window arrangement", "Start the next time with the window, docks, views and timeline plots as they "
             "are when the program is closed, instead of the standard arrangement",
-            lambda on: self.memory.settings is not None and self.memory.settings.setValue('remember_arrangement', on))
-        views.addAction(self.remember_action)
+            lambda on: self.memory.set_remembers(ARRANGEMENT, on))
+        self.remember_ranges_action = self._switch(
+            "Remember range and &gamma", "Start the next time with the range and gamma that each camera has when the program "
+            "is closed, instead of the full range", lambda on: self.memory.set_remembers(RANGES, on))
+        views.addActions([self.remember_action, self.remember_ranges_action])
 
         self.play_action = self._action("&Play", self.toggle_playing, "Space")
         self._show_play_action(False)
@@ -228,7 +231,8 @@ class MainWindow(QtWidgets.QMainWindow):
     # -----------------------------------------------------------------------------------------------------------------
     # What is remembered
     def _restore(self, settings):
-        if self.memory.remembers():
+        self.remember_ranges_action.setChecked(self.memory.remembers(RANGES))
+        if self.memory.remembers(ARRANGEMENT):
             self.remember_action.setChecked(True)
             if isinstance(settings.value('geometry'), QtCore.QByteArray):
                 self.restoreGeometry(settings.value('geometry'))
@@ -246,7 +250,7 @@ class MainWindow(QtWidgets.QMainWindow):
             settings.setValue('lens', self.lens_action.isChecked())
             settings.setValue('play_rate', self.rate_box.currentText())
             self._keep_arrangement()
-            self.memory.store_arrangement({'geometry': self.saveGeometry(), 'state': self.saveState()})
+            self.memory.store({'geometry': self.saveGeometry(), 'state': self.saveState()})
 
     def _fill_recent(self):
         files = self.memory.recent()
@@ -255,10 +259,11 @@ class MainWindow(QtWidgets.QMainWindow):
         self.recent_menu.setEnabled(bool(files))
 
     def _keep_arrangement(self):
-        """Which views are open and where, for results with this number of cameras, and the state of the panels: the next
-        result that is opened looks the same."""
+        """Which views are open and where, and range and gamma, for results with this number of cameras, and the state of the
+        panels: the next result that is opened looks the same."""
         if self.work is None:
             return
+        self.memory.keep_tones([self.work.display.tone(i) for i in range(self.session.n_cams)])
         for name, state in self.work.panel_states().items():
             self.memory.keep(f'panel_{name}', state)
         views = [[dock.widget().i_cam if isinstance(dock.widget(), VideoView) else '3d', dock.objectName()]
@@ -434,7 +439,6 @@ class MainWindow(QtWidgets.QMainWindow):
             return
         self.player.stop()
         self._keep_arrangement()
-        self.memory.keep_tones([self.work.display.tone(i) for i in range(self.session.n_cams)])
         self.views.close_all()
         self.reading.close()
         self.work.close()

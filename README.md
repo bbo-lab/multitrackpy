@@ -127,7 +127,8 @@ If playing is slow, `multitrackpy-gui RESULT --benchmark` measures for about a m
 view takes the time.
 Every video has its own **range** (the values between a lower and an upper limit are spread from black to white) and
 **gamma** (above 1: dark parts become brighter), behind the button "Range" above it. They only change how the video is
-shown, and are remembered per camera. **Average** shows the mean of many frames instead of single ones, spread over the
+shown. They stay for the next result that is opened; "Views > Remember range and gamma" also keeps them, per camera, for
+the next start of the program. **Average** shows the mean of many frames instead of single ones, spread over the
 recording or around the current frame. Together with a narrow range ("Auto") this shows dark things that are lost in the
 noise of single frames, e.g. for marking the xy plane.
 

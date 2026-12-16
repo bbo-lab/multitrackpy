@@ -391,7 +391,7 @@ Parts that need care:
 - **Long recordings**: the pose table (700 000 rows) is in memory as arrays; plots and the 3d trajectory are
   downsampled.
 - **Undo/redo** for every change; files are written on "save" only; closing with unsaved changes asks.
-- **Settings per computer** (levels, last files, window arrangement as an option) in `QSettings`, never in result files.
+- **Settings per computer** (last files; window arrangement, range and gamma as options) in `QSettings`, never in result files.
 
 ## Tests
 
