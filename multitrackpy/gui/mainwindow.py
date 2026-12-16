@@ -1,4 +1,4 @@
-"""Main window: MDI area with one subwindow per video and 3d view, scene list, frame information, timeline."""
+"""Main window: one dock per video and 3d view in the middle, scene list, frame information, timeline around them."""
 import json
 import logging
 from pathlib import Path
@@ -7,8 +7,10 @@ import numpy as np
 from PySide6 import QtCore, QtGui, QtWidgets
 
 from multitrackpy.gui import locations, view3d
+from multitrackpy.gui.average import frames_to_average
 from multitrackpy.gui.correcting import CorrectionPanel
 from multitrackpy.gui.display import Display
+from multitrackpy.gui.docks import ViewRegion
 from multitrackpy.gui.marking import MarkingPanel
 from multitrackpy.gui.player import Player
 from multitrackpy.gui.scenelist import SceneList
@@ -17,6 +19,7 @@ from multitrackpy.gui.timeline import Timeline
 from multitrackpy.gui.tone import Tone
 from multitrackpy.gui.video import FrameSource
 from multitrackpy.gui.videoview import VideoView
+from multitrackpy.naming import CAMERA_SYSTEM, WORLD
 
 logger = logging.getLogger(__name__)
 FILE_FILTER = "multitrackpy results (*_transformation_*.yml *_object_*.yml);;All files (*)"
@@ -39,9 +42,9 @@ class MainWindow(QtWidgets.QMainWindow):
         self.fridx = 0
         self.video_views, self.views_3d = [], []
 
-        self.mdi = QtWidgets.QMdiArea()
-        self.mdi.setActivationOrder(QtWidgets.QMdiArea.CreationOrder)  # tiling: camera 1 first
-        self.setCentralWidget(self.mdi)
+        self.averages = {}  # camera -> {'n': frames, 'what': text, 'shown': arguments of VideoView.set_average}
+        self.views = ViewRegion()
+        self.setCentralWidget(self.views)
         self.scene_dock = self._dock("Scene", QtCore.Qt.LeftDockWidgetArea)
         self.marking_dock = self._dock("Marking", QtCore.Qt.LeftDockWidgetArea)
         self.correction_dock = self._dock("Correction", QtCore.Qt.LeftDockWidgetArea)
@@ -151,60 +154,48 @@ class MainWindow(QtWidgets.QMainWindow):
         self.recent_menu.setEnabled(bool(files))
 
     def _stored_tones(self, n_cams):
-        """Contrast and gamma per camera, as they were the last time with this number of cameras."""
+        """Range and gamma per camera, as they were the last time with this number of cameras."""
         if self.settings is None:
             return {}
         try:
-            return {i: Tone(float(contrast), float(gamma)) for i, (contrast, gamma) in
-                    enumerate(json.loads(self.settings.value(f'tones_{n_cams}', '[]'))[:n_cams])}
+            return {i: Tone(low, high, gamma) for i, (low, high, gamma) in
+                    enumerate(json.loads(self.settings.value(f'ranges_{n_cams}', '[]'))[:n_cams])}
         except (TypeError, ValueError):
             return {}
 
     def _save_tones(self):
         if self.settings is not None and self.session is not None:
             tones = [self.display.tone(i) for i in range(self.session.n_cams)]
-            self.settings.setValue(f'tones_{self.session.n_cams}', json.dumps([[t.contrast, t.gamma] for t in tones]))
+            self.settings.setValue(f'ranges_{self.session.n_cams}', json.dumps([[t.low, t.high, t.gamma] for t in tones]))
 
     def _save_arrangement(self):
         """Remembers which views are open and where, for results with this number of cameras."""
-        area = self.mdi.viewport().rect()
-        if self.settings is None or self.session is None or area.isEmpty():
+        if self.settings is None or self.session is None:
             return
-        views = []
-        for sub in self.mdi.subWindowList(QtWidgets.QMdiArea.CreationOrder):
-            widget = sub.widget()
-            what = widget.i_cam if isinstance(widget, VideoView) else '3d'
-            r = sub.normalGeometry() if sub.isMaximized() or sub.isMinimized() else sub.geometry()
-            views.append([what, r.x() / area.width(), r.y() / area.height(), r.width() / area.width(),
-                          r.height() / area.height(), sub.isMaximized()])
-        self.settings.setValue(f'views_{self.session.n_cams}', json.dumps(views))
+        views = [[dock.widget().i_cam if isinstance(dock.widget(), VideoView) else '3d', dock.objectName()]
+                 for dock in self.views.docks]
+        state = bytes(self.views.saveState().toBase64().data()).decode()
+        self.settings.setValue(f'docks_{self.session.n_cams}', json.dumps({'views': views, 'state': state}))
 
     def _open_views(self):
         """The views as they were arranged the last time, or one per camera and a 3d view."""
-        n_cams, views = self.session.n_cams, []
+        n_cams, views, state = self.session.n_cams, [], ''
         if self.settings is not None:
             try:
-                views = [(what, [float(v) for v in rect], bool(maximized))
-                         for what, *rect, maximized in json.loads(self.settings.value(f'views_{n_cams}', '[]'))
-                         if what == '3d' or what in range(n_cams)]
-            except (TypeError, ValueError):
-                pass  # written by another version
-        for what in [v[0] for v in views] or [*range(n_cams), '3d']:
-            self.add_3d_view() if what == '3d' else self.add_video_view(what)
+                stored = json.loads(self.settings.value(f'docks_{n_cams}', '{}'))
+                views = [(what, str(name)) for what, name in stored['views'] if what == '3d' or what in range(n_cams)]
+                state = str(stored['state'])
+            except (TypeError, ValueError, KeyError):
+                views = []  # nothing stored, or by another version
+        for what, name in views or [(what, None) for what in (*range(n_cams), '3d')]:
+            self.add_3d_view(name) if what == '3d' else self.add_video_view(what, name)
         if not self._docks_arranged:  # the first time only: after that, they are as the user wants them
             self._docks_arranged = True
-            self.resizeDocks([self.timeline_dock], [190], QtCore.Qt.Vertical)
+            self.resizeDocks([self.timeline_dock], [280], QtCore.Qt.Vertical)
             self.resizeDocks([self.scene_dock, self.frame_dock], [260, 220], QtCore.Qt.Horizontal)
-        QtWidgets.QApplication.processEvents()  # the MDI area gets its size before the views are arranged in it
-        if not views:
-            self.tile()
-            return
-        area = self.mdi.viewport().rect()
-        for sub, (_, (x, y, w, h), maximized) in zip(self.mdi.subWindowList(QtWidgets.QMdiArea.CreationOrder), views):
-            sub.setGeometry(int(round(x * area.width())), int(round(y * area.height())),
-                            int(round(w * area.width())), int(round(h * area.height())))
-            if maximized:
-                sub.showMaximized()
+        QtWidgets.QApplication.processEvents()  # the area gets its size before the views are arranged in it
+        if not views or not self.views.restoreState(QtCore.QByteArray.fromBase64(state.encode())):
+            self.views.tile()
 
     def _dock(self, title, area):
         dock = QtWidgets.QDockWidget(title, self)
@@ -270,8 +261,8 @@ class MainWindow(QtWidgets.QMainWindow):
         self.views_menu.addAction(self._action("New &3d view", self.add_3d_view))
         self.camera_menu = self.views_menu.addMenu("New &video view")
         self.views_menu.addSeparator()
-        self.views_menu.addAction(self._action("&Tile", self.tile))
-        self.views_menu.addAction(self._action("&Cascade", self.mdi.cascadeSubWindows))
+        self.views_menu.addAction(self._action("&Tile and redock all views", self.views.tile, tip="All views in a grid, "
+                                               "also those that were taken out of the window"))
         self.lens_action = QtGui.QAction("&Lens in the videos", self, checkable=True, shortcut="Z")
         self.lens_action.setStatusTip("Show the image around the cursor enlarged (always shown while a click is dragged)")
         self.lens_action.toggled.connect(lambda on: [view.set_lens(on) for view in self.video_views])
@@ -284,7 +275,8 @@ class MainWindow(QtWidgets.QMainWindow):
         steps = [("Next frame", 1, "Right"), ("Previous frame", -1, "Left"), ("10 frames forward", 10, "Shift+Right"),
                  ("10 frames back", -10, "Shift+Left"), ("100 frames forward", 100, "Ctrl+Right"),
                  ("100 frames back", -100, "Ctrl+Left")]
-        self.play_action = self._action("&Play", self.toggle_playing, "Space", "Play from the current frame, or pause")
+        self.play_action = self._action("&Play", self.toggle_playing, "Space")
+        self._show_play_action(False)
         go.addAction(self.play_action)
         go.addSeparator()
         for text, step, key in steps:
@@ -408,6 +400,7 @@ class MainWindow(QtWidgets.QMainWindow):
         self.source = FrameSource([v if found else None for v, found in zip(session.videos, session.video_found)]
                                   + [None] * (session.n_cams - len(session.videos)), parent=self)
         self.source.frameReady.connect(self._on_frame)
+        self.source.averageReady.connect(self._on_average)
         self.setWindowTitle(f"{session.prefix.name} - multitrackpy")
 
         self.scene_list = SceneList(session, self.display)
@@ -431,6 +424,8 @@ class MainWindow(QtWidgets.QMainWindow):
         for i_cam in range(session.n_cams):
             self.camera_menu.addAction(self._action(f"Camera {i_cam + 1}", lambda i=i_cam: self.add_video_view(i)))
         self._open_views()
+        self.timeline.set_base(self.views_3d[0].base.currentText() if self.views_3d else
+                               WORLD if WORLD in session.scene.systems() else CAMERA_SYSTEM)
         if self.settings is not None:
             self._fill_recent(session.tracking_file)
 
@@ -451,9 +446,8 @@ class MainWindow(QtWidgets.QMainWindow):
             self.correcting.stop()
         self._save_arrangement()
         self._save_tones()
-        for sub in self.mdi.subWindowList():
-            sub.close()
-        self.video_views, self.views_3d = [], []
+        self.views.close_all()
+        self.video_views, self.views_3d, self.averages = [], [], {}
         if self.source is not None:
             self.source.close()
         self.session, self.display, self.source, self.marking, self.correcting = None, None, None, None, None
@@ -538,6 +532,7 @@ class MainWindow(QtWidgets.QMainWindow):
         if [key[1] for key in self.scene_list._rows if key[0] == 'object'] != list(self.session.scene.objects):
             self.scene_list.rebuild()
         self.display.scene_changed()  # all views draw again
+        self.timeline.update_angles()
         self._update_title()
 
     def _on_marking_selection(self):
@@ -557,33 +552,70 @@ class MainWindow(QtWidgets.QMainWindow):
         changed = " *" if self.session is not None and self.session.modified else ""
         self.setWindowTitle(f"{self.session.prefix.name}{changed} - multitrackpy")
 
-    def tile(self):
-        """Arranges the views in a grid, in the order in which they were opened (camera 1 first)."""
-        subs = [s for s in self.mdi.subWindowList(QtWidgets.QMdiArea.CreationOrder) if not s.isMinimized()]
-        if not subs:
-            return
-        columns = int(np.ceil(np.sqrt(len(subs))))
-        rows = int(np.ceil(len(subs) / columns))
-        area = self.mdi.viewport().rect()
-        w, h = area.width() // columns, area.height() // rows
-        for i, sub in enumerate(subs):
-            sub.showNormal()
-            sub.setGeometry(i % columns * w, i // columns * h, w, h)
-
-    def _subwindow(self, widget, title):
-        sub = self.mdi.addSubWindow(widget)
-        sub.setWindowTitle(title)
-        sub.setAttribute(QtCore.Qt.WA_DeleteOnClose)
-        sub.resize(520, 420)
-        sub.show()
-        return sub
-
     def _on_view_closed(self, view):
         for views in (self.video_views, self.views_3d):
             if view in views:
                 views.remove(view)
 
-    def add_video_view(self, i_cam):
+    def _on_view_appeared(self, view):
+        """A view can be seen (again): shows the current frame."""
+        if self.session is None or self.fridx < 0:
+            return
+        if view in self.views_3d:
+            view.set_frame(self.fridx)
+        elif view in self.video_views:
+            view.set_frame(self.fridx)
+            if view.i_cam not in self.averages:
+                self.source.request(view.i_cam, view.frame)
+                self.player.moved(self.fridx)  # this request may have replaced the one that the player waits for
+
+    def _cameras_to_read(self):
+        """The cameras that frames are needed of: those with a view on the screen that shows single frames."""
+        return sorted({view.i_cam for view in self.video_views if view.can_be_seen()} - set(self.averages))
+
+    # Averages of many frames (gui/average.py): shown in all views of the camera in place of its frames
+    def start_average(self, i_cam, n, around=False, every=False):
+        for i in sorted({view.i_cam for view in self.video_views}) if every else [i_cam]:
+            frames = frames_to_average(self.session, i, n, self.fridx if around else None)
+            if not self.source.average(i, frames):
+                self.statusBar().showMessage(f"Camera {i + 1}: no frames to average", 5000)
+                continue
+            self._awaited.pop(i, None)
+            what = f"around frame {self.fridx}" if around else "of the recording"
+            self.averages[i] = {'n': len(frames), 'what': what, 'shown': None}
+            self._show_average(i, f"averaging {len(frames)} frames {what} ...")
+        if self.player.playing:
+            self.player.moved(self.fridx)
+
+    def end_average(self, i_cam, every=False):
+        for i in list(self.averages) if every else [i_cam]:
+            if self.averages.pop(i, None) is None:
+                continue
+            self.source.end_average(i)
+            for view in self.video_views:
+                if view.i_cam == i:
+                    view.set_average(None)
+                    self._on_view_appeared(view)
+
+    def _on_average(self, i_cam, n, image, eight_bit):
+        average = self.averages.get(i_cam)
+        if average is None:
+            return
+        if image is None:
+            text = "average: no frame could be read"
+        elif n < average['n']:
+            text = f"average of {n} of {average['n']} frames {average['what']} ..."
+        else:
+            text = f"average of {n} frames {average['what']}"
+        self._show_average(i_cam, text, image, eight_bit)
+
+    def _show_average(self, i_cam, *shown):
+        self.averages[i_cam]['shown'] = shown
+        for view in self.video_views:
+            if view.i_cam == i_cam:
+                view.set_average(*shown)
+
+    def add_video_view(self, i_cam, name=None):
         if self.session is None:
             return
         view = VideoView(self.session, self.display, i_cam)
@@ -592,15 +624,17 @@ class MainWindow(QtWidgets.QMainWindow):
         view.set_marking(self.marking, self.correcting)
         view.set_lens(self.lens_action.isChecked())
         view.closed.connect(self._on_view_closed)
+        view.appeared.connect(self._on_view_appeared)
+        view.average.wanted.connect(lambda n, around, every: self.start_average(i_cam, n, around, every))
+        view.average.ended.connect(lambda every: self.end_average(i_cam, every))
         self.video_views.append(view)
-        name = self.session.videos[i_cam].name if i_cam < len(self.session.videos) else ''
-        self._subwindow(view, f"Camera {i_cam + 1}  {name}")
-        if self.fridx >= 0:
-            view.set_frame(self.fridx)
-            self.source.request(i_cam, view.frame)
-            self.player.moved(self.fridx)  # this request may have replaced the one that the player waits for
+        video = self.session.videos[i_cam].name if i_cam < len(self.session.videos) else ''
+        self.views.add_view(view, f"Camera {i_cam + 1}  {video}", name)
+        if i_cam in self.averages:
+            view.set_average(*self.averages[i_cam]['shown'])
+        self._on_view_appeared(view)
 
-    def add_3d_view(self):
+    def add_3d_view(self, name=None):
         if self.session is None:
             return
         problem = view3d.available()
@@ -609,14 +643,15 @@ class MainWindow(QtWidgets.QMainWindow):
             label.setWordWrap(True)
             label.setAlignment(QtCore.Qt.AlignCenter)
             label.setMargin(20)
-            self._subwindow(label, "3d")
+            self.views.add_view(label, "3d", name)
             return
         view = view3d.View3D(self.session, self.display)
         view.closed.connect(self._on_view_closed)
         view.framePicked.connect(self.set_frame)
         view.pointPicked.connect(self._on_point_picked)
+        view.baseChanged.connect(self.timeline.set_base)
         self.views_3d.append(view)
-        self._subwindow(view, "3d")
+        self.views.add_view(view, "3d", name)
         if self.fridx >= 0:
             view.set_frame(self.fridx)
 
@@ -647,7 +682,7 @@ class MainWindow(QtWidgets.QMainWindow):
         self.correcting.set_frame(fridx)
         for view in self.video_views:
             view.set_frame(fridx)
-        for i_cam in sorted({view.i_cam for view in self.video_views}):
+        for i_cam in self._cameras_to_read():
             self.source.request(i_cam, self.session.camera_frame(fridx, i_cam))
         for view in self.views_3d:
             view.set_frame(fridx)
@@ -678,7 +713,7 @@ class MainWindow(QtWidgets.QMainWindow):
     def _load_frame(self, fridx):
         """Reads the images of a frame that is not shown yet; they wait in the cache of the source."""
         self._loading = fridx
-        wanted = {i_cam: self.session.camera_frame(fridx, i_cam) for i_cam in {view.i_cam for view in self.video_views}}
+        wanted = {i_cam: self.session.camera_frame(fridx, i_cam) for i_cam in self._cameras_to_read()}
         self._awaited = dict(wanted)
         if not wanted:
             self.player.loaded(fridx)
@@ -694,8 +729,15 @@ class MainWindow(QtWidgets.QMainWindow):
         speed = self.player.images_per_second()
         self.rate_label.setText('' if speed is None else f" {speed:.0f} images/s")
 
+    def _show_play_action(self, playing):
+        """The button shows what a click does, by its symbol."""
+        symbol = QtWidgets.QStyle.SP_MediaStop if playing else QtWidgets.QStyle.SP_MediaPlay
+        self.play_action.setIcon(self.style().standardIcon(symbol))
+        self.play_action.setText("&Stop" if playing else "&Play")
+        self.play_action.setToolTip("Stop (space bar)" if playing else "Play from the current frame (space bar)")
+
     def _on_playing(self, on):
-        self.play_action.setText("&Pause" if on else "&Play")
+        self._show_play_action(on)
         self._awaited = {}
         if not on:
             self.rate_label.setText('')

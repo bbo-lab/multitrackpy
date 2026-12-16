@@ -9,14 +9,26 @@ _KEY = QtCore.Qt.UserRole
 
 
 def _icon(where, on, palette):
-    """A small cube (3d) or a film frame (video); faint when off."""
+    """A small cube (3d) or a film frame (video): coloured when on, grey when off, in white on a selected row (whose
+    background has the colour of 'on'), and faint on rows that cannot be switched."""
+    icon = QtGui.QIcon()
+    roles = QtGui.QPalette
+    for mode, role, alpha in (
+            (QtGui.QIcon.Normal, roles.Highlight if on else roles.Text, 255 if on else 90),
+            (QtGui.QIcon.Selected, roles.HighlightedText, 255 if on else 110),
+            (QtGui.QIcon.Disabled, roles.Text, 35)):
+        color = QtGui.QColor(palette.color(role))
+        color.setAlpha(alpha)
+        icon.addPixmap(_pixmap(where, on, color), mode)
+    return icon
+
+
+def _pixmap(where, on, color):
     size = 18
     pixmap = QtGui.QPixmap(size, size)
     pixmap.fill(QtCore.Qt.transparent)
     painter = QtGui.QPainter(pixmap)
     painter.setRenderHint(QtGui.QPainter.Antialiasing)
-    color = QtGui.QColor(palette.color(QtGui.QPalette.Highlight if on else QtGui.QPalette.Text))
-    color.setAlpha(255 if on else 55)
     painter.setPen(QtGui.QPen(color, 1.4))
     if where == VIEW_3D:
         front, back = QtCore.QRectF(3, 7, 8, 8), QtCore.QRectF(7, 3, 8, 8)
@@ -31,7 +43,7 @@ def _icon(where, on, palette):
             painter.setBrush(color)
         painter.drawPolygon(QtGui.QPolygonF([QtCore.QPointF(7, 6.5), QtCore.QPointF(7, 11.5), QtCore.QPointF(11.5, 9)]))
     painter.end()
-    return QtGui.QIcon(pixmap)
+    return pixmap
 
 
 class SceneList(QtWidgets.QTreeWidget):

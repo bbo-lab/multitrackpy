@@ -3,6 +3,7 @@ import numpy as np
 from PySide6 import QtCore, QtWidgets
 
 from multitrackpy.gui.display import AXIS_COLORS, VIEW_3D
+from multitrackpy.gui.docks import tool_bar
 from multitrackpy.naming import CAMERA_SYSTEM, WORLD
 from multitrackpy.scene import CAMERAS, OBJECT
 
@@ -34,6 +35,7 @@ class View3D(QtWidgets.QWidget):
     closed = QtCore.Signal(object)  # this view
     framePicked = QtCore.Signal(int)  # a trajectory was clicked: the frame there
     pointPicked = QtCore.Signal(str, str)  # a point of an object was clicked: object, point
+    baseChanged = QtCore.Signal(str)  # the coordinate system that the scene is drawn in
 
     def __init__(self, session, display, parent=None):
         super().__init__(parent)
@@ -61,11 +63,7 @@ class View3D(QtWidgets.QWidget):
         self.grid = QtWidgets.QToolButton(text='Grid', checkable=True)
         self.grid.setToolTip("Axes with ticks, in the units of the calibration")
         self.grid.toggled.connect(self._on_grid)
-        bar = QtWidgets.QHBoxLayout()
-        bar.setContentsMargins(4, 2, 4, 2)
-        for widget in (QtWidgets.QLabel('Base'), self.base, QtWidgets.QLabel('View'), self.eye, reset, self.grid):
-            bar.addWidget(widget)
-        bar.addStretch(1)
+        bar = tool_bar(QtWidgets.QLabel(' Base '), self.base, QtWidgets.QLabel(' View '), self.eye, reset, self.grid)
 
         self.plotter = QtInteractor(self)
         self.plotter.set_background('#202124')
@@ -73,7 +71,7 @@ class View3D(QtWidgets.QWidget):
         layout = QtWidgets.QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(0)
-        layout.addLayout(bar)
+        layout.addWidget(bar)
         layout.addWidget(self.plotter.interactor, 1)
         display.changed.connect(self._on_display)
         self.plotter.interactor.installEventFilter(self)
@@ -189,8 +187,11 @@ class View3D(QtWidgets.QWidget):
         self.base.addItems(systems)
         self.base.setCurrentText(current if current in systems else CAMERA_SYSTEM)
         self.base.blockSignals(False)
+        if self.base.currentText() != current:  # it is not defined any more
+            self.baseChanged.emit(self.base.currentText())
 
     def _on_base(self, name):
+        self.baseChanged.emit(name)
         self._first = True
         self.update_scene()
 
@@ -285,7 +286,7 @@ class View3D(QtWidgets.QWidget):
             self._mesh(name, pv.PolyData(xyz, faces=faces), stamp, color=rgb, opacity=0.25, show_edges=True)
 
     def closeEvent(self, event):
-        """Also called when the subwindow is closed. VTK has to be shut down before Qt deletes the widget."""
+        """Also called when the dock is closed. VTK has to be shut down before Qt deletes the widget."""
         if not self._closed:
             self._closed = True
             self.display.changed.disconnect(self._on_display)

@@ -238,7 +238,9 @@ def test_main_window(screenshots=None):
         window.show()
         assert window.open(main.with_suffix('.csv'))
         app.processEvents()
-        assert len(window.video_views) == 4 and len(window.mdi.subWindowList()) == 5
+        assert len(window.video_views) == 4 and len(window.views.docks) == 5
+        places = [dock.geometry() for dock in window.views.docks]  # a grid: three above, two below
+        assert places[0].y() == places[2].y() < places[3].y() == places[4].y() and places[0].x() < places[1].x()
         assert len(window.views_3d) == (1 if view3d.available() is None else 0)
         assert window.fridx == 0 and window.frame_box.maximum() == 399
 
@@ -273,6 +275,25 @@ def test_main_window(screenshots=None):
         n_default = len(view._overlay)
         assert n_default > 0  # LEDs and the marked objects are projected
         shot('1_default')
+        # Angles of the head in the coordinate system of the 3d view
+        timeline, scene = window.timeline, window.session.scene
+        base = window.views_3d[0].base if window.views_3d else None
+        assert timeline.base == 'world' and timeline.angle_info.text() == 'anat in world'
+        forward = np.diff(scene.geometry((sc.SYSTEM, 'anat'), 'world', 40, axis_length=1.0)[0]['xyz'][0], axis=0)[0]
+        pitch, yaw = np.rad2deg(np.arcsin(forward[2])), np.rad2deg(np.arctan2(forward[1], forward[0]))
+        assert timeline.angle_boxes['pitch'].text() == f'pitch {pitch:.1f}°'
+        assert timeline.angle_boxes['yaw'].text() == f'yaw {yaw:.1f}°'
+        x, y = timeline.angle_curves['pitch'].getData()
+        assert len(x) == 120 and np.isclose(y[x == 40][0], pitch)
+        timeline.angle_boxes['yaw'].setChecked(False)
+        assert timeline.angle_curves['yaw'].getData()[0] is None or len(timeline.angle_curves['yaw'].getData()[0]) == 0
+        timeline.angle_boxes['yaw'].setChecked(True)
+        if base is not None:
+            base.setCurrentText('camera_system')
+            assert timeline.angle_info.text() == 'anat in camera_system'
+            base.setCurrentText('tracking_leds')
+            assert 'does not move' in timeline.angle_info.text() and timeline.angle_boxes['yaw'].text() == 'yaw'
+            base.setCurrentText('world')
         # Scene list: switch things on for the videos, here and through the list
         display = window.display
         for key in ((sc.SYSTEM, 'anat'), (sc.SYSTEM, 'world'), (sc.OBJECT_TRAJECTORY, 'leds'), (sc.SYSTEM_TRAJECTORY, 'anat')):
@@ -313,14 +334,21 @@ def test_main_window(screenshots=None):
         window.add_video_view(2)
         app.processEvents()
         assert len(window.video_views) == 5 and window.video_views[-1].fridx == 61
-        window.tile()
+        # Out of the window, and back
+        dock = window.views.dock_of(window.video_views[1])
+        dock.setFloating(True)
+        app.processEvents()
+        assert dock.isFloating() and window.video_views[1].isVisible()
+        window.views.tile()
+        app.processEvents()
+        assert not any(dock.isFloating() for dock in window.views.docks) and len(window.views.docks) == 6
         shot('3_follow')
         # Closing single views, and going on with the others
         n_3d = len(window.views_3d)
         window.add_3d_view()
         app.processEvents()
         for widget in [window.video_views[0]] + window.views_3d[-1:]:
-            next(s for s in window.mdi.subWindowList() if s.widget() is widget).close()
+            window.views.dock_of(widget).close()
         for _ in range(3):
             app.processEvents()
         assert len(window.video_views) == 4 and len(window.views_3d) == n_3d
@@ -329,7 +357,7 @@ def test_main_window(screenshots=None):
         assert all(v.fridx == 62 for v in window.video_views + window.views_3d)
         assert window.open(main)
         app.processEvents()
-        assert len(window.video_views) == 4 and len(window.mdi.subWindowList()) == 5
+        assert len(window.video_views) == 4 and len(window.views.docks) == 5
         window.close()
         app.processEvents()
 
@@ -893,11 +921,11 @@ def test_tools_in_the_window(screenshots=None):
         # A marked LED, dragged onto a blob
         window.correcting.mark.setChecked(True)
         view.fit()
-        blob, widths = session.blobs(40, 0)[0], (window.frame_dock.width(), window.mdi.width())
+        blob, widths = session.blobs(40, 0)[0], (window.frame_dock.width(), window.views.width())
         window.correcting.click(40, 0, *(blob + [60, 60]), tolerance=1)
         app.processEvents()
         assert 'not enough' in window.frame_text.text()  # a long line, which must not push the views away
-        assert (window.frame_dock.width(), window.mdi.width()) == widths
+        assert (window.frame_dock.width(), window.views.width()) == widths
         drag(blob + [60, 60], blob + 2)
         assert np.allclose(session.led_marks(40, 0)[0][1], blob)
         window.undo(), window.undo()
@@ -909,8 +937,14 @@ def test_tools_in_the_window(screenshots=None):
         if screenshots is not None:
             window.grab().save(str(Path(screenshots) / "7_tools.png"))
 
-        # Scene list: press on an icon and drag down
+        # Scene list: an icon that is on can be seen on a selected row, too (it has the colour of the background)
         tree, display = window.scene_list, window.display
+        icon, highlight = tree._icons[('3d', True)], tree.palette().highlight().color().rgb()
+        for mode, same in ((QtGui.QIcon.Normal, True), (QtGui.QIcon.Selected, False)):
+            image = icon.pixmap(18, 18, mode).toImage()
+            colors = {image.pixel(x, y) for x in range(image.width()) for y in range(image.height())}
+            assert (highlight in colors) == same
+        # Press on an icon and drag down
         keys = [(sc.SYSTEM, 'camera_system'), (sc.SYSTEM, 'world'), (sc.SYSTEM, 'tracking_leds'), (sc.SYSTEM, 'anat')]
         window.resizeDocks([window.scene_dock, window.marking_dock], [600, 150], QtCore.Qt.Vertical)
         app.processEvents()
@@ -965,17 +999,20 @@ def test_tools_in_the_window(screenshots=None):
             assert window.fridx == 55
 
         # Settings: the arrangement of the views is there again
-        window.video_views[3].parent().close()
+        window.views.dock_of(window.video_views[3]).close()
         app.processEvents()
-        sub = window.mdi.subWindowList(QtWidgets.QMdiArea.CreationOrder)[0]
-        sub.setGeometry(30, 20, 400, 300)
+        docks = window.views.docks
+        window.views.splitDockWidget(docks[2], docks[0], QtCore.Qt.Vertical)  # camera 1 below camera 3
+        docks[1].setFloating(True)
+        app.processEvents()
 
-        def relative(window):  # the window itself is restored smaller if it does not fit on the screen
-            r, area = window.mdi.subWindowList(QtWidgets.QMdiArea.CreationOrder)[0].geometry(), window.mdi.viewport().rect()
-            return np.array([r.x() / area.width(), r.y() / area.height(), r.width() / area.width(), r.height() / area.height()])
+        def arrangement(window):
+            docks = window.views.docks
+            below = docks[0].x() == docks[2].x() and docks[0].y() > docks[2].y()
+            return below, [dock.isFloating() for dock in docks]
 
-        arranged = relative(window)
-        n_views = len(window.mdi.subWindowList())
+        assert arrangement(window) == (True, [False, True, False, False])
+        n_views = len(docks)
         window.close()
         app.processEvents()
         settings.sync()
@@ -984,11 +1021,11 @@ def test_tools_in_the_window(screenshots=None):
         assert window.lens_action.isChecked() and window._recent() == [str(main)]
         assert window.open(window._recent()[0])
         app.processEvents()
-        assert [v.i_cam for v in window.video_views] == [0, 1, 2] and len(window.mdi.subWindowList()) == n_views == 4
-        assert np.abs(relative(window) - arranged).max() < 0.01, (relative(window), arranged, window.size())
+        assert [v.i_cam for v in window.video_views] == [0, 1, 2] and len(window.views.docks) == n_views == 4
+        assert arrangement(window) == (True, [False, True, False, False])
         assert window.video_views[0].lens_on
         # Settings that cannot be read do not keep a result from opening
-        window.settings.setValue('views_4', 'nonsense'), window.settings.setValue('recent', '3')
+        window.settings.setValue('docks_4', 'nonsense'), window.settings.setValue('recent', '3')
         window.session.modified.clear()
         window.settings, kept = None, window.settings
         window.close_session()
@@ -1001,21 +1038,40 @@ def test_tools_in_the_window(screenshots=None):
 def test_tone():
     if not HAVE_GUI:
         return
-    from multitrackpy.gui.tone import Tone
+    from multitrackpy.gui.tone import Tone, ToneControl
     ramp = np.arange(256, dtype=np.uint8).reshape(16, 16)
     assert Tone().apply(ramp) is ramp  # nothing to do, nothing copied
-    shown = Tone(4, 1).apply(ramp).ravel()
-    assert shown[0] == 0 and shown[32] == 128 and shown[64] == 255 and shown[200] == 255
-    bright = Tone(1, 2).apply(ramp).ravel()
+    shown = Tone(20, 60).apply(ramp).ravel()
+    assert shown[0] == shown[20] == 0 and shown[40] == 128 and shown[60] == shown[200] == 255
+    bright = Tone(gamma=2).apply(ramp).ravel()
     assert bright[0] == 0 and bright[255] == 255 and bright[64] == 128 and np.all(np.diff(bright.astype(int)) >= 0)
     # Other types, and colour
-    assert np.abs(Tone(4, 2).apply(ramp.astype(np.uint16) * 4, full=1020).astype(int) - Tone(4, 2).apply(ramp)).max() <= 1
-    assert Tone(2, 1).apply(np.stack([ramp] * 3, axis=-1)).shape == (16, 16, 3)
-    dark = np.full((400, 400), 20, dtype=np.uint8)
+    assert np.abs(Tone(80, 240, 2).apply(ramp.astype(np.uint16) * 4, full=1020).astype(int)
+                  - Tone(20, 60, 2).apply(ramp)).max() <= 1
+    assert Tone(2, 100).apply(np.stack([ramp] * 3, axis=-1)).shape == (16, 16, 3)
+    assert Tone(3.2, 3.6).apply(np.array([3.2, 3.4, 3.6], dtype=np.float32)).tolist() == [0, 128, 255]  # averages
+    dark = np.random.default_rng(0).integers(10, 21, (400, 400), dtype=np.uint8)
     dark[:20, :20] = 255  # LEDs
     auto = Tone.auto(dark, gamma=1.5)
-    assert auto.apply(dark)[200, 200] == 255 and auto.gamma == 1.5 and Tone.auto(np.zeros((9, 9))).contrast == 64
-    assert Tone(1000, 0).contrast == 64 and Tone(1000, 0).gamma == 0.25
+    assert (auto.low, auto.high, auto.gamma) == (10, 20, 1.5)
+    assert np.isclose(Tone.auto(np.zeros((9, 9))).high, 0.1) and Tone(gamma=0).gamma == 0.25
+    # The controls: limits take each other along, dark values have finer steps
+    app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+    control = ToneControl()
+    control.changed.connect(control.set_tone)
+    assert control.text() == 'Range'
+    control.boxes['high'].setValue(30)
+    control.boxes['low'].setValue(12.5)
+    assert control.tone == Tone(12.5, 30) and control.text() == 'Range 12.5 - 30'
+    control.boxes['low'].setValue(50)
+    assert control.tone.low == 50 and np.isclose(control.tone.high, 50.1)
+    control.boxes['high'].setValue(8)
+    assert control.tone.high == 8 and np.isclose(control.tone.low, 7.9)
+    control.sliders['high'].setValue(500)
+    assert np.isclose(control.tone.high, 255 / 4)
+    control.sliders['high'].setValue(1000), control.sliders['low'].setValue(1000)
+    assert control.tone.limits()[1] <= 255.01 and control.tone.low < 255
+    app.processEvents()
 
 
 def test_player():
@@ -1086,21 +1142,25 @@ def test_playing_and_rectangles_in_the_window(screenshots=None):
     from multitrackpy.gui.session import Session
     from multitrackpy.gui.tone import Tone
     app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
-    read = []
+    read, cameras = [], []  # frames; names of the videos they are from
 
     class FakeReader:  # the brightness says which frame it is
+        def __init__(self, video):
+            self.name = Path(str(video)).stem
+
         def __len__(self):
             return 400
 
         def get_data(self, frame):
             time.sleep(0.005)
             read.append(frame)
+            cameras.append(self.name)
             return np.full((1080, 1440), frame % 250, dtype=np.uint8)
 
         def close(self):
             pass
 
-    original, detection.open_reader = detection.open_reader, lambda video: FakeReader()
+    original, detection.open_reader = detection.open_reader, FakeReader
     try:
         with tempfile.TemporaryDirectory() as tmp:
             main, rig, result = write_result(tmp, objects=False)
@@ -1113,14 +1173,14 @@ def test_playing_and_rectangles_in_the_window(screenshots=None):
             window.set_frame(20)
             wait(200)
             for view in window.views_3d[:]:  # cannot draw without OpenGL
-                next(s for s in window.mdi.subWindowList() if s.widget() is view).close()
+                window.views.dock_of(view).close()
             shown = []  # at every change of the frame: whether all images are those of this frame
             window.player.show.connect(lambda fridx: shown.append(
                 (fridx, [int(v._image[0, 0]) for v in window.video_views])))
 
             window.rate_box.setCurrentIndex(PLAY_RATES.index(None))
             window.play_action.trigger()
-            assert window.player.playing and window.play_action.text() == "&Pause"
+            assert window.player.playing and window.play_action.text() == "&Stop"
             start = time.perf_counter()
             wait(1500)
             assert 'images/s' in window.rate_label.text()
@@ -1150,18 +1210,64 @@ def test_playing_and_rectangles_in_the_window(screenshots=None):
             window.set_frame(40)
             wait(200)
 
-            # Contrast and gamma: per camera, in all of its views
-            views = window.video_views
-            views[1].tone.sliders['contrast'].setValue(200)
-            assert views[1].tone.tone.contrast == 4 and views[4].i_cam == 1 and views[4].tone.tone.contrast == 4
-            assert views[0].tone.tone == Tone() and views[4].image_item.image[0, 0] == 160
-            assert 'Contrast 4.0' in views[4].tone.text() and views[0].image_item.image[0, 0] == 40
-            views[4].tone.sliders['gamma'].setValue(100)
-            assert views[1].tone.tone == Tone(4, 2) and views[1].image_item.image[0, 0] == 202
+            # Only cameras with a view on the screen are read; a view that comes back has the current frame
+            views, docks = window.video_views, window.views
+            for view in (views[0], views[2], views[1]):  # camera 2 has a second view
+                docks.dock_of(view).hide()
+            wait(50)
+            cameras.clear()
+            window.rate_box.setCurrentIndex(PLAY_RATES.index(None))
+            window.play_action.trigger()
+            wait(300)
+            window.play_action.trigger()
+            window.set_frame(300)
+            wait(100)
+            assert set(cameras) == {'cam2', 'cam4'} and views[0]._image[0, 0] == 40
+            for view in (views[0], views[2], views[1]):
+                docks.dock_of(view).show()
+            wait(200)
+            assert all(view.fridx == 300 and view._image[0, 0] == 50 for view in views)
+            window.set_frame(40)
+            wait(200)
+
+            # Averages, in all views of a camera, while others show their frames
+            views[1].average.number.setValue(50)
+            views[1].average._start(False)
+            assert 'averaging 50 frames' in views[4].message.toPlainText()
+            wait(1200)
+            frames = np.linspace(0, 399, 50).round().astype(int)
+            for view in (views[1], views[4]):
+                assert np.isclose(view._image[0, 0], np.mean(frames % 250), atol=1e-3)
+                assert view.message.toPlainText() == 'average of 50 frames of the recording'
+            cameras.clear()
+            window.set_frame(41)
+            wait(200)
+            assert set(cameras) <= {'cam1', 'cam3', 'cam4'} and views[0]._image[0, 0] == 41
+            assert np.isclose(views[1]._image[0, 0], np.mean(frames % 250), atol=1e-3)
+            views[1].average.ended.emit(False)
+            wait(200)
+            assert views[1]._image[0, 0] == views[4]._image[0, 0] == 41 and views[1].message.toPlainText() == ''
+            window.start_average(0, 11, around=True, every=True)
+            wait(600)
+            assert all(np.isclose(view._image[0, 0], 41) and 'around frame 41' in view.message.toPlainText() for view in views)
+            window.start_average(0, 5000)  # takes long: ended before it is there
+            wait(100)
+            window.end_average(0, every=True)
+            window.set_frame(40)
+            wait(300)
+            assert window.averages == {} and all(view._image[0, 0] == 40 for view in views)
+
+            # Range and gamma: per camera, in all of its views
+            views[1].tone.boxes['high'].setValue(80)
+            assert views[1].tone.tone == Tone(0, 80) and views[4].i_cam == 1 and views[4].tone.tone == Tone(0, 80)
+            assert views[0].tone.tone == Tone() and views[4].image_item.image[0, 0] == 128
+            assert views[4].tone.text() == 'Range 0 - 80' and views[0].image_item.image[0, 0] == 40
+            views[4].tone.boxes['gamma'].setValue(2)
+            assert views[1].tone.tone == Tone(0, 80, 2) and views[1].image_item.image[0, 0] == 180
             views[0].tone.autoWanted.emit()
-            assert views[0].image_item.image[0, 0] == 255
+            assert views[0].tone.tone.low == 40
             views[1].tone.forAll.emit()
-            assert all(view.tone.tone == Tone(4, 2) for view in views)
+            assert all(view.tone.tone == Tone(0, 80, 2) for view in views)
             views[2].tone.changed.emit(Tone())
             if screenshots is not None:
                 views[0].tone.menu().actions()[0].defaultWidget().grab().save(str(Path(screenshots) / "9_tone.png"))
@@ -1199,9 +1305,9 @@ def test_playing_and_rectangles_in_the_window(screenshots=None):
             settings.sync()
             window = MainWindow(QtCore.QSettings(str(Path(tmp) / 'settings.ini'), QtCore.QSettings.IniFormat))
             window.show()
-            assert window.player.rate == 5 and window.open(main)
-            assert [window.display.tone(i) for i in range(4)] == [Tone(4, 2), Tone(4, 2), Tone(), Tone(4, 2)]
-            assert window.video_views[0].tone.tone == Tone(4, 2)
+            assert window.player.rate is None and window.open(main)
+            assert [window.display.tone(i) for i in range(4)] == [Tone(0, 80, 2), Tone(0, 80, 2), Tone(), Tone(0, 80, 2)]
+            assert window.video_views[0].tone.tone == Tone(0, 80, 2)
             window.play_action.trigger()
             window.close()  # while it plays
             app.processEvents()

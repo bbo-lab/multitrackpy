@@ -5,10 +5,11 @@ Status: plan with the decisions of 2026-12-15. Implemented:
 - the part without Qt: points from clicks (`triangulate.py`), coordinate systems (`frames.py`,
   `transformations.py`), marked objects and their files (`markedobjects.py`), what is drawn (`scene.py`), with
   `tests/test_frames.py`;
-- the viewer and the scene list (`multitrackpy/gui/`, `tests/test_gui.py`): opening a result, MDI video views with
-  blobs and projections, scene list with display icons, timeline, navigation. What the 3d view
-  (`gui/view3d.py`) draws is tested off-screen; that VTK works **inside the MDI subwindows on a real display is
-  still to be checked**;
+- the viewer and the scene list (`multitrackpy/gui/`, `tests/test_gui.py`): opening a result, video views with
+  blobs and projections, scene list with display icons, timeline with the angles of the head, navigation. The views are
+  docks in an area of their own (`gui/docks.py`), as in bob2, instead of the MDI subwindows described below. What the
+  3d view (`gui/view3d.py`) draws is tested off-screen; it works on a real display, but **dragging it out of the window
+  and back is still to be checked there**;
 - marking (`gui/marking.py`, logic in `gui/session.py`): new objects (points, xy plane, anatomy with the pitch
   offset), marking tool (left click sets the selected point, right click removes a click), rays of the other
   clicks of a point in all views (for points on the tracked object also from other frames, through the poses),
@@ -17,7 +18,8 @@ Status: plan with the decisions of 2026-12-15. Implemented:
 - dragging clicks, lens, import of objects, removing objects and points, redo, dragging over the icons of the scene
   list, settings per computer (window, views, last results), picking in 3d;
 - locating files that are not at their recorded place (`gui/locations.py`), view from a camera in 3d;
-- playing (`gui/player.py`), contrast and gamma per video (`gui/tone.py`), rectangles (`frames.fit_rectangle`).
+- playing (`gui/player.py`), range and gamma per video (`gui/tone.py`), averages of many frames (`gui/average.py`),
+  rectangles (`frames.fit_rectangle`).
 
 Not yet: nudging clicks with keys, meshes, regions, opening a recording without poses.
 
@@ -139,7 +141,7 @@ moved. What is not found is asked for once and remembered per computer (not in t
 ### Video view
 
 - Image with zoom (wheel, at the cursor) and pan; "fit", "1:1", "follow the object".
-- Contrast and gamma per video (the same in all views of a camera), with "auto" and "use for all videos".
+- Range (lower and upper limit) and gamma per video (the same in all views of a camera), with "auto" and "use for all videos".
 - Overlays, each switchable:
   - detected blobs,
   - projected LEDs of the current pose with names, coloured by match, with the line to their blob,

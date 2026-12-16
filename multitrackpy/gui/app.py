@@ -23,6 +23,8 @@ def main(argv=None):
     from multitrackpy.gui.mainwindow import MainWindow
 
     pg.setConfigOptions(antialias=True)
+    # A 3d view keeps its OpenGL context when it is dragged out of the window or back
+    QtCore.QCoreApplication.setAttribute(QtCore.Qt.AA_ShareOpenGLContexts)
     app = QtWidgets.QApplication.instance() or QtWidgets.QApplication(sys.argv[:1])
     app.setApplicationName("multitrackpy")
     window = MainWindow(QtCore.QSettings("bbo-lab", "multitrackpy"))

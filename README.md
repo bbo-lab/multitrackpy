@@ -107,18 +107,24 @@ pip install bbo-multitrackpy[gui]
 multitrackpy-gui PREFIX_transformation_tracking_leds_to_camera_system.yml
 ```
 
-(or `python -m multitrackpy.gui RESULT`; any file of the result can be given) opens the result with one window per
-video and a 3d view. The scene list on the left says what is shown in the 3d views and projected into the videos:
-objects (the LEDs, marked objects), their trajectories, coordinate systems and the cameras. The timeline shows the
-status of all frames; `N` / `P` jump to the next / previous frame that is failed, undecided or flagged as jump,
+(or `python -m multitrackpy.gui RESULT`; any file of the result can be given) opens the result with one view per
+video and a 3d view. Views can be dragged to another place or out of the window, by their title; "Views > Tile and
+redock all views" brings them back. The scene list on the left says what is shown in the 3d views and projected into the
+videos: objects (the LEDs, marked objects), their trajectories, coordinate systems and the cameras. The timeline shows
+pitch, roll and yaw of `anat` (of `tracking_leds` as long as there is no anatomy) in the base coordinate system of the 3d
+view (pitch: nose up, roll: right side down, yaw: to the left is positive), a quality measure, and the status of all
+frames; `N` / `P` jump to the next / previous frame that is failed, undecided or flagged as jump,
 the arrow keys step by 1 (with Shift 10, with Ctrl 100) frames. In the 3d view, a click on a trajectory goes to its
 frame, and a click on a point selects it; "View" looks at the scene from one of the cameras, as in its video (without
 lens distortion), until the view is turned or zoomed. `Z` switches a lens on that enlarges the video around the cursor.
 
-The space bar plays and pauses, at the speed chosen next to the button. Frames are left out if the videos cannot be read
-that fast; "every frame" shows all of them, as fast as they can be read. Every video has its own **contrast** (4: the
-darkest quarter of the values is spread over all greys) and **gamma** (above 1: dark parts become brighter), behind the
-button "Contrast" above it. They only change how the video is shown, and are remembered per camera.
+The space bar plays and stops, at the speed chosen next to the button. Frames are left out if the videos cannot be read
+that fast; "every frame" shows all of them, as fast as they can be read. Only videos with a view on the screen are read.
+Every video has its own **range** (the values between a lower and an upper limit are spread from black to white) and
+**gamma** (above 1: dark parts become brighter), behind the button "Range" above it. They only change how the video is
+shown, and are remembered per camera. **Average** shows the mean of many frames instead of single ones, spread over the
+recording or around the current frame. Together with a narrow range ("Auto") this shows dark things that are lost in the
+noise of single frames, e.g. for marking the xy plane.
 
 Videos or detections that are not found are just not shown. If they are at another place on this computer, "Locate
 missing files..." (below the note about them, or in the menu "File") asks for their folder, or one further up; without

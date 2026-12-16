@@ -43,6 +43,15 @@ def rotation_matrices(rvec):
     return bbo_geometry.from_rotvec_rot(np.asarray(rvec, dtype=float).reshape(-1, 3)).as_matrix()
 
 
+def yaw_pitch_roll(R):
+    """Angles (n, 3) in degrees of rotation matrices (n, 3, 3) that map a body with x forward, y left, z up into a
+    system with z up: yaw around z, then pitch around the new y, then roll around the new x. Yaw is positive to the
+    left, pitch with the nose up (as the pitch offset of anat), roll with the right side down. NaN stays NaN."""
+    R = np.asarray(R, dtype=float)
+    return np.rad2deg(np.stack((np.arctan2(R[:, 1, 0], R[:, 0, 0]), np.arcsin(np.clip(R[:, 2, 0], -1, 1)),
+                                np.arctan2(R[:, 2, 1], R[:, 2, 2])), axis=1))
+
+
 def rigid_transforms(R, t):
     """Poses (n, 3, 3), (n, 3) (or a single one) as bbo.geometry.RigidTransform; NaN poses stay NaN."""
     R, t = np.asarray(R, dtype=float), np.asarray(t, dtype=float)

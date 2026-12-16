@@ -4,7 +4,9 @@ import pyqtgraph as pg
 from PySide6 import QtCore, QtGui, QtWidgets
 
 from multitrackpy import scene as sc
+from multitrackpy.gui.average import AverageControl
 from multitrackpy.gui.display import AXIS_COLORS, VIEW_VIDEO
+from multitrackpy.gui.docks import tool_bar
 from multitrackpy.gui.tone import Tone, ToneControl
 from multitrackpy.naming import CAMERA_SYSTEM, LEDS
 
@@ -67,6 +69,7 @@ class VideoView(QtWidgets.QWidget):
     hovered = QtCore.Signal(str)  # text for the status bar
     clicked = QtCore.Signal(int, float, float, object)  # camera, x, y (pixels of the video), mouse event
     closed = QtCore.Signal(object)  # this view
+    appeared = QtCore.Signal(object)  # this view: it can be seen (again) and needs its image
 
     def __init__(self, session, display, i_cam, parent=None):
         super().__init__(parent)
@@ -95,8 +98,6 @@ class VideoView(QtWidgets.QWidget):
         self.message.setParentItem(self.box)
         self.message.setPos(8, 4)
 
-        bar = QtWidgets.QHBoxLayout()
-        bar.setContentsMargins(4, 2, 4, 2)
         fit = QtWidgets.QToolButton(text='Fit')
         fit.setToolTip("Show the whole image")
         fit.clicked.connect(self.fit)
@@ -116,15 +117,15 @@ class VideoView(QtWidgets.QWidget):
         self.tone.forAll.connect(lambda: [display.set_tone(i, self.tone.tone) for i in range(session.n_cams)])
         display.toneChanged.connect(self._on_tone)
         self._full = 1.0  # videos that are not 8 bit: the brightest value so far counts as their full range
+        self.average = AverageControl()
+        self._average = None  # what is written into the image while an average is shown instead of single frames
         self.frame_label = QtWidgets.QLabel('')
-        for widget in (fit, self.follow, self.blobs_button, self.names_button, self.tone):
-            bar.addWidget(widget)
-        bar.addStretch(1)
-        bar.addWidget(self.frame_label)
+        self.frame_label.setContentsMargins(6, 0, 6, 0)
         layout = QtWidgets.QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(0)
-        layout.addLayout(bar)
+        layout.addWidget(tool_bar(self.frame_label, self.tone, self.average, fit, self.follow, self.blobs_button,
+                                  self.names_button))
         layout.addWidget(self.graphics, 1)
 
         self.graphics.scene().sigMouseMoved.connect(self._on_hover)
@@ -132,9 +133,17 @@ class VideoView(QtWidgets.QWidget):
         display.changed.connect(self.update_overlays)
 
     def closeEvent(self, event):
-        """Also called when the subwindow is closed."""
+        """Also called when the dock is closed."""
         self.closed.emit(self)
         super().closeEvent(event)
+
+    def can_be_seen(self):
+        """Whether the view is on the screen: others need no images."""
+        return self.isVisible() and not self.window().isMinimized()
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        QtCore.QTimer.singleShot(0, self, lambda: self.appeared.emit(self))
 
     # -----------------------------------------------------------------------------------------------------------------
     def set_frame(self, fridx):
@@ -147,12 +156,27 @@ class VideoView(QtWidgets.QWidget):
 
     def set_image(self, frame, image):
         """The image of a frame of the video (None: not readable, or there is no video)."""
-        if frame != self.frame:
+        if frame != self.frame or self._average is not None:
             return  # an answer to an older request
         self._image = None if image is None else np.asarray(image).squeeze()
+        self._new_image(self._image is not None and self._image.dtype == np.uint8)
+
+    def set_average(self, text, image=None, eight_bit=True):
+        """Shows an average (None: there is none yet, what is shown stays) instead of single frames, and text with
+        it. text None: single frames again, beginning with the next image."""
+        self._average = text
+        self.message.setText(text or '')
+        if image is not None:
+            self._image = image
+            self._new_image(eight_bit)
+
+    def _new_image(self, eight_bit):
         if self._image is not None:
             self.session.set_image_size(self.i_cam, self._image.shape[1], self._image.shape[0])
-            self._full = 255.0 if self._image.dtype == np.uint8 else max(self._full, float(self._image.max()))
+            full = 255.0 if eight_bit else max(self._full, float(self._image.max()))
+            if full != self._full:
+                self._full = full
+                self.tone.set_tone(self.tone.tone, full)
         self._show_image()
 
     def _show_image(self):
@@ -164,13 +188,13 @@ class VideoView(QtWidgets.QWidget):
                 self.fit()
                 self._fitted = True
             return
-        self.message.setText('')
+        self.message.setText(self._average or '')
         self.image_item.setImage(self.tone.tone.apply(self._image, self._full), autoLevels=False, levels=(0, 255))
         if not self._fitted:
             self.fit()
 
     def _on_tone(self, i_cam):
-        """Contrast or gamma of a video changed, here or in another view of the same camera."""
+        """Range or gamma of a video changed, here or in another view of the same camera."""
         if i_cam == self.i_cam:
             self.tone.set_tone(self.display.tone(i_cam))
             self._show_image()
@@ -366,7 +390,7 @@ class VideoView(QtWidgets.QWidget):
         if self._image is not None:
             col, row = int(round(x)), int(round(y))
             if 0 <= row < self._image.shape[0] and 0 <= col < self._image.shape[1]:
-                text += f"  value {np.asarray(self._image[row, col]).ravel().tolist()}".replace('[', '').replace(']', '')
+                text += "  value " + ", ".join(f"{v:.5g}" for v in np.ravel(self._image[row, col]))
         self.hovered.emit(text)
 
     def _on_click(self, event):

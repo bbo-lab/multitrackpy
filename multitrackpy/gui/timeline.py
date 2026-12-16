@@ -1,11 +1,16 @@
-"""Timeline: the status of every frame as a strip, a quality measure as a curve, and the current frame."""
+"""Timeline: the angles of the head, a quality measure, the status of every frame as a strip, and the current frame."""
 import numpy as np
 import pyqtgraph as pg
 from PySide6 import QtCore, QtGui, QtWidgets
 
 from multitrackpy import results
+from multitrackpy.geometry import yaw_pitch_roll
+from multitrackpy.naming import ANAT, CAMERA_SYSTEM, TRACKING_LEDS
 
 MAX_COLUMNS = 4000
+# Name, column of yaw_pitch_roll, colour, tip
+ANGLES = (('pitch', 1, (235, 70, 70), "Positive: nose up"), ('roll', 2, (60, 170, 60), "Positive: right side down"),
+          ('yaw', 0, (80, 130, 250), "Positive: turned to the left, seen from above"))
 STATUS_COLORS = {results.STATUS_FAILED: (200, 60, 60), results.STATUS_OK: (60, 150, 80),
                  results.STATUS_RESOLVED: (70, 130, 200), results.STATUS_AMBIGUOUS: (230, 160, 40),
                  results.STATUS_MANUAL: (170, 110, 220)}
@@ -58,8 +63,41 @@ class Timeline(QtWidgets.QWidget):
         self.cursor = pg.InfiniteLine(pos=self.first, angle=90, movable=True, pen=pg.mkPen((255, 255, 255), width=2))
         self.cursor.setZValue(20)
         self.plot.addItem(self.cursor)
-        self.cursor.sigPositionChanged.connect(self._on_cursor)
-        self.plot.scene().sigMouseClicked.connect(self._on_click)
+        self.cursor.sigPositionChanged.connect(lambda: self._on_cursor(self.cursor))
+        self.plot.scene().sigMouseClicked.connect(lambda event: self._on_click(event, self.plot))
+
+        # The angles of the head, above and with the same frames
+        self.angle_plot = pg.PlotWidget()
+        self.angle_plot.setMenuEnabled(False)
+        self.angle_plot.setMouseEnabled(x=True, y=False)
+        self.angle_plot.setXLink(self.plot)
+        self.angle_plot.setLabel('left', 'degrees')
+        self.angle_plot.getAxis('bottom').setStyle(showValues=False)
+        for plot in (self.plot, self.angle_plot):
+            plot.getAxis('left').setWidth(58)  # the frames are at the same place in both
+            plot.setMinimumHeight(60)
+        self.angle_plot.getAxis('left').enableAutoSIPrefix(False)
+        self.angle_plot.setLimits(xMin=self.first - 1, xMax=self.last + 1)
+        self.angle_plot.addLine(y=0, pen=pg.mkPen((90, 90, 90), width=1))
+        self.angle_cursor = pg.InfiniteLine(pos=self.first, angle=90, movable=True,
+                                            pen=pg.mkPen((255, 255, 255), width=2))
+        self.angle_cursor.setZValue(20)
+        self.angle_plot.addItem(self.angle_cursor)
+        self.angle_cursor.sigPositionChanged.connect(lambda: self._on_cursor(self.angle_cursor))
+        self.angle_plot.scene().sigMouseClicked.connect(lambda event: self._on_click(event, self.angle_plot))
+        self.angle_plot.getPlotItem().vb.sigXRangeChanged.connect(lambda *args: self._draw_angles())
+        self.base, self.angles = CAMERA_SYSTEM, None  # see set_base; (n, 3) for the frames of the result
+        self._fridx, self._angles_from = self.first, None  # the transformation that the angles are from
+        self.angle_boxes, self.angle_curves = {}, {}
+        for name, _, color, tip in ANGLES:
+            self.angle_curves[name] = self.angle_plot.plot(pen=pg.mkPen(color, width=1))
+            box = self.angle_boxes[name] = QtWidgets.QCheckBox(name)
+            box.setChecked(True)
+            box.setToolTip(tip)
+            box.setStyleSheet(f"color: rgb{color}; font-weight: bold;")
+            box.toggled.connect(lambda on: self._show_angles())
+        self.angle_info = QtWidgets.QLabel()
+        self.angle_info.setWordWrap(True)
 
         self.measure = QtWidgets.QComboBox()
         names = [name for name, values in result.quality.items() if np.any(np.isfinite(values))]
@@ -78,13 +116,21 @@ class Timeline(QtWidgets.QWidget):
             legend.addWidget(QtWidgets.QLabel(name))
         legend.addStretch(1)
         side = QtWidgets.QVBoxLayout()
+        for box in self.angle_boxes.values():
+            side.addWidget(box)
+        side.addWidget(self.angle_info)
+        side.addStretch(1)
         side.addWidget(self.measure)
         side.addLayout(legend)
-        side.addStretch(1)
+        plots = QtWidgets.QVBoxLayout()
+        plots.setSpacing(2)
+        plots.addWidget(self.angle_plot, 1)
+        plots.addWidget(self.plot, 1)
         layout = QtWidgets.QHBoxLayout(self)
         layout.setContentsMargins(4, 2, 4, 2)
-        layout.addWidget(self.plot, 1)
+        layout.addLayout(plots, 1)
         layout.addLayout(side)
+        self.update_angles()
         self._plot_measure(self.measure.currentText())
         # Start with what was tracked (zooming out shows the whole recording)
         tracked = (int(result.fridx.min()), int(result.fridx.max())) if len(result.fridx) else (self.first, self.last)
@@ -130,16 +176,71 @@ class Timeline(QtWidgets.QWidget):
     def refresh(self):
         """Shows the poses of the result as they are now."""
         self._plot_measure(self.measure.currentText())
+        self.update_angles()
+
+    # -----------------------------------------------------------------------------------------------------------------
+    def set_base(self, base):
+        """The coordinate system that the angles of the head are shown in."""
+        self.base = base
+        self.update_angles()
+
+    def update_angles(self):
+        """Pitch, roll and yaw of anat, or of tracking_leds as long as anat is not defined, as they are now."""
+        scene = self.session.scene
+        source = ANAT if scene.transformation(ANAT, CAMERA_SYSTEM) is not None else TRACKING_LEDS
+        tr = scene.transformation(source, self.base)
+        if tr is not None and tr is self._angles_from:
+            return  # nothing changed
+        self._angles_from = tr
+        moves = tr is not None and tr.dynamic
+        self.angles = yaw_pitch_roll(tr.R) if moves else None
+        self.angle_info.setText(f"{source} in {self.base}" if moves else f"{source} does not move in {self.base}")
+        self._show_angles()
+
+    def _show_angles(self):
+        shown = [k for name, k, _, _ in ANGLES if self.angle_boxes[name].isChecked()]
+        values = np.zeros(0) if self.angles is None else self.angles[:, shown]
+        values = values[np.isfinite(values)]
+        if len(values):
+            self.angle_plot.setYRange(float(values.min()), float(values.max()), padding=0.05)
+        self._draw_angles()
+        self._write_angles()
+
+    def _draw_angles(self):
+        """The curves for the frames that are visible: when zoomed in, every frame."""
+        (x0, x1), _ = self.angle_plot.getPlotItem().vb.viewRange()
+        fridx = np.asarray(self.session.result.fridx)
+        a, b = np.searchsorted(fridx, [x0, x1])
+        a, b = max(a - 1, 0), min(b + 1, len(fridx))
+        step = max(1, int(np.ceil((b - a) / (2 * MAX_COLUMNS))))
+        for name, k, _, _ in ANGLES:
+            if self.angles is None or not self.angle_boxes[name].isChecked() or b <= a:
+                self.angle_curves[name].setData([], [])
+                continue
+            values = self.angles[a:b:step, k]
+            with np.errstate(invalid='ignore'):  # no line through gaps, and none from 180 to -180 degrees
+                connect = np.append(np.abs(np.diff(values)) < 180, False)
+            self.angle_curves[name].setData(fridx[a:b:step], np.nan_to_num(values), connect=connect.astype(np.int32))
+
+    def _write_angles(self):
+        """The angles at the current frame."""
+        index = self.session.index(self._fridx)
+        for name, k, _, _ in ANGLES:
+            value = np.nan if self.angles is None or index is None else self.angles[index, k]
+            self.angle_boxes[name].setText(f"{name} {value:.1f}°" if np.isfinite(value) else name)
 
     def set_frame(self, fridx):
-        self.cursor.blockSignals(True)
-        self.cursor.setValue(fridx)
-        self.cursor.blockSignals(False)
+        self._fridx = fridx
+        for cursor in (self.cursor, self.angle_cursor):
+            cursor.blockSignals(True)
+            cursor.setValue(fridx)
+            cursor.blockSignals(False)
+        self._write_angles()
 
-    def _on_cursor(self):
-        self.frameChosen.emit(int(np.clip(round(self.cursor.value()), self.first, self.last)))
+    def _on_cursor(self, cursor):
+        self.frameChosen.emit(int(np.clip(round(cursor.value()), self.first, self.last)))
 
-    def _on_click(self, event):
-        if event.button() == QtCore.Qt.LeftButton and self.plot.sceneBoundingRect().contains(event.scenePos()):
-            x = self.plot.getPlotItem().vb.mapSceneToView(event.scenePos()).x()
+    def _on_click(self, event, plot):
+        if event.button() == QtCore.Qt.LeftButton and plot.sceneBoundingRect().contains(event.scenePos()):
+            x = plot.getPlotItem().vb.mapSceneToView(event.scenePos()).x()
             self.frameChosen.emit(int(np.clip(round(x), self.first, self.last)))

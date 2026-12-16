@@ -20,7 +20,7 @@ class Display(QtCore.QObject):
     def __init__(self, scene, parent=None):
         super().__init__(parent)
         self.scene = scene
-        self.tones = {}  # camera -> tone.Tone (contrast and gamma of its video), if it is not the default
+        self.tones = {}  # camera -> tone.Tone (range and gamma of its video), if it is not the default
         self.shown = {VIEW_3D: set(), VIEW_VIDEO: set()}
         self.window = None  # trajectories: frames before and after the current one (None: the whole recording)
         self._cache = {}
@@ -44,7 +44,7 @@ class Display(QtCore.QObject):
         return self.tones.get(i_cam, Tone())
 
     def set_tone(self, i_cam, tone):
-        """Contrast and gamma of the video of a camera, in all of its views."""
+        """Range and gamma of the video of a camera, in all of its views."""
         self.tones[i_cam] = tone
         self.toneChanged.emit(i_cam)
 
