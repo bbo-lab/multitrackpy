@@ -13,8 +13,8 @@ class Reading(QtCore.QObject):
         super().__init__(parent)
         session = work.session
         self.work, self.player, self.views = work, player, []  # views: videoview.VideoView
-        self.source = FrameSource([v if found else None for v, found in zip(session.videos, session.video_found)]
-                                  + [None] * (session.n_cams - len(session.videos)), parent=self)
+        self.source = FrameSource([session.videos[i] if session.has_video(i) else None for i in range(session.n_cams)],
+                                  parent=self)
         self.averages = Averages(self)
         self._awaited = {}  # frame index -> {camera: frame of its video}, what is being read for the player
         self.source.frameReady.connect(self._on_frame)

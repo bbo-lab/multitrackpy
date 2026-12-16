@@ -22,15 +22,16 @@ class Sources:
     notes                         what could not be used, as texts for the user
     """
 
-    def __init__(self, result, file, moves=(), calibration=None, detections=None, strict=False):
+    def __init__(self, result, file, moves=(), calibration=None, detections=None, strict=False, need_detections=True):
         """result: results.TrackingResult. file: its main file. moves: where to look for files that are not at their
         recorded place, see locations.py. calibration, detections: files to use instead of those that the result
-        names. strict: detections and frame times that cannot be used are an error, not only a note.
+        names. strict: detections and frame times that cannot be used are an error, not only a note. need_detections:
+        with strict, whether this is also so for detections that are not there.
 
         Raises locations.FilesMissing if the calibration is not found."""
         self._meta, self._header = result.meta, result.header or {}
         self._last = int(result.fridx.max()) + 1 if len(result.fridx) else 1
-        self._file, self._moves, self._strict = file, list(moves), strict
+        self._file, self._moves, self._strict, self._need_detections = file, list(moves), strict, need_detections
         self.missing, self.notes = [], []
         self.calibration = self._find_calibration() if calibration is None else decode_path(calibration)
         self.detections_file = self.detections = None
@@ -81,7 +82,7 @@ class Sources:
             self.detections = detection.Detections.load(file)
             self.detections_file = file
         except OSError as e:
-            if self._strict:
+            if self._strict and (self._need_detections or not isinstance(e, FileNotFoundError)):
                 raise
             if isinstance(e, FileNotFoundError):
                 self.missing.append(self._path(self._meta['detections']))
@@ -95,7 +96,7 @@ class Sources:
         missing = [v for v in videos if not v.is_file()]
         if missing:
             self.missing += missing
-            self.notes.append("Videos not found: " + ", ".join(str(v) for v in missing))
+            self.notes.append("Videos not found, their views are black: " +", ".join(str(v) for v in missing))
         return videos
 
     @cached_property

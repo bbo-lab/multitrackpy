@@ -138,7 +138,10 @@ the next start of the program. **Average** shows the mean of many frames instead
 recording or around the current frame. Together with a narrow range ("Auto") this shows dark things that are lost in the
 noise of single frames, e.g. for marking the xy plane.
 
-Videos or detections that are not found are just not shown. If they are at another place on this computer, "Locate
+Videos and detections are optional. Views without video are black, with everything that is projected into them, and
+marking works there, too. Without detections, no blobs are shown, and nothing can be tracked again: "Track around",
+tracking with other LEDs, and taking back a correction that was made in an earlier session are refused. If the files
+are at another place on this computer, "Locate
 missing files..." (below the note about them, or in the menu "File") asks for their folder, or one further up; without
 the calibration nothing can be shown, so it is asked for when opening. Files are only accepted if they are the same as
 when the tracking ran (videos: size, others: hash). The place is remembered, also for other recordings that were moved
@@ -263,6 +266,10 @@ found by "Track around" are stored in the poses only, not in this file. After ed
 python -m multitrackpy.apply_corrections RESULT [--track_around N]
 ```
 
+This also works without the detections, unless poses have to be tracked (`--track_around`, or a correction that was
+taken out of the file). New marks then give the pose alone, which is less exact than together with the blobs; poses that
+fit to their correction already are not changed.
+
 ## Replacing the object model
 
 ```
@@ -348,7 +355,9 @@ videos, the calibration, and the detections if they are not kept with the text f
 folder on the storage, while model and poses go into a repository). A file that is not found at its recorded
 place is also accepted next to the result, under the same name, if it has the recorded hash; this way a calibration
 that was moved can be copied along. `check_header` raises `bbo.header.MissingDependencyError` for a file that is
-not found, and another `DependencyError` for one that has changed.
+not found, and another `DependencyError` for one that has changed. With `check_header(file, missing='warn')` files that
+are not found, e.g. detections that were not copied along, only give a warning, and all others are still checked (bbo
+versions after 0.10.0).
 
 To read the pose table with other tools, skip the comment lines: `pandas.read_csv(file, sep='\t', comment='#')`,
 `numpy.loadtxt(file, skiprows=..., delimiter='\t')`, in MATLAB

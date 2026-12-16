@@ -225,6 +225,44 @@ def test_corrections_survive_tracking_again():
         assert corr.apply(result, made, corr.solver_of(result, rig)) == {} and np.isnan(result.quality['score'][7])
 
 
+def test_applying_without_detections():
+    with tempfile.TemporaryDirectory() as tmp:
+        tmp = Path(tmp)
+        main, rig, true = write_result(tmp, objects=False)
+        R, t = make_poses(400, np.random.default_rng(3))
+        few = [(0, 0), (0, 3), (1, 3), (1, 5), (2, 5), (2, 0)]
+        rng = np.random.default_rng(1)
+        made = {7: corr.Correction(corr.LED, marks_of(rig, R[7], t[7], few, rng)),
+                50: corr.Correction(corr.POSE, R=true.R[50], t=true.t[50])}
+        corr.save_next_to(tmp / 'a', made, results.TrackingResult.load(main))
+        pipeline.apply_corrections(main, progress=False)
+        first = results.TrackingResult.load(main)
+        (tmp / 'a_detections.h5').unlink()
+        # What is applied already stays as exact as it is; what is new is solved from the marks, or rejected
+        made[20] = corr.Correction(corr.LED, marks_of(rig, R[20], t[20], few, rng))
+        made[30] = corr.Correction(corr.REJECT)
+        corr.save_next_to(tmp / 'a', made, first)
+        pipeline.apply_corrections(main, progress=False)
+        result = results.TrackingResult.load(main)
+        for fridx in (7, 50):
+            assert np.array_equal(result.t[fridx], first.t[fridx]) and np.isfinite(result.quality['score'][fridx])
+        assert result.status[[7, 20, 30, 50]].tolist() == [4, 4, 0, 4] and np.isnan(result.quality['score'][20])
+        assert displacement(result.R[20], result.t[20], R[20], t[20]) < 0.3
+        # Marks that were changed count
+        made[7] = corr.Correction(corr.LED, marks_of(rig, R[7], t[7] + [1.0, 0, 0], few))
+        corr.save_next_to(tmp / 'a', made, result)
+        result = pipeline.apply_corrections(main, progress=False)
+        assert displacement(result.R[7], result.t[7], R[7], t[7] + [1.0, 0, 0]) < 0.01
+        # What needs tracking is refused, and nothing is written
+        text = main.with_suffix('.csv').read_text()
+        raises(pipeline.apply_corrections, main, track_around=5, progress=False, text='needs the detections')
+        del made[50]
+        corr.save_next_to(tmp / 'a', made, result)
+        raises(pipeline.apply_corrections, main, progress=False, text='Frames 50 were set by hand')
+        raises_missing(lambda: pipeline.apply_corrections(main, detections=tmp / 'b.h5', progress=False))
+        assert main.with_suffix('.csv').read_text() == text
+
+
 def raises_missing(fun, *args):
     try:
         fun(*args)

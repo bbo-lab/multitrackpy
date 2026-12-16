@@ -173,8 +173,8 @@ class VideoView(View):
     def _show_image(self):
         if self.image is None:
             self.image_item.clear()
-            found = self.i_cam < len(self.session.video_found) and self.session.video_found[self.i_cam]
-            self.message.setText("no video" if not found else "no frame" if self.frame < 0 else "frame not readable")
+            self.message.setText('' if not self.session.has_video(self.i_cam) else  # just black
+                                 "no frame" if self.frame < 0 else "frame not readable")
             if not self._fitted:
                 self.fit()
                 self._fitted = True
@@ -204,9 +204,9 @@ class VideoView(View):
             h, w = self.image.shape[:2]
             self.box.setRange(xRange=(-0.5, w - 0.5), yRange=(-0.5, h - 0.5), padding=0)
             self._fitted = True
-        else:  # no image: about the size of the sensor, which the calibration has its principal point in the middle of
-            A = self.session.rig.camerasystem.cameras[self.i_cam]['camera'].A
-            self.box.setRange(xRange=(-0.5, 2 * float(A[0, 2])), yRange=(-0.5, 2 * float(A[1, 2])), padding=0)
+        else:
+            w, h = self.session.expected_image_size(self.i_cam)
+            self.box.setRange(xRange=(-0.5, w - 0.5), yRange=(-0.5, h - 0.5), padding=0)
 
     # -----------------------------------------------------------------------------------------------------------------
     def update_overlays(self):

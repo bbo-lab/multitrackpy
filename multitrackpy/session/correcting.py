@@ -65,7 +65,8 @@ class Correcting:
         self._correct(fridx, corr.Correction(corr.REJECT))
 
     def remove_correction(self, fridx):
-        """Takes the correction of a frame back; it gets the pose that tracking gives it."""
+        """Takes the correction of a frame back; it gets the pose that tracking gives it. Raises ValueError if that is
+        not known: for a correction of an earlier session, without detections."""
         if fridx in self.corrections:
             self._correct(fridx, None)
 
@@ -73,8 +74,8 @@ class Correcting:
         result, i = self.session.result, self.session.index(fridx)
         if i is None:
             raise ValueError("This frame was not tracked")
-        before = self._state(fridx, [i])
-        applied = self._suffices(self.corrections.get(fridx))
+        before, old = self._state(fridx, [i]), self.corrections.get(fridx)
+        applied = self._suffices(old)
         if self._suffices(correction):
             corr.apply_frame(result, fridx, correction, self.solver, self.source)  # ValueError: nothing changed
             if not applied:
@@ -85,7 +86,10 @@ class Correcting:
                 self._restore({i: tracked})
             elif self.source is not None:
                 corr.track_again(result, fridx, self.solver, self.source)
-            else:
+            elif correction is None or old.action == corr.LED:
+                raise ValueError("This correction was made in an earlier session. Without it, the frame has to be "
+                                 "tracked again, which needs the detections")
+            else:  # LEDs are marked now in place of a chosen or rejected pose: none until the marks suffice
                 corr.set_frame(result, i, None, results.STATUS_FAILED)
                 corr.update_jumps(result, [i])
         self.corrections.pop(fridx, None)

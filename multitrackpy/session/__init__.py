@@ -90,6 +90,18 @@ class Session:
         blobs = self.detections.get(i_cam, frame)
         return None if blobs is None else np.asarray(blobs)[:, :2]
 
+    def has_video(self, i_cam):
+        """Whether the video of a camera is there. They are optional: without, its view is black."""
+        return i_cam < len(self.video_found) and self.video_found[i_cam]
+
+    def expected_image_size(self, i_cam):
+        """(width, height) that the images of a camera have about, for views without video: symmetric around the optical
+        axis, and large enough for all blobs."""
+        size = 2 * np.abs(self.rig.virtual_to_pixels(i_cam, np.zeros((1, 2)))[0]) + 1
+        if self.detections is not None and len(blobs := self.detections.packed(i_cam)[0]):
+            size = np.maximum(size, np.max(blobs[:, :2], axis=0) + 1)
+        return float(size[0]), float(size[1])
+
     def set_image_size(self, i_cam, width, height):
         if self.image_sizes is None:
             self.image_sizes = np.full((self.n_cams, 2), np.nan)

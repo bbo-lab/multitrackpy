@@ -786,6 +786,135 @@ def test_correcting_in_a_session():
         assert np.linalg.norm(again.result.led_positions()[100] - true[100], axis=1).max() < 0.1
 
 
+def test_correcting_without_detections():
+    from multitrackpy.session import Session
+    with tempfile.TemporaryDirectory() as tmp:
+        main, rig, right = write_wrong_result(tmp)
+        (Path(tmp) / 'a_detections.h5').unlink()
+        session = Session(main)
+        correcting, names, true = session.correcting, session.result.model.led_names, right.led_positions()
+        assert session.detections is None and any('Detections not found' in note for note in session.notes)
+        # A correction of this session can be taken back: what tracking gave is known
+        before = session.result.t[40].copy()
+        correcting.reject(40)
+        correcting.remove_correction(40)
+        assert np.array_equal(session.result.t[40], before) and 40 not in correcting.corrections
+        correcting.reject(41)
+        for cam, led in LED_VIEWS:
+            correcting.set_led_mark(70, cam, names[led], rig.project_pixels(true[70])[cam, led])
+        assert np.abs(session.result.led_positions()[70] - true[70]).max() < 0.1
+        session.save()
+
+        # One of an earlier session cannot, also not by removing marks: it says so, and nothing is changed
+        session = Session(main)
+        correcting, kept = session.correcting, session.result.t.copy()
+
+        def refused(change):
+            try:
+                change()
+            except ValueError as e:
+                assert 'needs the detections' in str(e)
+                return
+            raise AssertionError("no error although the frame cannot be tracked again")
+
+        refused(lambda: correcting.remove_correction(70))
+        refused(lambda: correcting.remove_correction(41))
+        assert np.array_equal(session.result.t, kept, equal_nan=True) and session.modified == set()
+        refused(lambda: [correcting.remove_led_mark(70, cam, names[led]) for cam, led in LED_VIEWS])
+        assert session.result.status[70] == 4 and np.isfinite(session.result.t[70, 0])  # from the marks that are left
+        assert sorted(correcting.corrections) == [41, 70] and correcting.correction_problem(70) is None
+        # But a rejected pose can be replaced by marks
+        for cam, led in LED_VIEWS:
+            correcting.set_led_mark(41, cam, names[led], rig.project_pixels(true[41])[cam, led])
+        assert np.abs(session.result.led_positions()[41] - true[41]).max() < 0.1
+
+
+def test_views_without_videos(screenshots=None):
+    """Videos are optional: black views with everything else. Here one of four is there, and the detections are not."""
+    if not HAVE_GUI:
+        print("GUI packages are not installed: skipped")
+        return
+    from multitrackpy import detection
+    from multitrackpy.gui.mainwindow import MainWindow
+    app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+
+    class FakeReader:
+        def __init__(self, video):
+            assert Path(str(video)).name == 'cam1.ccv', video  # the others are never opened
+
+        def get_data(self, frame):
+            return np.full((1000, 1200), 100, dtype=np.uint8)
+
+        def close(self):
+            pass
+
+    def wait(ms):
+        loop = QtCore.QEventLoop()
+        QtCore.QTimer.singleShot(ms, loop.quit)
+        loop.exec()
+
+    original, detection.open_reader = detection.open_reader, FakeReader
+    try:
+        with tempfile.TemporaryDirectory() as tmp:
+            main, rig, result = write_result(tmp)
+            (Path(tmp) / 'cam1.ccv').write_bytes(b'x')
+            (Path(tmp) / 'a_detections.h5').unlink()
+            window = MainWindow()
+            window.show()
+            assert window.open(main)
+            session, views = window.session, window.video_views
+            window.set_frame(40)
+            wait(300)
+            assert [session.has_video(i) for i in range(4)] == [True, False, False, False]
+            assert views[0].image is not None and all(v.image is None for v in views[1:])
+            assert not any(v.message.toPlainText() for v in views)
+            leds = rig.project_pixels(MODEL @ result.R[40].T + result.t[40])
+            for i, view in enumerate(views[1:], 1):  # black, with the projections inside of what is shown
+                (x0, x1), (y0, y1) = view.box.viewRange()
+                assert np.all((leds[i] > [x0, y0]) & (leds[i] < [x1, y1])) and view.overlay.items()
+                view.grab()
+                picture = view.graphics.grab().toImage()
+                assert picture.pixelColor(2, picture.height() - 3).getRgb()[:3] == (0, 0, 0)
+            # Marking works there
+            marking = window.work.panels['correcting']
+            marking.mark.setChecked(True)
+            for (cam, led) in LED_VIEWS:
+                marking.select_led(led)
+                assert marking.click(40, cam, *leds[cam, led], tolerance=8)
+            assert session.result.status[40] == 4
+            views[1].set_lens(True)
+            views[1]._update_lens(QtCore.QPointF(10, 10), 10.0, 10.0)
+            views[1]._auto_tone()
+            # Playing does not wait for them
+            window.rate_box.setCurrentIndex(window.rate_box.count() - 1)
+            window.toggle_playing()
+            wait(500)
+            window.player.stop()
+            assert window.work.fridx > 42 and all(v.fridx == window.work.fridx for v in views)
+            if screenshots is not None:
+                window.grab().save(str(Path(screenshots) / "8_without_videos.png"))
+            session.modified.clear()
+            window.close()
+            app.processEvents()
+
+            # A result that names no videos at all, e.g. from another source
+            from multitrackpy.results import TrackingResult
+            plain = TrackingResult.load(main)
+            del plain.meta['videos']
+            plain.save(main)
+            window = MainWindow()
+            window.show()
+            assert window.open(main) and len(window.video_views) == 4
+            window.set_frame(40)
+            wait(100)
+            assert not any(v.message.toPlainText() for v in window.video_views)
+            assert not any('Videos' in note for note in window.session.notes)
+            window.close()
+            app.processEvents()
+    finally:
+        detection.open_reader = original
+
+
 def test_correcting_in_the_window(screenshots=None):
     if not HAVE_GUI:
         print("GUI packages are not installed: skipped")

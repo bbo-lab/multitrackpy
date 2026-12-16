@@ -264,26 +264,39 @@ def apply_corrections(poses, track_around=0, detections=None, calibration=None, 
     detections, calibration: files to use if they are no longer where the result says.
 
     Frames that are marked as set by hand but are no longer in the file are tracked again. (Frames that were
-    rejected cannot be told from failed ones: those stay without pose.) Returns the results.TrackingResult.
+    rejected cannot be told from failed ones: those stay without pose.)
+
+    The detections may be missing, unless poses have to be tracked: around corrections, or for frames that are no
+    longer in the file (ValueError, nothing is written). New corrections then give a pose from the marks alone;
+    poses that fit to their correction already stay as they are. Returns the results.TrackingResult.
     """
     poses = decode_path(poses).with_suffix('.yml')
     file = corr.corrections_file(naming.prefix_of(poses))
     if not file.is_file():
         raise FileNotFoundError(f"{file} not found: there are no corrections for {poses.name}")
     result, corrected = TrackingResult.load(poses), corr.load(file)
-    made_from = Sources(result, poses, calibration=calibration, detections=detections, strict=True)
+    made_from = Sources(result, poses, calibration=calibration, detections=detections, strict=True,
+                        need_detections=detections is not None)
     solver = corr.solver_of(result, made_from.rig)
     source = None if made_from.detections is None else corr.FrameBlobs(made_from.detections, made_from.rig,
                                                                        made_from.framemap)
-    if source is not None:
-        for fridx in result.fridx[result.status == STATUS_MANUAL].tolist():
-            if fridx not in corrected:
-                corr.track_again(result, fridx, solver, source)
-    failed = corr.apply(result, corrected, solver, source)
+    taken_back = [f for f in result.fridx[result.status == STATUS_MANUAL].tolist() if f not in corrected]
+    done = set()  # corrections that the poses have already
+    if source is None:
+        reason = "the detections, which were not found" if made_from.missing else "detections, which this result has not"
+        if track_around > 0:
+            raise ValueError(f"Tracking around corrections needs {reason}")
+        if taken_back:
+            raise ValueError(f"Frames {', '.join(map(str, taken_back))} were set by hand, but are not in {file.name}. "
+                             f"Tracking them again needs {reason}")
+        done = {fridx for fridx, c in corrected.items() if corr.is_applied(result, fridx, c, solver)}
+        message(progress, f"Without detections: {len(done)} poses that fit to their correction stay as they are, others "
+                          f"are solved from the marks alone")
+    for fridx in taken_back:
+        corr.track_again(result, fridx, solver, source)
+    failed = corr.apply(result, {f: c for f, c in corrected.items() if f not in done}, solver, source)
     n_followed = 0
     if track_around > 0:
-        if source is None:
-            raise ValueError("Tracking around corrections needs the detections")
         for fridx, c in sorted(corrected.items()):
             if c.action != corr.REJECT and fridx not in failed:
                 changes = corr.track_around(result, fridx, solver, source, track_around, keep=corrected)

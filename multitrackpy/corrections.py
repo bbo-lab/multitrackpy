@@ -314,6 +314,25 @@ def apply_frame(result, fridx, correction, solver, source=None):
     return i
 
 
+def is_applied(result, fridx, correction, solver):
+    """Whether a frame was set by hand and has a pose that fits to its correction. Without detections, it should be
+    left as it is: solved again from the marks alone, it would be less exact."""
+    i = result.index(fridx)
+    if i is None or correction.action == REJECT or result.status[i] != results.STATUS_MANUAL \
+            or not np.isfinite(result.t[i, 0]):
+        return False
+    R, t, points = result.R[i], result.t[i], result.model.space_coords
+    if correction.action == POSE:
+        return geometry.max_displacement(points, R, t, correction.R, correction.t) < solver.opts['same_pose_dist']
+    if marks_problem(correction.marks, result.model) is not None:
+        return False
+    names, limit = list(result.model.led_names), solver.opts['gate'] + solver.opts['merge_slack']
+    error = pose_from_marks(solver.rig, result.model, correction.marks, [(R, t)])[2]
+    projected = solver.rig.project_virtual(points @ R.T + t)[0]
+    return all(np.linalg.norm(projected[cam, names.index(led)] - solver.rig.pixels_to_virtual(cam, xy)) <= limit + e
+               for ((cam, led), xy), e in zip(correction.marks.items(), error))
+
+
 def apply(result, corrections, solver, source=None):
     """Puts all corrections into a result. Returns {fridx: reason} of those that could not be applied (these frames
     stay as they were tracked)."""
