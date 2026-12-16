@@ -2,6 +2,7 @@
 import argparse
 import faulthandler
 import logging
+import signal
 import sys
 
 
@@ -37,11 +38,23 @@ def main(argv=None):
     app.setApplicationName("multitrackpy")
     window = MainWindow(QtCore.QSettings("bbo-lab", "multitrackpy"))
     window.show()
-    if args.result is not None:
-        window.open(args.result)
-    if args.benchmark:
-        from multitrackpy.gui import benchmark
-        QtCore.QTimer.singleShot(0, lambda: benchmark.run(window))
+
+    def begin(tries=100):
+        # Only when the window is on the screen: a question that is asked before may stay invisible (Wayland), and
+        # the window waits for its answer
+        if tries and not window.windowHandle().isExposed():
+            QtCore.QTimer.singleShot(20, lambda: begin(tries - 1))
+            return
+        opened = args.result is not None and window.open(args.result)
+        if args.benchmark and not opened:
+            app.exit(1)
+        elif args.benchmark:
+            from multitrackpy.gui import benchmark
+            benchmark.run(window)
+
+    QtCore.QTimer.singleShot(0, begin)
+    # Ctrl+C ends the program at once. Python's own handler would wait until Qt calls Python the next time
+    signal.signal(signal.SIGINT, signal.SIG_DFL)
     return app.exec()
 
 

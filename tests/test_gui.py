@@ -1489,6 +1489,43 @@ def test_locating_files_in_the_window(screenshots=None):
         app.processEvents()
 
 
+def test_a_result_that_is_not_there():
+    """The program says so and goes on: it can be closed, and ended with Ctrl+C."""
+    if not HAVE_GUI:
+        return
+    import signal
+    import subprocess
+    import time
+    from multitrackpy.gui.mainwindow import MainWindow
+    app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+    with tempfile.TemporaryDirectory() as tmp:
+        missing = naming.tracking_file(Path(tmp) / 'not_mounted' / 'a')
+        window = MainWindow()
+        window.show()
+        assert not window.open(missing)  # does not wait for an answer
+        box, = window.findChildren(QtWidgets.QMessageBox)
+        assert 'Is its drive connected?' in box.text() and not box.isModal()
+        assert app.activeModalWidget() is None and window.close() and not window.isVisible()
+        app.processEvents()
+
+        command = [sys.executable, '-c', "import sys; from multitrackpy.gui.app import main; sys.exit(main())",
+                   str(missing), '--no-3d']
+        options = dict(env={**os.environ, 'XDG_CONFIG_HOME': tmp}, stderr=subprocess.PIPE, text=True)
+        ended = subprocess.run(command + ['--benchmark'], timeout=60, **options)
+        assert ended.returncode == 1 and 'Is its drive connected?' in ended.stderr, ended
+        with subprocess.Popen(command, **options) as program:
+            try:
+                for line in program.stderr:
+                    if 'Is its drive connected?' in line:
+                        break
+                time.sleep(0.5)
+                assert program.poll() is None  # it stays open
+                program.send_signal(signal.SIGINT)
+                assert program.wait(10) == -signal.SIGINT
+            finally:
+                program.kill()
+
+
 if __name__ == '__main__':
     for name, fun in list(globals().items()):
         if name.startswith('test_'):

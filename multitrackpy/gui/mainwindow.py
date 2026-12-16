@@ -404,8 +404,15 @@ class MainWindow(QtWidgets.QMainWindow):
             if session is None:
                 return False
         except Exception as e:
-            logger.exception(f"Opening {file}")
-            QtWidgets.QMessageBox.critical(self, "multitrackpy", f"{file} could not be opened:\n\n{e}")
+            if isinstance(e, OSError):  # not found or not readable: no error of the program
+                logger.error(f"{file} could not be opened: {e}")
+            else:
+                logger.exception(f"Opening {file}")
+            box = QtWidgets.QMessageBox(QtWidgets.QMessageBox.Critical, "multitrackpy",
+                                        f"{file} could not be opened:\n\n{e}", QtWidgets.QMessageBox.Ok, self)
+            box.setAttribute(QtCore.Qt.WA_DeleteOnClose)
+            box.setModal(False)  # the window can be used and closed meanwhile
+            box.show()
             return False
         self.close_session()
         self.session = session

@@ -42,6 +42,10 @@ class Session:
         self.prefix = naming.prefix_of(file)
         self.tracking_file = naming.tracking_file(self.prefix)
         if not self.tracking_file.is_file():
+            if not file.parent.is_dir():
+                raise FileNotFoundError(f"There is no folder {file.parent}. Is its drive connected?")
+            if not file.exists():
+                raise FileNotFoundError("There is no such file")
             raise FileNotFoundError(f"{self.tracking_file} not found: {file} does not belong to a tracking result")
         self.notes = []
         folder = self.tracking_file.parent
