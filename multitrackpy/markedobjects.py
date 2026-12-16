@@ -9,16 +9,11 @@ in one of these two systems and is either
  * dynamic: every frame with clicks gives its own positions.
 
 Objects hold points and nothing else. Coordinate systems that follow from an object (world from an xy plane, anat
-from eyes and nose) are transformations, in files of their own (transformations.py). The kind of an object only
-says what it is meant for, and gives it its first points:
+from eyes and nose) are transformations, in files of their own (transformations.py). The kind of an object says what it is
+meant for, and gives it its first points: any points, an xyplane, an anatomy, ... Each kind is a file in kinds/.
 
-    points    any points
-    xyplane   points on a horizontal plane, fixed in camera_system
-    anatomy   eye_left, eye_right, nose (and further points), fixed in tracking_leds
-    rectangle corner0 ... corner3 (and further points), one after the other around it, e.g. a screen: from its upper
-              left corner clockwise, as seen from its front. In either system, fixed or dynamic
-    leds      the LEDs: an object like the others, fixed in tracking_leds, but found by tracking instead of by clicks
-              and written by objectmodel.py (with struts, without marks)
+The LEDs (kind leds) are an object like the others, fixed in tracking_leds, but found by tracking instead of by clicks and
+written by objectmodel.py (with struts, without marks).
 
 Files (see naming.py), all with a comment header that names the calibration and, for objects in tracking_leds, the
 poses:
@@ -32,21 +27,13 @@ from pathlib import Path
 
 import numpy as np
 
-from multitrackpy import frames, naming, provenance, textio, triangulate
+from multitrackpy import kinds, naming, plugins, provenance, textio, triangulate
 from multitrackpy.geometry import rms
 from multitrackpy.naming import CAMERA_SYSTEM, TRACKING_LEDS
 from multitrackpy.objectmodel import KIND_LEDS, OBJECT_FORMAT as FORMAT
 from multitrackpy.timing import find_frames
 
 KIND_POINTS = 'points'
-KIND_XYPLANE = 'xyplane'
-KIND_ANATOMY = 'anatomy'
-KIND_RECTANGLE = 'rectangle'
-ANATOMY_POINTS = ('eye_left', 'eye_right', 'nose')
-RECTANGLE_POINTS = ('corner0', 'corner1', 'corner2', 'corner3')
-KIND_POINT_NAMES = {KIND_ANATOMY: ANATOMY_POINTS, KIND_RECTANGLE: RECTANGLE_POINTS}  # points that a kind always has
-# What a kind requires: (coordinate system, dynamic)
-_REQUIRED = {KIND_XYPLANE: (CAMERA_SYSTEM, False), KIND_ANATOMY: (TRACKING_LEDS, False)}
 
 
 @dataclass
@@ -73,12 +60,10 @@ class MarkedObject:
             raise ValueError(f"The object '{naming.LEDS}' is the object model, it is not marked")
         if self.coordinate_system not in (CAMERA_SYSTEM, TRACKING_LEDS):
             raise ValueError(f"Objects live in {CAMERA_SYSTEM} or {TRACKING_LEDS}, not in {self.coordinate_system!r}")
-        if self.kind not in (KIND_POINTS, KIND_XYPLANE, KIND_ANATOMY, KIND_RECTANGLE):
-            raise ValueError(f"Unknown kind of object {self.kind!r}")
-        if self.kind in _REQUIRED and (self.coordinate_system, self.dynamic) != _REQUIRED[self.kind]:
-            raise ValueError(f"An object of kind {self.kind} is fixed in time and lives in {_REQUIRED[self.kind][0]}")
-        required = KIND_POINT_NAMES.get(self.kind, ())
-        self.point_names = list(required) + [n for n in self.point_names if n not in required]
+        kind = kinds.of(self.kind)
+        if kind.LIVES_IN is not None and (self.coordinate_system, self.dynamic) != (kind.LIVES_IN, False):
+            raise ValueError(f"An object of kind {self.kind} is fixed in time and lives in {kind.LIVES_IN}")
+        self.point_names = list(kind.POINTS) + [n for n in self.point_names if n not in kind.POINTS]
         if self.click_point is None:
             self.click_point, self.click_fridx = np.zeros(0, dtype=int), np.zeros(0, dtype=np.int64)
             self.click_camera, self.click_xy = np.zeros(0, dtype=int), np.zeros((0, 2))
@@ -112,7 +97,7 @@ class MarkedObject:
 
     def remove_point(self, point):
         """Removes a point with its clicks. Raises ValueError for points that the kind of the object requires."""
-        if point in KIND_POINT_NAMES.get(self.kind, ()):
+        if point in kinds.of(self.kind).POINTS:
             raise ValueError(f"An object of kind {self.kind} needs the point {point}")
         i_point = self.point_names.index(point)
         self.remove_click(point)
@@ -180,13 +165,6 @@ class MarkedObject:
                             pixel_error=pixel_error[0])
         self.solution = solution
         return solution
-
-    def rectangle(self):
-        """The frames.Rectangle fitted to the solved corners of a fixed object of kind rectangle. Raises ValueError
-        if they define none (yet)."""
-        if self.kind != KIND_RECTANGLE or self.dynamic:
-            raise ValueError(f"'{self.name}' is not a fixed rectangle")
-        return frames.fit_rectangle(self.solution['points'][:4])  # the corners are always the first points
 
     # -----------------------------------------------------------------------------------------------------------------
     def save(self, tracking_file, rig, result=None):
@@ -257,15 +235,8 @@ class MarkedObject:
                        'n_views': int(sol['n_views'][i]), 'ray_distance': number(sol['ray_distance'][i], 4),
                        'pixel_error': number(sol['pixel_error'][i], 2)}
                 for i, name in enumerate(self.point_names)}
-            if self.kind == KIND_RECTANGLE:
-                try:
-                    r = self.rectangle()
-                    info['rectangle'] = {  # fitted to the corners: exactly rectangular, and complete if one is missing
-                        'corners': [[round(float(v), 4) for v in xyz] for xyz in r.corners],
-                        'width': round(r.width, 4), 'height': round(r.height, 4),
-                        'max_distance': round(float(np.nanmax(r.distance)), 4)}
-                except ValueError:
-                    info['rectangle'] = None
+            more = plugins.call(f"Kind {self.kind}", kinds.of(self.kind).info, sol['points']) or {}
+            info.update({key: value for key, value in more.items() if key not in info})
             if self.given is not None:  # used for points that have no position from clicks (n_views 0)
                 info['given'] = {'from': self.given['from'], 'points': {
                     name: [round(float(v), 4) for v in xyz] for name, xyz in self.given['points'].items()}}

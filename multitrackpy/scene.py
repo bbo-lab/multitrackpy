@@ -21,12 +21,10 @@ from dataclasses import dataclass
 
 import numpy as np
 
-from multitrackpy import transformations as tf
-from multitrackpy.frames import fit_rectangle
-from multitrackpy.naming import ANAT, CAMERA_SYSTEM, LEDS, TRACKING_LEDS, WORLD
+from multitrackpy import kinds, plugins, transformations as tf
+from multitrackpy.naming import CAMERA_SYSTEM, LEDS, TRACKING_LEDS
 from multitrackpy.timing import find_frames
 
-SYSTEMS = (CAMERA_SYSTEM, WORLD, TRACKING_LEDS, ANAT)
 OBJECT, OBJECT_TRAJECTORY, SYSTEM, SYSTEM_TRAJECTORY, CAMERAS = (
     'object', 'object_trajectory', 'system', 'system_trajectory', 'cameras')
 POSITIONS, FIELDS_OF_VIEW = 'positions', 'fields_of_view'
@@ -113,9 +111,19 @@ class Scene:
                                            fridx=np.asarray(self.result.fridx)))
         return known
 
+    def all_systems(self):
+        """The coordinate systems that there can be, defined or not."""
+        known = kinds.systems()
+        return known + [system for system in self.fixed if system not in known]
+
     def systems(self):
         """The coordinate systems that are defined."""
-        return [s for s in SYSTEMS if self.transformation(s, CAMERA_SYSTEM) is not None]
+        return [s for s in self.all_systems() if self.transformation(s, CAMERA_SYSTEM) is not None]
+
+    def on_head(self, system):
+        """Whether a coordinate system moves with the LEDs."""
+        source = self.fixed[system].source if system in self.fixed else kinds.sources().get(system)
+        return TRACKING_LEDS in (system, source)
 
     def transformation(self, source, target):
         """source -> target (transformations.Transformation), None if one of them is not defined."""
@@ -169,9 +177,9 @@ class Scene:
         for name, data in self.objects.items():
             out.append(Item((OBJECT, name), name, 'Objects'))
             out.append(Item((OBJECT_TRAJECTORY, name), 'trajectory', 'Objects', parent=(OBJECT, name)))
-        for system in SYSTEMS:
+        for system in self.all_systems():
             out.append(Item((SYSTEM, system), system, 'Coordinate systems'))
-            if system in (TRACKING_LEDS, ANAT):
+            if self.on_head(system):
                 out.append(Item((SYSTEM_TRAJECTORY, system), 'origin trajectory', 'Coordinate systems',
                                 parent=(SYSTEM, system)))
         out.append(Item((CAMERAS, POSITIONS), 'positions', 'Cameras', in_videos=False))
@@ -267,15 +275,9 @@ class Scene:
             pairs = [(a, b) for strut in data['struts'] for a, b in zip(strut[:-1], strut[1:]) if ok[a] and ok[b]]
             if pairs:
                 out.append({'kind': 'segments', 'xyz': xyz[np.array(pairs)], 'colors': None})
-        if data['kind'] == 'xyplane' and np.count_nonzero(ok) >= 3:
-            corners = plane_rectangle(xyz[ok])
-            if corners is not None:
-                out.append({'kind': 'polygon', 'xyz': corners})
-        if data['kind'] == 'rectangle':
-            try:  # complete with three corners; a clicked corner that is off shows next to it
-                out.append({'kind': 'polygon', 'xyz': fit_rectangle(xyz[:4]).corners})
-            except ValueError:
-                pass
+        corners = plugins.call(f"Kind {data['kind']}", kinds.of(data['kind']).polygon, xyz)
+        if corners is not None:
+            out.append({'kind': 'polygon', 'xyz': corners})
         return out
 
     def _cameras(self, name, base, fridx, fov_distance):
@@ -338,27 +340,6 @@ class Scene:
         if self.result is not None and np.any(np.isfinite(self.result.t[:, 0])):
             return float(np.mean(np.linalg.norm(centers - np.nanmedian(self.result.t, axis=0), axis=1)))
         return float(np.linalg.norm(np.ptp(centers, axis=0))) or 1.0
-
-
-def plane_rectangle(points, margin=0.15):
-    """Corners (4, 3) of a rectangle in the plane fitted to points (n, 3), around all of them with a margin (part of
-    its size). The first two points give the direction of its sides. None if the points are on a line."""
-    points = np.asarray(points, dtype=float)
-    center = points.mean(axis=0)
-    _, s, vt = np.linalg.svd(points - center)
-    if len(points) < 3 or s[1] < 1e-9 * max(s[0], 1e-300):
-        return None
-    normal = vt[2]
-    u = points[1] - points[0]
-    u = u - (u @ normal) * normal
-    if np.linalg.norm(u) < 1e-12:
-        u = vt[0]
-    u = u / np.linalg.norm(u)
-    v = np.cross(normal, u)
-    a, b = (points - center) @ u, (points - center) @ v
-    pad = margin * max(np.ptp(a), np.ptp(b))
-    return np.array([center + x * u + y * v for x, y in ((a.min() - pad, b.min() - pad), (a.max() + pad, b.min() - pad),
-                                                         (a.max() + pad, b.max() + pad), (a.min() - pad, b.max() + pad))])
 
 
 def project(rig, i_cam, xyz):

@@ -1,12 +1,13 @@
 """Transformations between coordinate systems, and their files (see naming.py).
 
     tracking_leds -> camera_system   per frame, found by tracking: results.TrackingResult reads and writes it
-    camera_system -> world           fixed, from an object of kind xyplane   (world_from_xyplane)
-    tracking_leds -> anat            fixed, from an object of kind anatomy   (anat_from_anatomy)
+    camera_system -> world           fixed, from an object of kind xyplane
+    tracking_leds -> anat            fixed, from an object of kind anatomy
 
-The two fixed ones are rules applied to the points of an object. The object holds the points (the measurement), the
-transformation file holds the rule (the convention: where the origin is, the pitch offset, ...) and its result, and
-names the object it was made from. So a rule can be changed without touching the object.
+The fixed ones are rules applied to the points of an object (from_object); the rules are in the files of the kinds (kinds/).
+The object holds the points (the measurement), the transformation file holds the rule (the convention: where the origin is,
+the pitch offset, ...) and its result, and names the object it was made from. So a rule can be changed without touching the
+object.
 
     PREFIX_transformation_FROM_to_TO.yml:   from, to, time: fixed, R, t (x_to = R @ x_from + t), rule, made_from
 
@@ -17,14 +18,8 @@ from pathlib import Path
 
 import numpy as np
 
-from multitrackpy import frames, markedobjects, naming, provenance, textio
-from multitrackpy.naming import ANAT, CAMERA_SYSTEM, TRACKING_LEDS, WORLD
+from multitrackpy import frames, kinds, naming, plugins, provenance, textio
 from multitrackpy.results import TRANSFORMATION_FORMAT as FORMAT, TrackingResult
-
-# Pitch offset of anat (degrees), by species: what is called forward lies this much above the line from the eyes to
-# the nose. Asked for when the transformation is made, and stored in its rule.
-PITCH_OFFSETS = {'none': 0.0, 'rat': 30.0, 'mouse': 40.0}
-PITCH_CUSTOM = 'custom'
 
 
 @dataclass
@@ -64,71 +59,40 @@ class Transformation:
         return np.einsum('nij,...j->n...i', self.R, points) + self.t.reshape(shape)
 
 
-def pitch_rule(pitch_offset='none', degrees=None):
-    """Rule of anat: pitch_offset is one of PITCH_OFFSETS, or 'custom' with the angle in degrees. A positive angle
-    pitches the anatomical axes up, such that forward points above the line from the eyes to the nose."""
-    if pitch_offset == PITCH_CUSTOM:
-        if degrees is None or not np.isfinite(degrees):
-            raise ValueError("A custom pitch offset needs its angle in degrees")
-    elif pitch_offset in PITCH_OFFSETS:
-        if degrees is not None and float(degrees) != PITCH_OFFSETS[pitch_offset]:
-            raise ValueError(f"Pitch offset '{pitch_offset}' is {PITCH_OFFSETS[pitch_offset]} degrees; use "
-                             f"'{PITCH_CUSTOM}' for {degrees}")
-        degrees = PITCH_OFFSETS[pitch_offset]
-    else:
-        raise ValueError(f"Pitch offset is one of {', '.join(PITCH_OFFSETS)}, {PITCH_CUSTOM}; not {pitch_offset!r}")
-    return {'pitch_offset': pitch_offset, 'pitch_offset_deg': float(degrees)}
+def from_object(obj, rig, *option):
+    """The transformation that follows from an object by the rule of its kind (see kinds/), e.g. camera_system -> world from
+    an xy plane.
 
-
-def _fixed_points(obj, kind, system):
-    """(point names, points (n, 3)) of a marked object (solved) or of what read_points() gives."""
+    obj: a markedobjects.MarkedObject that is solved, or the dict of markedobjects.read_points.
+    option: what the rule needs to know, as a name or as 'custom' and a number, e.g. 'rat' for the pitch offset of an anatomy.
+    Raises ValueError if nothing follows from the object (yet).
+    """
     data = obj if isinstance(obj, dict) else {
         'name': obj.name, 'kind': obj.kind, 'coordinate_system': obj.coordinate_system, 'dynamic': obj.dynamic,
         'point_names': obj.point_names, 'points': None if obj.solution is None else obj.solution['points']}
+    name, kind = data['name'], kinds.of(data['kind'])
+    if kind.DEFINES is None:
+        raise ValueError(f"No coordinate system follows from {name}, which is of kind {data['kind']}")
     if data['points'] is None:
-        raise ValueError(f"Object {data['name']} is not solved")
-    if data['dynamic'] or data['coordinate_system'] != system:
-        raise ValueError(f"This needs an object that is fixed in {system}")
-    if data['kind'] != kind:
-        raise ValueError(f"Object {data['name']} is of kind {data['kind']}, not {kind}")
-    return data['name'], list(data['point_names']), np.asarray(data['points'], dtype=float)
-
-
-def world_from_xyplane(obj, rig):
-    """camera_system -> world from an object of kind xyplane (a markedobjects.MarkedObject that is solved, or the
-    dict of markedobjects.read_points).
-
-    The plane is fitted to all solved points; z is its normal and points up, i.e. to the side of the cameras (rig);
-    the origin is the first point, x points from the first to the second point (both projected onto the plane).
-    """
-    name, names, points = _fixed_points(obj, markedobjects.KIND_XYPLANE, CAMERA_SYSTEM)
-    solved = np.all(np.isfinite(points), axis=1)
-    if len(points) < 2 or not np.all(solved[:2]):
-        raise ValueError("The first two points of the xy plane (origin, and direction of x) have to be solved")
-    frame, plane = frames.world_from_plane(points[solved], up=rig.centers.mean(axis=0))
-    return Transformation(
-        CAMERA_SYSTEM, WORLD, frame.R, frame.t, made_from=name,
-        rule={'plane': 'fitted to all solved points', 'z': 'normal of the plane, up (towards the cameras)',
-              'origin': names[0], 'x_towards': names[1]},
-        quality={'plane_distance': {n: round(float(d), 4) for n, d in zip(np.array(names)[solved], plane.distance)},
-                 'plane_rms': round(plane.rms, 4)})
-
-
-def anat_from_anatomy(obj, pitch_offset='none', degrees=None):
-    """tracking_leds -> anat from an object of kind anatomy with the points eye_left, eye_right and nose (a solved
-    MarkedObject, or the dict of read_points). pitch_offset, degrees: see pitch_rule(). The system is FLU, see
-    frames.anatomy_from_eyes_nose."""
-    rule = pitch_rule(pitch_offset, degrees)
-    name, names, points = _fixed_points(obj, markedobjects.KIND_ANATOMY, TRACKING_LEDS)
+        raise ValueError(f"Object {name} is not solved")
+    if data['dynamic'] or data['coordinate_system'] != kind.LIVES_IN:
+        raise ValueError(f"This needs an object that is fixed in {kind.LIVES_IN}")
+    missing = [point for point in kind.POINTS if point not in data['point_names']]
+    if missing:
+        raise ValueError(f"Object {name} needs the points {', '.join(kind.POINTS)}")
+    names = list(kind.POINTS) + [point for point in data['point_names'] if point not in kind.POINTS]
+    points = np.asarray(data['points'], dtype=float)[[data['point_names'].index(point) for point in names]]
+    value = (None, None) if kind.OPTION is None else kind.OPTION.value(*option)
     try:
-        eyes_nose = points[[names.index(n) for n in markedobjects.ANATOMY_POINTS]]
+        frame, rule, quality = kind.system(names, points, rig, value[1])
     except ValueError:
-        raise ValueError(f"Object {name} needs the points {', '.join(markedobjects.ANATOMY_POINTS)}")
-    if not np.all(np.isfinite(eyes_nose)):
-        raise ValueError(f"The points {', '.join(markedobjects.ANATOMY_POINTS)} have to be solved")
-    frame = frames.anatomy_from_eyes_nose(*eyes_nose, np.deg2rad(rule['pitch_offset_deg']))
-    return Transformation(TRACKING_LEDS, ANAT, frame.R, frame.t, made_from=name,
-                          rule={'axes': 'x forward, y left, z up; origin between the eyes', **rule})
+        raise
+    except Exception as e:
+        plugins.report(f"Kind {kind.name}", e)
+        raise ValueError(f"The rule of {kind.name} does not work: {e}") from e
+    if kind.OPTION is not None:
+        rule = {**rule, **kind.OPTION.to_rule(value)}
+    return Transformation(kind.LIVES_IN, kind.DEFINES, frame.R, frame.t, rule=rule, made_from=name, quality=quality)
 
 
 def save(transformation, tracking_file):

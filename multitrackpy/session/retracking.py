@@ -6,7 +6,6 @@ from pathlib import Path
 import numpy as np
 
 from multitrackpy import corrections as corr, methods, naming, provenance, results, tracker
-from multitrackpy.naming import ANAT
 from multitrackpy.session.history import CORRECTED, RETRACKED
 
 
@@ -26,8 +25,9 @@ class Retracking:
             return "the detections were not found"
         if CORRECTED in session.modified:
             return "there are poses that are not saved: save them first"
-        if ANAT in session.scene.fixed and session.marking.made_from.get(ANAT) not in session.marking.objects:
-            return "the object that anat was made from is missing"
+        for system, tr in session.scene.fixed.items():
+            if tr.source == naming.TRACKING_LEDS and session.marking.made_from.get(system) not in session.marking.objects:
+                return f"the object that {system} was made from is missing"
         return None
 
     def command(self, leds_file, folder, n_cpu=1):

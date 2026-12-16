@@ -62,7 +62,7 @@ class Display(QtCore.QObject):
         if what in (sc.OBJECT, sc.OBJECT_TRAJECTORY) and name in self.scene.objects:
             return _PALETTE[list(self.scene.objects).index(name) % len(_PALETTE)]
         if what == sc.SYSTEM_TRAJECTORY:
-            return _PALETTE[(3 + sc.SYSTEMS.index(name)) % len(_PALETTE)]
+            return _PALETTE[(3 + self.scene.all_systems().index(name)) % len(_PALETTE)]
         return _GREY
 
     def _moves(self, key, base):

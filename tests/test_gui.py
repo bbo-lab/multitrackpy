@@ -16,6 +16,7 @@ sys.path.insert(0, str(Path(__file__).parent))
 from test_synthetic import MODEL, setup, track  # noqa: E402
 
 from multitrackpy import markedobjects as mo, naming, objectmodel, plugins, provenance, transformations as tf  # noqa: E402
+from multitrackpy.frames import fit_rectangle  # noqa: E402
 
 try:
     os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
@@ -56,17 +57,17 @@ def write_result(folder, n_frames=120, objects=True):
         for cam in cams:
             obj.set_click(name, fridx, cam, xy[cam] + rng.normal(scale=0.2, size=2))
 
-    plane = mo.MarkedObject('xyplane', mo.CAMERA_SYSTEM, kind=mo.KIND_XYPLANE)
+    plane = mo.MarkedObject('xyplane', mo.CAMERA_SYSTEM, kind='xyplane')
     for i, p in enumerate([[-8, -8, -3.0], [8, -8, -3], [8, 8, -3], [-8, 8, -3]]):
         click(plane, f'p{i}', p, 0, (0, 1, 2))
-    anatomy = mo.MarkedObject('anatomy', mo.TRACKING_LEDS, kind=mo.KIND_ANATOMY)
+    anatomy = mo.MarkedObject('anatomy', mo.TRACKING_LEDS, kind='anatomy')
     for name, x in {'eye_left': [0.3, 0.6, 1.5], 'eye_right': [0.3, -0.6, 1.5], 'nose': [1.6, 0.0, 1.9]}.items():
         for fridx in (10, 40, 90):
             click(anatomy, name, result.R[fridx] @ x + result.t[fridx], fridx, (fridx % 4, (fridx + 2) % 4))
     for obj in (plane, anatomy):
         obj.save(main, rig, result)
-    tf.save(tf.world_from_xyplane(plane, rig), main)
-    tf.save(tf.anat_from_anatomy(anatomy, 'rat'), main)
+    tf.save(tf.from_object(plane, rig), main)
+    tf.save(tf.from_object(anatomy, rig, 'rat'), main)
     return main, rig, result
 
 
@@ -116,7 +117,7 @@ def test_marking_in_a_session():
             return rig.project_pixels(np.asarray(point, dtype=float)[None])[i_cam, 0]
 
         # An xy plane: world appears with the third point
-        plane = session.marking.add_object('floor', kind=mo.KIND_XYPLANE)
+        plane = session.marking.add_object('floor', kind='xyplane')
         assert plane.point_names == [] and session.modified == {'floor'}
         for i, p in enumerate(FLOOR[:3]):
             for i_cam in (0, 1, 3):
@@ -164,7 +165,7 @@ def test_marking_in_a_session():
             pass
 
         # Anatomy, marked on the moving head at several frames; anat appears with eyes and nose
-        anatomy = session.marking.add_object('head', 'tracking_leds', kind=mo.KIND_ANATOMY)
+        anatomy = session.marking.add_object('head', 'tracking_leds', kind='anatomy')
         assert anatomy.point_names == ['eye_left', 'eye_right', 'nose'] and 'anat' not in session.scene.systems()
         for name, x in ANATOMY.items():
             for fridx in (10, 40, 90):
@@ -180,12 +181,12 @@ def test_marking_in_a_session():
         assert session.marking.epipolar_lines('head', 'nose', 7) == []  # no pose at this frame
         # Pitch offset: belongs to the transformation
         flat = session.scene.fixed['anat'].apply(ANATOMY['nose'])
-        assert abs(flat[2]) < 1e-3 and session.marking.pitch == ('none', 0.0)
-        session.marking.set_pitch('rat')
+        assert abs(flat[2]) < 1e-3 and session.marking.options['anatomy'] == ('none', 0.0)
+        session.marking.set_option('anatomy', 'rat')
         pitched = session.scene.fixed['anat'].apply(ANATOMY['nose'])
         assert np.isclose(np.rad2deg(np.arctan2(-pitched[2], pitched[0])), 30, atol=0.01)
         try:
-            session.marking.set_pitch('custom')
+            session.marking.set_option('anatomy', 'custom')
             raise AssertionError("no error for a custom pitch without angle")
         except ValueError:
             pass
@@ -203,12 +204,12 @@ def test_marking_in_a_session():
                     assert bbo_header.check_header(file, recursive=True), file
         again = Session(main)
         assert sorted(again.marking.objects) == ['floor', 'head'] and again.marking.made_from == {'world': 'floor', 'anat': 'head'}
-        assert again.marking.pitch == ('rat', 30.0) and again.modified == set()
+        assert again.marking.options['anatomy'] == ('rat', 30.0) and again.modified == set()
         assert np.allclose(again.scene.fixed['anat'].R, session.scene.fixed['anat'].R, atol=1e-6)
         # Changing the pitch only writes the transformation again
-        again.marking.set_pitch('custom', 12.5)
+        again.marking.set_option('anatomy', 'custom', 12.5)
         assert [f.name for f in again.save()] == ['a_transformation_tracking_leds_to_anat.yml']
-        assert Session(main).marking.pitch == ('custom', 12.5)
+        assert Session(main).marking.options['anatomy'] == ('custom', 12.5)
 
 
 def test_status_strip():
@@ -570,8 +571,8 @@ def test_marking_in_the_window(screenshots=None):
 
         # New object through the dialog (without showing it): an xy plane
         dialog = NewObjectDialog(session, window)
-        dialog.kind.setCurrentIndex(dialog.kind.findData(mo.KIND_XYPLANE))
-        assert dialog.name.text() == 'xyplane' and not dialog.system.isEnabled() and dialog.pitch.isHidden()
+        dialog.kind.setCurrentIndex(dialog.kind.findData('xyplane'))
+        assert dialog.name.text() == 'xyplane' and not dialog.system.isEnabled() and dialog.option.isHidden()
         dialog.name.setText('a b')
         dialog.accept()
         assert dialog.result() == 0 and 'spaces' in dialog.message.text()  # stays open with the reason
@@ -615,12 +616,12 @@ def test_marking_in_the_window(screenshots=None):
 
         # Anatomy, with the pitch offset asked for in the dialog
         dialog = NewObjectDialog(session, window)
-        dialog.kind.setCurrentIndex(dialog.kind.findData(mo.KIND_ANATOMY))
-        dialog.pitch.choice.setCurrentIndex(dialog.pitch.choice.findData('mouse'))
-        assert dialog.name.text() == 'anatomy' and not dialog.pitch.isHidden()
+        dialog.kind.setCurrentIndex(dialog.kind.findData('anatomy'))
+        dialog.option.choice.setCurrentIndex(dialog.option.choice.findData('mouse'))
+        assert dialog.name.text() == 'anatomy' and not dialog.option.isHidden()
         dialog.accept()
         panel.object_created(dialog.created)
-        assert session.marking.pitch == ('mouse', 40.0) and panel.current_point() == 'eye_left'
+        assert session.marking.options['anatomy'] == ('mouse', 40.0) and panel.current_point() == 'eye_left'
         for name, x in ANATOMY.items():
             panel.points.setCurrentItem(panel.points.findItems(name, QtCore.Qt.MatchExactly)[0])
             for fridx in (10, 40, 90):
@@ -628,10 +629,10 @@ def test_marking_in_the_window(screenshots=None):
                 for i_cam in (fridx % 4, (fridx + 2) % 4):
                     panel.click(fridx, i_cam, *pixel(result.R[fridx] @ x + result.t[fridx], i_cam))
         assert 'anat is defined' in panel.info.text() and session.scene.systems()[-1] == 'anat'
-        assert not panel.pitch.isHidden() and panel.pitch.value() == ('mouse', None)
-        panel.pitch.choice.setCurrentIndex(panel.pitch.choice.findData('custom'))
-        panel.pitch.degrees.setValue(25.0)
-        assert session.marking.pitch == ('custom', 25.0)
+        assert not panel.option.isHidden() and panel.option.value() == ('mouse', 40.0)
+        panel.option.choice.setCurrentIndex(panel.option.choice.findData('custom'))
+        panel.option.number.setValue(25.0)
+        assert session.marking.options['anatomy'] == ('custom', 25.0)
         window.set_frame(60)  # the nose is selected: its rays from the other frames are drawn
         app.processEvents()
         if screenshots is not None:
@@ -872,18 +873,18 @@ def test_removing_redo_and_importing():
         session.undo()
         assert session.marking.point_table('xyplane') == points
         # A new change ends what can be made again; poses and pitch are part of it
-        session.marking.set_pitch('mouse')
+        session.marking.set_option('anatomy', 'mouse')
         session.undo()
-        assert session.marking.pitch == ('rat', 30.0)
+        assert session.marking.options['anatomy'] == ('rat', 30.0)
         session.redo()
-        assert session.marking.pitch == ('mouse', 40.0)
+        assert session.marking.options['anatomy'] == ('mouse', 40.0)
         session.undo()
         session.correcting.reject(50)
         assert session.redo() is None and session.undo() == CORRECTED and np.isfinite(session.result.t[50, 0])
         assert session.redo() == CORRECTED and np.isnan(session.result.t[50, 0]) and 50 in session.correcting.corrections
         session.undo()
         # Two planes: if the one that world is made from is removed, the other one takes over
-        session.marking.add_object('second', kind=mo.KIND_XYPLANE)
+        session.marking.add_object('second', kind='xyplane')
         for i, p in enumerate(FLOOR[[2, 3, 0]]):
             for cam in (0, 1, 2):
                 session.marking.set_click('second', f'p{i}', 0, cam, rig.project_pixels(p[None])[cam, 0])
@@ -903,7 +904,7 @@ def test_removing_redo_and_importing():
         session.marking.import_object(Path(tmp) / 'a_object_anatomy.yml')
         obj = session.marking.import_object(str(Path(tmp) / 'a_object_xyplane.yml'), 'floor')
         assert len(obj.click_point) == 0 and [r[:3] for r in session.marking.point_table('floor')][0] == ('p0', 0, 0)
-        assert session.scene.systems() == ['camera_system', 'world', 'tracking_leds', 'anat'] and session.marking.pitch == ('rat', 30.0)
+        assert session.scene.systems() == ['camera_system', 'world', 'tracking_leds', 'anat'] and session.marking.options['anatomy'] == ('rat', 30.0)
         original = Session(main)  # the head is at the same place in camera_system, so both have to give the same
         for key, base in ((('object', 'anatomy'), 'camera_system'), (('system', 'anat'), 'world')):
             a, b = (s.scene.geometry(key, base, 40, axis_length=1.0)[0]['xyz'] for s in (original, session))
@@ -1558,7 +1559,7 @@ def test_playing_and_rectangles_in_the_window(screenshots=None):
             # A rectangle: complete with three corners
             session, marking = window.session, window.work.panels['marking']
             screen = np.array([[-6, -5, -2.0], [6, -5, -2], [6, 4, -2], [-6, 4, -2]])
-            marking.object_created(session.marking.add_object('screen', kind=mo.KIND_RECTANGLE))
+            marking.object_created(session.marking.add_object('screen', kind='rectangle'))
             assert 'at least 3' in marking.info.text() and marking.current_point() == 'corner0'
             for p in screen[:3]:
                 for i_cam in (0, 1, 2):
@@ -1582,7 +1583,7 @@ def test_playing_and_rectangles_in_the_window(screenshots=None):
             stored = yaml.safe_load(naming.object_file(Path(tmp) / 'a', 'screen').read_text())['rectangle']
             assert np.isclose(stored['width'], 11.8, atol=0.05) and stored['max_distance'] > 0.05
             again = Session(main).marking.objects['screen']
-            assert np.allclose(again.rectangle().corners, stored['corners'], atol=2e-3)
+            assert np.allclose(fit_rectangle(again.solution['points'][:4]).corners, stored['corners'], atol=2e-3)
             window.close()
             app.processEvents()
             settings.sync()
@@ -1724,8 +1725,8 @@ def test_locating_files_in_the_window(screenshots=None):
         assert window.session.video_found == [True] * 4 and window.session.missing == [] and window.work.fridx == 33
         assert window.work.panels['frame'].locate.isHidden() and not window.locate_action.isEnabled() and window.work.panels['frame'].notes.isHidden()
         # What is marked is stored as usual
-        window.session.marking.set_pitch('mouse')
-        assert window.save() and Session(main, window.memory.moves).marking.pitch == ('mouse', 40.0)
+        window.session.marking.set_option('anatomy', 'mouse')
+        assert window.save() and Session(main, window.memory.moves).marking.options['anatomy'] == ('mouse', 40.0)
         window.close()
         app.processEvents()
         settings.sync()

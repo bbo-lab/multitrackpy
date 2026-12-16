@@ -161,7 +161,7 @@ def test_marked_objects_and_their_files():
     import tempfile
     import warnings
     from bbo import header as bbo_header
-    from multitrackpy import markedobjects as mo, naming, objectmodel, provenance, results, transformations as tf
+    from multitrackpy import kinds, markedobjects as mo, naming, objectmodel, provenance, results, transformations as tf
     from test_synthetic import MODEL
     rig, rng = make_rig(), np.random.default_rng(6)
     n = 400
@@ -188,55 +188,60 @@ def test_marked_objects_and_their_files():
     tilt = Rotation.from_euler('xy', [0.2, -0.15]).as_matrix()
     on_floor = np.array([[0, 0, 0], [10, 0, 0], [0, 8, 0], [-7, -6, 0], [5, -9, 0.0]])
     floor = on_floor @ tilt.T + [1.0, 2.0, -3.0]
-    plane = mo.MarkedObject('xyplane', mo.CAMERA_SYSTEM, kind=mo.KIND_XYPLANE)
-    fails(tf.world_from_xyplane, plane, rig)  # not solved
+    plane = mo.MarkedObject('xyplane', mo.CAMERA_SYSTEM, kind='xyplane')
+    fails(tf.from_object, plane, rig)  # not solved
     for i, p in enumerate(floor):
         click_all(plane, f'p{i}', p, fridx=10 * i, cams=(i % 4, (i + 1) % 4, (i + 2) % 4))
     sol = plane.solve(rig)
     assert 'transformation' not in sol and np.all(sol['n_views'] == 3) and sol['click_used'].all()
-    to_world = tf.world_from_xyplane(plane, rig)
+    to_world = tf.from_object(plane, rig)
     assert (to_world.source, to_world.target, to_world.dynamic, to_world.made_from) == (
         'camera_system', 'world', False, 'xyplane')
     assert np.abs(to_world.apply(floor) - on_floor).max() < 0.1 and to_world.quality['plane_rms'] < 0.05
     assert to_world.rule['origin'] == 'p0' and to_world.rule['x_towards'] == 'p1'
     # Three points define a plane, two do not: the points are solved, but there is no transformation
     plane.remove_click('p2'), plane.remove_click('p3'), plane.remove_click('p4', camera=0)
-    assert plane.solve(rig)['n_views'].tolist() == [3, 3, 0, 0, 2] and tf.world_from_xyplane(plane, rig) is not None
+    assert plane.solve(rig)['n_views'].tolist() == [3, 3, 0, 0, 2] and tf.from_object(plane, rig) is not None
     plane.remove_click('p4', fridx=40)
-    assert plane.solve(rig)['n_views'].tolist() == [3, 3, 0, 0, 0] and fails(tf.world_from_xyplane, plane, rig)
+    assert plane.solve(rig)['n_views'].tolist() == [3, 3, 0, 0, 0] and fails(tf.from_object, plane, rig)
     for i in (2, 3, 4):
         click_all(plane, f'p{i}', floor[i], fridx=5)
     assert plane.solution is None  # clicks changed: has to be solved again
     plane.solve(rig)
-    to_world = tf.world_from_xyplane(plane, rig)
+    to_world = tf.from_object(plane, rig)
 
     # Anatomy: eyes and nose in tracking_leds, each clicked at a few frames in one or two cameras. The pitch offset
     # is not part of the object, but of tracking_leds -> anat
     anat_points = {'eye_left': [0.3, 0.6, 1.5], 'eye_right': [0.3, -0.6, 1.5], 'nose': [1.6, 0.0, 1.9], 'ear_left': [-0.5, 0.9, 1.2]}
-    anatomy = mo.MarkedObject('anatomy', mo.TRACKING_LEDS, kind=mo.KIND_ANATOMY, point_names=['ear_left'])
+    anatomy = mo.MarkedObject('anatomy', mo.TRACKING_LEDS, kind='anatomy', point_names=['ear_left'])
     assert anatomy.point_names == ['eye_left', 'eye_right', 'nose', 'ear_left']
-    assert tf.pitch_rule('rat') == {'pitch_offset': 'rat', 'pitch_offset_deg': 30.0}
-    assert tf.pitch_rule('custom', 12.5) == {'pitch_offset': 'custom', 'pitch_offset_deg': 12.5}
-    assert tf.pitch_rule() == {'pitch_offset': 'none', 'pitch_offset_deg': 0.0}
-    assert tf.pitch_rule('mouse')['pitch_offset_deg'] == 40.0
+    pitch = kinds.of('anatomy').OPTION
+    assert pitch.to_rule(pitch.value('rat')) == {'pitch_offset': 'rat', 'pitch_offset_deg': 30.0}
+    assert pitch.to_rule(pitch.value('custom', 12.5)) == {'pitch_offset': 'custom', 'pitch_offset_deg': 12.5}
+    assert pitch.value() == ('none', 0.0) and pitch.value('mouse') == ('mouse', 40.0) and pitch.from_rule({}) is None
     for bad in (('cat', None), ('custom', None), ('rat', 10.0)):
-        fails(tf.pitch_rule, *bad)
+        fails(pitch.value, *bad)
     for name, x in anat_points.items():
         for k, fridx in enumerate((20, 130, 250, 380)):  # 130 has no pose
             click_all(anatomy, name, R[fridx] @ x + t[fridx] if fridx != 130 else [0, 0, 0.0], fridx, cams=(k % 4, (k + 2) % 4))
     sol = anatomy.solve(rig, result)
     assert np.abs(sol['points'] - np.array(list(anat_points.values()))).max() < 0.05, sol['points']
     assert sol['n_views'].tolist() == [6, 6, 6, 6] and np.count_nonzero(~sol['click_used']) == 8
-    to_anat = tf.anat_from_anatomy(anatomy, 'rat')
+    to_anat = tf.from_object(anatomy, rig, 'rat')
     assert (to_anat.source, to_anat.target, to_anat.made_from) == ('tracking_leds', 'anat', 'anatomy')
     assert to_anat.rule['pitch_offset'] == 'rat' and to_anat.rule['pitch_offset_deg'] == 30.0
     a = to_anat.apply(sol['points'])
     assert a[0, 1] > 0 > a[1, 1] and np.allclose(a[0] + a[1], 0, atol=1e-9)  # FLU, origin between the eyes
     assert np.isclose(np.rad2deg(np.arctan2(-a[2, 2], a[2, 0])), 30)  # forward is 30 degrees above the eyes-nose line
-    flat = tf.anat_from_anatomy(anatomy).apply(sol['points'])
+    flat = tf.from_object(anatomy, rig).apply(sol['points'])
     assert abs(flat[2, 2]) < 1e-9 and np.allclose(flat[:, 1], a[:, 1], atol=1e-9)  # same origin and left, other pitch
     fails(anatomy.solve, rig)  # an object in tracking_leds needs the poses
-    fails(tf.anat_from_anatomy, plane), fails(tf.world_from_xyplane, anatomy, rig)  # wrong kind
+    nothing = mo.MarkedObject('nothing', mo.CAMERA_SYSTEM)
+    nothing.solve(rig)
+    fails(tf.from_object, nothing, rig), fails(tf.from_object, anatomy, rig, 'cat')  # no rule; no such option
+    fails(mo.MarkedObject, 'x', mo.CAMERA_SYSTEM, False, 'anatomy'), fails(mo.MarkedObject, 'x', mo.CAMERA_SYSTEM, True, 'xyplane')
+    unknown = mo.MarkedObject('old', mo.CAMERA_SYSTEM, kind='of_another_version')  # has points, nothing follows from them
+    fails(tf.from_object, unknown, rig)
 
     # A moving target: its own position in every frame
     target = mo.MarkedObject('target', mo.CAMERA_SYSTEM, dynamic=True)
@@ -330,9 +335,9 @@ def test_marked_objects_and_their_files():
             assert (stored['kind'], stored['coordinate_system'], stored['dynamic']) == (obj.kind, obj.coordinate_system, obj.dynamic)
             assert np.allclose(stored['points'], obj.solution['points'], atol=1e-4, equal_nan=True)
         # A transformation can be made again from the stored points, e.g. with another pitch offset
-        again = tf.anat_from_anatomy(mo.read_points(repo / 'a_object_anatomy.yml'), 'rat')
+        again = tf.from_object(mo.read_points(repo / 'a_object_anatomy.yml'), rig, 'rat')
         assert np.allclose(again.R, to_anat.R, atol=1e-3) and np.allclose(again.t, to_anat.t, atol=1e-3)
-        assert tf.anat_from_anatomy(mo.read_points(repo / 'a_object_anatomy.yml'), 'mouse').rule['pitch_offset_deg'] == 40
+        assert tf.from_object(mo.read_points(repo / 'a_object_anatomy.yml'), rig, 'mouse').rule['pitch_offset_deg'] == 40
 
         # The LEDs are an object in the same format: fixed points in tracking_leds, found by tracking
         leds_file = naming.object_file(repo / 'a', 'leds')
@@ -358,6 +363,7 @@ def test_marked_objects_and_their_files():
 
 def test_scene_geometry_in_any_base_system():
     from multitrackpy import markedobjects as mo, objectmodel, results, scene as sc, transformations as tf
+    from multitrackpy.kinds.xyplane import plane_rectangle
     from test_synthetic import MODEL
     rig, rng = make_rig(), np.random.default_rng(7)
     n = 300
@@ -379,7 +385,7 @@ def test_scene_geometry_in_any_base_system():
     assert scene.systems() == ['camera_system', 'tracking_leds'] and list(scene.objects) == ['leds', 'xyplane', 'anatomy', 'target']
     assert not scene.available(('system', 'world')) and scene.geometry(('system', 'world')) == []
     assert scene.geometry(('object', 'leds'), base='world') == []
-    to_world, to_anat = tf.world_from_xyplane(plane, rig), tf.anat_from_anatomy(anatomy, 'rat')
+    to_world, to_anat = tf.from_object(plane, rig), tf.from_object(anatomy, rig, 'rat')
     scene.set_transformation(to_world), scene.set_transformation(to_anat)
     assert scene.systems() == ['camera_system', 'world', 'tracking_leds', 'anat']
     keys = [item.key for item in scene.items()]
@@ -440,7 +446,7 @@ def test_scene_geometry_in_any_base_system():
     # Without poses: only what is fixed in camera_system
     bare = sc.Scene(rig, None, [plane], [to_world])
     assert bare.systems() == ['camera_system', 'world'] and len(bare.geometry(('object', 'xyplane'), 'world', 0)) == 2
-    assert bare.geometry(('cameras', 'fields_of_view')) == [] and sc.plane_rectangle(np.outer(np.arange(4.0), [1, 2, 3])) is None
+    assert bare.geometry(('cameras', 'fields_of_view')) == [] and plane_rectangle(np.outer(np.arange(4.0), [1, 2, 3])) is None
     scene.set_object(mo.MarkedObject('fresh', mo.CAMERA_SYSTEM))  # not solved yet: nothing to show
     assert scene.geometry(('object', 'fresh'), 'world', f) == []
 
@@ -454,7 +460,7 @@ def test_rectangle():
     """The fit of a rectangle to its corners, and the object of this kind."""
     from scipy.optimize import minimize
     from scipy.spatial.transform import Rotation as Rot
-    from multitrackpy import frames, markedobjects as mo, scene as sc
+    from multitrackpy import frames, kinds, markedobjects as mo, scene as sc
     R, shift = Rot.from_euler('zyx', [20, 40, -70], degrees=True).as_matrix(), np.array([3.0, -1, 2])
     true = np.array([[0, 0, 0], [40, 0, 0], [40, 25, 0], [0, 25, 0]]) @ R.T + shift
     r = frames.fit_rectangle(true)
@@ -487,10 +493,11 @@ def test_rectangle():
         except ValueError:
             pass
     # The object: its corners are always there, and it is drawn complete with three of them
-    obj = mo.MarkedObject('screen', mo.CAMERA_SYSTEM, kind=mo.KIND_RECTANGLE, point_names=['logo'])
+    obj = mo.MarkedObject('screen', mo.CAMERA_SYSTEM, kind='rectangle', point_names=['logo'])
     assert obj.point_names == ['corner0', 'corner1', 'corner2', 'corner3', 'logo']
     obj.solution = {'points': np.concatenate((three, [[np.nan] * 3]))}
-    assert np.isclose(obj.rectangle().width, 40)
+    assert kinds.of('rectangle').describe(obj.solution['points'], 'cm').startswith('40.00 × 25.00 cm')
+    assert np.isclose(kinds.of('rectangle').info(obj.solution['points'])['rectangle']['width'], 40)
     scene = sc.Scene.__new__(sc.Scene)
     scene.objects = {'screen': sc.object_data(obj)}
     scene.points_in = lambda name, base, fridx: obj.solution['points'][None]

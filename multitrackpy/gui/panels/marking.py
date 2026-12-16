@@ -3,82 +3,85 @@ The work is done by session/marking.py; this only collects the input and draws t
 import numpy as np
 from PySide6 import QtCore, QtWidgets
 
-from multitrackpy import markedobjects as mo, scene as sc
+from multitrackpy import kinds, markedobjects as mo, plugins, scene as sc
 from multitrackpy.gui.display import VIEW_3D, VIEW_VIDEO
 from multitrackpy.gui.panels import Action, Panel
 from multitrackpy.gui.retracking import RETRACK, ImportQuestion, track_again
-from multitrackpy.naming import ANAT, CAMERA_SYSTEM, TRACKING_LEDS, WORLD, object_name
+from multitrackpy.naming import CAMERA_SYSTEM, TRACKING_LEDS, object_name
 from multitrackpy.paths import decode_path
-from multitrackpy.transformations import PITCH_CUSTOM, PITCH_OFFSETS
 
 ORDER = 20
-KINDS = {  # kind -> (text, default name, coordinate system and time if the kind fixes them)
-    mo.KIND_POINTS: ("points", "", None),
-    mo.KIND_XYPLANE: ("xy plane (defines world)", "xyplane", (CAMERA_SYSTEM, False)),
-    mo.KIND_ANATOMY: ("anatomy: eyes and nose (defines anat)", "anatomy", (TRACKING_LEDS, False)),
-    mo.KIND_RECTANGLE: ("rectangle, e.g. a screen", "rectangle", None),
-}
-SYSTEM_OF_KIND = {mo.KIND_XYPLANE: WORLD, mo.KIND_ANATOMY: ANAT}
 SYSTEM_TEXT = {CAMERA_SYSTEM: "camera_system: fixed in the room", TRACKING_LEDS: "tracking_leds: moves with the LEDs"}
 
 
-class PitchChoice(QtWidgets.QWidget):
-    """Pitch offset of anat: none, rat, mouse, or custom with an angle."""
+class OptionChoice(QtWidgets.QWidget):
+    """The option of a kind of objects (kinds.Option), e.g. the pitch offset of anat: one of its choices, or custom with a
+    number. Hidden for kinds that have none."""
     changed = QtCore.Signal()
 
     def __init__(self, parent=None):
         super().__init__(parent)
+        self.option = None
+        self.label = QtWidgets.QLabel()
         self.choice = QtWidgets.QComboBox()
-        for name, degrees in PITCH_OFFSETS.items():
-            self.choice.addItem(f"{name}: {degrees:g}°", name)
-        self.choice.addItem(PITCH_CUSTOM, PITCH_CUSTOM)
-        self.degrees = QtWidgets.QDoubleSpinBox()
-        self.degrees.setRange(-90, 90)
-        self.degrees.setDecimals(1)
-        self.degrees.setSuffix("°")
-        self.degrees.setKeyboardTracking(False)
-        tip = ("Pitch offset of anat: a positive angle pitches the anatomical axes up, such that forward points "
-               "above the line from the eyes to the nose")
-        self.choice.setToolTip(tip)
-        self.degrees.setToolTip(tip)
+        self.number = QtWidgets.QDoubleSpinBox()
+        self.number.setDecimals(1)
+        self.number.setKeyboardTracking(False)
         layout = QtWidgets.QHBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
+        layout.addWidget(self.label)
         layout.addWidget(self.choice, 1)
-        layout.addWidget(self.degrees)
+        layout.addWidget(self.number)
         self.choice.currentIndexChanged.connect(self._on_choice)
-        self.degrees.valueChanged.connect(lambda value: self.changed.emit())
-        self._on_choice()
+        self.number.valueChanged.connect(lambda value: self.changed.emit())
+
+    def show_option(self, option, value):
+        """option: None for none. value: (name, number)."""
+        self.setVisible(option is not None)
+        if option is None:
+            return
+        with QtCore.QSignalBlocker(self):
+            if option is not self.option:
+                self.option = option
+                self.label.setText(option.label)
+                self.number.setRange(*option.limits)
+                self.number.setSuffix(option.unit)
+                for widget in (self.choice, self.number):
+                    widget.setToolTip(option.tip)
+                with QtCore.QSignalBlocker(self.choice):
+                    self.choice.clear()
+                    for name, number in option.choices.items():
+                        self.choice.addItem(f"{name}: {number:g}{option.unit}", name)
+                    self.choice.addItem(kinds.CUSTOM, kinds.CUSTOM)
+            self.choice.setCurrentIndex(max(0, self.choice.findData(value[0])))
+            self._on_choice()
+            if value[0] == kinds.CUSTOM:
+                self.number.setValue(value[1])
 
     def _on_choice(self):
         name = self.choice.currentData()
-        self.degrees.setEnabled(name == PITCH_CUSTOM)
-        if name != PITCH_CUSTOM:
-            with QtCore.QSignalBlocker(self.degrees):
-                self.degrees.setValue(PITCH_OFFSETS[name])
+        self.number.setEnabled(name == kinds.CUSTOM)
+        if name != kinds.CUSTOM:
+            with QtCore.QSignalBlocker(self.number):
+                self.number.setValue(self.option.choices[name])
         self.changed.emit()
 
     def value(self):
-        """(pitch_offset, degrees) as transformations.pitch_rule takes them."""
+        """(name, number)"""
         name = self.choice.currentData()
-        return name, (float(self.degrees.value()) if name == PITCH_CUSTOM else None)
-
-    def set_value(self, name, degrees):
-        with QtCore.QSignalBlocker(self):
-            self.choice.setCurrentIndex(max(0, self.choice.findData(name)))
-            if name == PITCH_CUSTOM:
-                self.degrees.setValue(degrees)
+        return self.option.value(name, float(self.number.value()) if name == kinds.CUSTOM else None)
 
 
 class NewObjectDialog(QtWidgets.QDialog):
-    """Name, kind, coordinate system and time of a new object; for an anatomy also the pitch offset of anat."""
+    """Name, kind, coordinate system and time of a new object, and the option of its kind."""
 
     def __init__(self, session, parent=None):
         super().__init__(parent)
         self.setWindowTitle("New object")
         self.session, self.marking = session, session.marking
         self.kind = QtWidgets.QComboBox()
-        for kind, (text, _, _) in KINDS.items():
-            self.kind.addItem(text, kind)
+        for name, kind in kinds.available().items():
+            self.kind.addItem(kind.TEXT or name, name)
         self.name = QtWidgets.QLineEdit()
         self.name.setPlaceholderText("used in file names: no spaces")
         self.system = QtWidgets.QComboBox()
@@ -87,8 +90,7 @@ class NewObjectDialog(QtWidgets.QDialog):
         self.time = QtWidgets.QComboBox()
         self.time.addItem("fixed: one position per point", False)
         self.time.addItem("dynamic: a position per frame", True)
-        self.pitch = PitchChoice()
-        self.pitch_label = QtWidgets.QLabel("Pitch offset")
+        self.option = OptionChoice()
         self.message = QtWidgets.QLabel("")
         self.message.setStyleSheet("color: #d9534f;")
         self.message.setWordWrap(True)
@@ -97,7 +99,7 @@ class NewObjectDialog(QtWidgets.QDialog):
         form.addRow("Name", self.name)
         form.addRow("Lives in", self.system)
         form.addRow("Time", self.time)
-        form.addRow(self.pitch_label, self.pitch)
+        form.addRow(self.option)
         buttons = QtWidgets.QDialogButtonBox(QtWidgets.QDialogButtonBox.Ok | QtWidgets.QDialogButtonBox.Cancel)
         buttons.accepted.connect(self.accept)
         buttons.rejected.connect(self.reject)
@@ -109,20 +111,19 @@ class NewObjectDialog(QtWidgets.QDialog):
         self._on_kind()
 
     def _on_kind(self):
-        kind = self.kind.currentData()
-        _, name, fixed = KINDS[kind]
-        if self.name.text() in [k[1] for k in KINDS.values()]:
+        if self.kind.currentData() is None:
+            return  # there are no kinds
+        kind = kinds.of(self.kind.currentData())
+        proposed = {k.name: k.name if k.PROPOSED is None else k.PROPOSED for k in kinds.available().values()}
+        if self.name.text() in ('', *proposed.values()):  # not if the user has chosen one
+            name = proposed[kind.name]
             self.name.setText(name if name not in self.session.scene.objects else '')
-        if fixed is not None:
-            self.system.setCurrentIndex(self.system.findData(fixed[0]))
-            self.time.setCurrentIndex(self.time.findData(fixed[1]))
-        self.system.setEnabled(fixed is None)
-        self.time.setEnabled(fixed is None)
-        anatomy = kind == mo.KIND_ANATOMY
-        self.pitch.setVisible(anatomy)
-        self.pitch_label.setVisible(anatomy)
-        if anatomy:
-            self.pitch.set_value(*self.marking.pitch)
+        if kind.LIVES_IN is not None:
+            self.system.setCurrentIndex(self.system.findData(kind.LIVES_IN))
+            self.time.setCurrentIndex(self.time.findData(False))
+        self.system.setEnabled(kind.LIVES_IN is None)
+        self.time.setEnabled(kind.LIVES_IN is None)
+        self.option.show_option(kind.OPTION, self.marking.options.get(kind.name))
 
     def values(self):
         return {'name': self.name.text().strip(), 'kind': self.kind.currentData(),
@@ -132,8 +133,8 @@ class NewObjectDialog(QtWidgets.QDialog):
         """Creates the object; stays open with the reason if that is not possible."""
         try:
             self.created = self.marking.add_object(**self.values())
-            if self.created.kind == mo.KIND_ANATOMY:
-                self.marking.set_pitch(*self.pitch.value(), undoable=False)  # undo takes back the object
+            if kinds.of(self.created.kind).OPTION is not None:  # undo takes it back with the object
+                self.marking.set_option(self.created.kind, *self.option.value(), undoable=False)
         except ValueError as e:
             self.message.setText(str(e))
             return
@@ -153,7 +154,7 @@ class MarkingPanel(Panel):
         self.objects = QtWidgets.QComboBox()
         self.objects.setToolTip("The object that is marked")
         new = QtWidgets.QToolButton(text="New...")
-        new.setToolTip("Create an object: points, an xy plane, an anatomy, or a rectangle")
+        new.setToolTip("Create an object: " + ", ".join(k.TEXT or name for name, k in kinds.available().items()))
         new.clicked.connect(self.new_object)
         more = QtWidgets.QToolButton(text="...")
         more.setToolTip("Import an object from another recording, remove the selected one")
@@ -180,8 +181,7 @@ class MarkingPanel(Panel):
         remove = QtWidgets.QToolButton(text="Remove point")
         remove.setToolTip("Remove the selected point with its clicks")
         remove.clicked.connect(self.remove_point)
-        self.pitch = PitchChoice()
-        self.pitch_label = QtWidgets.QLabel("Pitch offset")
+        self.option = OptionChoice()
         self.info = QtWidgets.QLabel("")
         self.info.setWordWrap(True)
 
@@ -195,20 +195,17 @@ class MarkingPanel(Panel):
         buttons.addWidget(clear)
         buttons.addWidget(remove)
         buttons.addStretch(1)
-        pitch = QtWidgets.QHBoxLayout()
-        pitch.addWidget(self.pitch_label)
-        pitch.addWidget(self.pitch, 1)
         layout = QtWidgets.QVBoxLayout(self)
         layout.setContentsMargins(4, 4, 4, 4)
         layout.addLayout(top)
         layout.addWidget(self.points, 1)
         layout.addLayout(buttons)
-        layout.addLayout(pitch)
+        layout.addWidget(self.option)
         layout.addWidget(self.info)
 
         self.objects.currentIndexChanged.connect(lambda i: self._fill_points())
         self.points.currentItemChanged.connect(lambda *args: work.toolChanged.emit())
-        self.pitch.changed.connect(self._on_pitch)
+        self.option.changed.connect(self._on_option)
         self.refresh()
 
     # -----------------------------------------------------------------------------------------------------------------
@@ -259,40 +256,31 @@ class MarkingPanel(Panel):
             self.points.setCurrentItem(self.points.topLevelItem(0))
         self.points.blockSignals(False)
         obj = self.marking.objects.get(name)
-        system = SYSTEM_OF_KIND.get(obj.kind) if obj is not None else None
-        anatomy = system == ANAT and self.marking.made_from.get(ANAT) == name
-        self.pitch.setVisible(anatomy)
-        self.pitch_label.setVisible(anatomy)
-        if anatomy:
-            self.pitch.set_value(*self.marking.pitch)
-        text = "No object yet: create one with New..." if obj is None else (
-            f"{obj.kind}, {'dynamic' if obj.dynamic else 'fixed'} in {obj.coordinate_system}"
-            + ("" if obj.given is None else ", imported"))
         self.remove_action.setEnabled(obj is not None)
-        if system is not None and self.marking.made_from.get(system) == name:
-            problem = self.marking.system_problem(system)
-            text += f"\n{system} is defined" if problem is None else f"\n{system} is not defined: {problem}"
-        if obj is not None and obj.kind == mo.KIND_RECTANGLE:
-            text += "\n" + self._rectangle_text(obj)
-        self.info.setText(text)
+        self.info.setText("No object yet: create one with New..." if obj is None else self._describe(obj))
+        option = None if obj is None or not self._defines(obj) else kinds.of(obj.kind).OPTION
+        self.option.show_option(option, None if option is None else self.marking.options[obj.kind])
         self.work.toolChanged.emit()
 
-    def _rectangle_text(self, obj):
-        text = "Corners one after the other around it; for a screen from its upper left corner clockwise."
-        if obj.dynamic:
-            return text
-        try:
-            r = obj.rectangle()
-        except ValueError as e:
-            return f"{text}\n{e}"
-        unit = self.session.result.model.unit or ''
-        return (f"{r.width:.2f} × {r.height:.2f} {unit}, corners off by up to {np.nanmax(r.distance):.2f} {unit}"
-                + ("" if np.all(np.isfinite(r.distance)) else "; the missing corner follows from the others"))
+    def _defines(self, obj):
+        """Whether a coordinate system is made from this object: there can be others of its kind."""
+        return self.marking.made_from.get(kinds.of(obj.kind).DEFINES) == obj.name
 
-    def _on_pitch(self):
-        if self.pitch.isVisible() and self.pitch.value() != (
-                self.marking.pitch[0], self.marking.pitch[1] if self.marking.pitch[0] == PITCH_CUSTOM else None):
-            self.marking.set_pitch(*self.pitch.value())
+    def _describe(self, obj):
+        kind = kinds.of(obj.kind)
+        lines = [f"{obj.kind}, {'dynamic' if obj.dynamic else 'fixed'} in {obj.coordinate_system}"
+                 + ("" if obj.given is None else ", imported")]
+        if self._defines(obj):
+            problem = self.marking.system_problem(kind.DEFINES)
+            lines.append(f"{kind.DEFINES} is " + ("defined" if problem is None else f"not defined: {problem}"))
+        lines.append(plugins.call(f"Kind {obj.kind}", kind.describe, None if obj.dynamic else obj.solution['points'],
+                                  self.session.result.model.unit or ''))
+        return "\n".join(line for line in lines if line)
+
+    def _on_option(self):
+        obj = self.marking.objects.get(self.current_object())
+        if obj is not None and self.option.value() != self.marking.options.get(obj.kind):
+            self.marking.set_option(obj.kind, *self.option.value())
             self.work.session_changed(by=self)
 
     # -----------------------------------------------------------------------------------------------------------------
@@ -373,10 +361,11 @@ class MarkingPanel(Panel):
 
     def object_created(self, obj, mark=True):
         """Shows a new object everywhere and selects it. mark: switches the tool on."""
+        system = kinds.of(obj.kind).DEFINES
         for where in (VIEW_3D, VIEW_VIDEO):
             self.display.shown[where].add((sc.OBJECT, obj.name))
-            if obj.kind in SYSTEM_OF_KIND:
-                self.display.shown[where].add((sc.SYSTEM, SYSTEM_OF_KIND[obj.kind]))
+            if system is not None:
+                self.display.shown[where].add((sc.SYSTEM, system))
         self._changed(select_object=obj.name)
         if mark:
             self.mark.setChecked(True)

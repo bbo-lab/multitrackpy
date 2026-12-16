@@ -20,7 +20,7 @@ from test_gui import HAVE_GUI, write_result  # noqa: E402
 import multitrackpy  # noqa: E402
 from multitrackpy import plugins  # noqa: E402
 
-FOLDERS = ['multitrackpy.gui.curves', 'multitrackpy.gui.panels']  # all that are loaded file by file
+FOLDERS = ['multitrackpy.kinds', 'multitrackpy.gui.curves', 'multitrackpy.gui.panels']  # all that are loaded file by file
 
 
 def example(package):
@@ -54,6 +54,79 @@ def test_nothing_is_left_out():
     for package in FOLDERS:
         assert plugins.modules(package), package
     assert plugins.problems == {}
+
+
+def test_adding_a_kind():
+    """The example of kinds/__init__.py, files that do not work, and an object whose kind is not there any more."""
+    from multitrackpy import kinds, textio
+    from multitrackpy.session import Session
+    head, raises = "from multitrackpy.kinds import Kind\nclass Broken(Kind):\n    ", ''.join(
+        f"\n    def {name}(self, *args):\n        raise RuntimeError('broken')\n" for name in ('polygon', 'describe', 'info'))
+    broken = {'no_start': f"{head}DEFINES = 'somewhere'",
+              'other_start': f"{head}LIVES_IN, DEFINES = 'tracking_leds', 'world'",
+              'no_rule': f"{head}LIVES_IN, DEFINES = 'camera_system', 'nowhere'",
+              'raises': f"{head}TEXT = 'raises'{raises}"}
+    package = 'multitrackpy.kinds'
+    with tempfile.TemporaryDirectory() as tmp:
+        with added(package, box=example(package), **broken):
+            main, rig, _ = write_result(tmp)
+            assert {'box', 'no_rule', 'raises', 'xyplane'} <= set(kinds.available())
+            assert kinds.systems() == ['camera_system', 'world', 'box_corner', 'nowhere', 'tracking_leds', 'anat']
+            session = Session(main)
+            marking, floor = session.marking, np.array([[2, 1, -3.0], [2, 5, -3], [-1, 1, -3]])
+
+            def mark(name):
+                for point, xyz in zip(marking.objects[name].point_names or ['p0', 'p1', 'p2'], floor):
+                    for i_cam, xy in enumerate(rig.project_pixels(xyz[None])[:, 0]):
+                        marking.set_click(name, point, 0, i_cam, xy)
+
+            assert marking.add_object('crate', kind='box').point_names == ['corner', 'along_x', 'along_y']
+            assert 'box_corner' not in session.scene.systems()
+            for name, kind in (('crate', 'box'), ('a', 'no_rule'), ('b', 'raises')):
+                if name != 'crate':
+                    marking.add_object(name, kind=kind)
+                mark(name)
+                assert session.scene.geometry(('object', name), 'world', 40)[0]['xyz'].shape == (3, 3)
+            assert session.scene.systems() == ['camera_system', 'world', 'box_corner', 'tracking_leds', 'anat']
+            made = session.scene.fixed['box_corner']
+            assert np.allclose(made.apply(floor), [[0, 0, 0], [4, 0, 0], [0, 3, 0]], atol=1e-3)
+            assert 'does not work' in marking.system_problem('nowhere')
+            names = [file.name for file in session.save()]
+            assert 'a_transformation_camera_system_to_box_corner.yml' in names and 'a_object_b.yml' in names
+            assert Session(main).marking.made_from['box_corner'] == 'crate'
+            if HAVE_GUI:
+                from PySide6 import QtWidgets
+                from multitrackpy.gui.mainwindow import MainWindow
+                from multitrackpy.gui.panels.marking import NewObjectDialog
+                app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+                window = MainWindow()
+                window.show()
+                assert window.open(main)
+                panel = window.work.panels['marking']
+                assert panel.select('crate') and 'box_corner is defined\n4.00 cm along x' in panel.info.text()
+                assert panel.select('b') and panel.info.text() == 'raises, fixed in camera_system'
+                dialog = NewObjectDialog(window.session, window)
+                dialog.kind.setCurrentIndex(dialog.kind.findData('box'))
+                assert 'box_corner' in dialog.kind.currentText() and dialog.name.text() == 'box'
+                window.close()
+                app.processEvents()
+            said = ' '.join(plugins.problems)
+            assert all(name in said for name in broken) and len(plugins.problems) == 4, plugins.problems
+        # Without its file, the object is shown as points; what it says about itself is kept
+        session = Session(main)
+        assert any('a_object_crate.yml' in note and "'box'" in note for note in session.notes)
+        assert session.scene.systems() == ['camera_system', 'world', 'tracking_leds', 'anat']
+        geometry = session.scene.geometry(('object', 'crate'), 'camera_system', 40)
+        assert len(geometry) == 1 and np.allclose(geometry[0]['xyz'], floor, atol=1e-3)
+        session.marking.add_point('crate', 'other')
+        file = session.save()[0]
+        assert file.name == 'a_object_crate.yml' and textio.read_yaml(file)['kind'] == 'box'
+        assert (Path(tmp) / 'a_transformation_camera_system_to_box_corner.yml').is_file()
+        try:
+            session.marking.add_object('another', kind='box')
+            raise AssertionError("no error for a kind that is not there")
+        except ValueError:
+            pass
 
 
 def test_adding_a_curve():
@@ -195,14 +268,17 @@ def test_adding_a_panel():
         app.processEvents()
 
 
-def use_everything():
-    """What a removed file could keep from working: opening, showing, playing, marking, correcting and saving."""
+def use_everything(folder):
+    """What a removed file could keep from working: opening, showing, playing, marking, correcting and saving. folder: with
+    the files of test_gui.write_result(), which were made with the complete package."""
     from PySide6 import QtWidgets
     from test_gui import wait
+    from multitrackpy import kinds, naming
     from multitrackpy.gui.mainwindow import MainWindow
     app = QtWidgets.QApplication([])
     with tempfile.TemporaryDirectory() as tmp:
-        main, rig, result = write_result(tmp)
+        shutil.copytree(folder, tmp, dirs_exist_ok=True)
+        main = naming.tracking_file(Path(tmp) / 'a')
         window = MainWindow()
         window.show()
         assert window.open(main), "not opened"
@@ -215,6 +291,8 @@ def use_everything():
             app.processEvents()
         window.session.correcting.reject(50)
         window.session.marking.add_point('xyplane', 'p4')
+        for name, kind in kinds.available().items():
+            window.session.marking.add_object(f'new_{name}', kind.LIVES_IN or 'camera_system', kind=name)
         work.session_changed()
         window.undo(), window.undo(redo=True)
         window.set_frame(60)
@@ -244,7 +322,8 @@ def test_removing_each_file():
     source = Path(multitrackpy.__file__).parent
     others = [p for p in os.environ.get('PYTHONPATH', '').split(os.pathsep) if p and Path(p) != source.parent]
     files = [Path(module.__file__).relative_to(source) for package in FOLDERS for module in plugins.modules(package)]
-    with tempfile.TemporaryDirectory() as tmp:
+    with tempfile.TemporaryDirectory() as tmp, tempfile.TemporaryDirectory() as made:
+        write_result(made)
         copy = Path(tmp) / 'multitrackpy'
         shutil.copytree(source, copy, ignore=shutil.ignore_patterns('__pycache__'))
         env = {**os.environ, 'PYTHONPATH': os.pathsep.join([tmp, str(Path(__file__).parent), *others])}
@@ -252,8 +331,8 @@ def test_removing_each_file():
             text = (copy / file).read_text()
             (copy / file).unlink()
             shutil.rmtree((copy / file).parent / '__pycache__', ignore_errors=True)
-            done = subprocess.run([sys.executable, '-c', "import multitrackpy, test_extensions as t; "
-                                   "print(multitrackpy.__file__); t.use_everything()"],
+            done = subprocess.run([sys.executable, '-c', "import sys, multitrackpy, test_extensions as t; "
+                                   "print(multitrackpy.__file__); t.use_everything(sys.argv[1])", made],
                                   env=env, capture_output=True, text=True, timeout=120)
             assert done.returncode == 0 and 'everything used' in done.stdout, f"without {file}: {done.stderr[-2000:]}"
             assert str(copy) in done.stdout, "the copy was not used"

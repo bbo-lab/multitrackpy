@@ -1,31 +1,30 @@
-"""Marking objects in an open result (markedobjects.py), and what is made from them: world and anat."""
+"""Marking objects in an open result (markedobjects.py), and the coordinate systems made from them (kinds/): world, anat."""
 from functools import partial
 
 import numpy as np
 
-from multitrackpy import markedobjects, naming, transformations, triangulate
+from multitrackpy import kinds, markedobjects, naming, transformations, triangulate
 from multitrackpy.geometry import rms
-from multitrackpy.naming import ANAT, CAMERA_SYSTEM, TRACKING_LEDS, WORLD
+from multitrackpy.naming import CAMERA_SYSTEM, TRACKING_LEDS
 from multitrackpy.paths import decode_path
-
-SOURCE = {WORLD: CAMERA_SYSTEM, ANAT: TRACKING_LEDS}  # the coordinate system that the transformation starts from
 
 
 class Marking:
     """Part of a session.Session. Attributes:
 
     objects     name -> markedobjects.MarkedObject (solved), without the LEDs
-    made_from   'world', 'anat' -> name of the object that it is made from
-    pitch       (name, degrees) of the pitch offset of anat
+    made_from   coordinate system, e.g. 'world' -> name of the object that it is made from
+    options     kind of object -> value of its kinds.Option: (name, number), e.g. 'anatomy' -> ('rat', 30.0)
     """
 
     def __init__(self, session):
-        self.session, self.objects, self.made_from, self.pitch = session, {}, {}, ('none', 0.0)
+        self.session, self.objects, self.made_from = session, {}, {}
+        self.options = {name: k.OPTION.value() for name, k in kinds.available().items() if k.OPTION is not None}
         prefix = session.prefix
         for file in sorted(prefix.parent.glob(f"{prefix.name}_object_*.yml")):
             if naming.prefix_of(file) == prefix and naming.object_name(file) != naming.LEDS:
                 self._load(file, self._load_object)
-        for system, source in SOURCE.items():
+        for system, source in kinds.sources().items():
             file = naming.transformation_file(prefix, source, system)
             if file.is_file():
                 self._load(file, self._load_transformation)
@@ -42,14 +41,21 @@ class Marking:
         obj.solve(self.session.rig, self.session.result)
         self.objects[obj.name] = obj
         self.session.scene.set_object(obj)
+        if obj.kind not in kinds.available():
+            self.session.notes.append(f"{file.name} is of kind '{obj.kind}', which is not known here: it is shown as points")
 
     def _load_transformation(self, file):
         tr = transformations.read(file)
         self.session.scene.set_transformation(tr)
         if tr.made_from in self.objects:
             self.made_from[tr.target] = tr.made_from
-        if tr.target == ANAT:
-            self.pitch = _pitch_of(tr)
+        self._take_options(tr)
+
+    def _take_options(self, tr):
+        """Options of the kinds that a transformation can be made with: as they are in its rule."""
+        for name, kind in kinds.available().items():
+            if kind.DEFINES == tr.target and kind.OPTION is not None:
+                self.options[name] = kind.OPTION.from_rule(tr.rule) or self.options[name]
 
     # -----------------------------------------------------------------------------------------------------------------
     # Objects
@@ -58,6 +64,8 @@ class Marking:
         """A new marked object without clicks. Raises ValueError for names that cannot be used."""
         if name in self.session.scene.objects:
             raise ValueError(f"There is an object '{name}' already")
+        if kind not in kinds.available():
+            raise ValueError(f"Unknown kind of object {kind!r}")
         obj = markedobjects.MarkedObject(name, coordinate_system, dynamic, kind, list(point_names))
         self._remember(name)
         self.objects[name] = obj
@@ -74,14 +82,16 @@ class Marking:
         return obj, markedobjects.compare_leds(file, self.session.result)
 
     def import_object(self, file, name=None):
-        """Takes over an object of another recording (markedobjects.import_object). An anatomy brings the pitch
-        offset of its anat along, if there is no anat here yet. Raises ValueError if that is not possible."""
+        """Takes over an object of another recording (markedobjects.import_object). If a coordinate system follows from it
+        that is not there yet, the option (the pitch offset of anat) comes along. Raises ValueError if that is not possible."""
         file = decode_path(file)
         obj, _ = self.check_import(file, name)
         self._remember(obj.name)
-        anat = naming.transformation_file(naming.prefix_of(file), TRACKING_LEDS, ANAT)
-        if obj.kind == markedobjects.KIND_ANATOMY and ANAT not in self.made_from and anat.is_file():
-            self.pitch = _pitch_of(transformations.read(anat))
+        kind = kinds.of(obj.kind)
+        if kind.DEFINES is not None and kind.DEFINES not in self.made_from:
+            theirs = naming.transformation_file(naming.prefix_of(file), kind.LIVES_IN, kind.DEFINES)
+            if theirs.is_file():
+                self._take_options(transformations.read(theirs))
         self.objects[obj.name] = obj
         self._resolve(obj.name)
         return obj
@@ -91,15 +101,14 @@ class Marking:
         return name in self._stored
 
     def remove_object(self, name):
-        """Removes an object. If world or anat was made from it, another object of its kind takes over, if there is
-        one. save() deletes the files of the object."""
-        kind = self.objects[name].kind
+        """Removes an object. If a coordinate system was made from it, another object that defines it takes over, if there
+        is one. save() deletes the files of the object."""
         self._remember(name)
         self._drop(name)
         for system, source in list(self.made_from.items()):
             if source == name:
                 del self.made_from[system]
-                others = [n for n, obj in self.objects.items() if obj.kind == kind]
+                others = [n for n, obj in self.objects.items() if kinds.of(obj.kind).DEFINES == system]
                 if others:
                     self.made_from[system] = others[0]
                 self._update_system(system)
@@ -147,7 +156,7 @@ class Marking:
         obj.solve(self.session.rig, self.session.result)
         self.session.scene.set_object(obj)
         self.session.modified.add(name)
-        system = {markedobjects.KIND_XYPLANE: WORLD, markedobjects.KIND_ANATOMY: ANAT}.get(obj.kind)
+        system = kinds.of(obj.kind).DEFINES
         if system is not None:
             self.made_from.setdefault(system, name)
             if self.made_from[system] == name:
@@ -164,27 +173,27 @@ class Marking:
         return {name: obj.given for name, obj in self.objects.items() if obj.coordinate_system == TRACKING_LEDS}
 
     # -----------------------------------------------------------------------------------------------------------------
-    # World and anat
-    def set_pitch(self, pitch_offset, degrees=None, undoable=True):
-        """Pitch offset of anat: 'none', 'rat', 'mouse', or 'custom' with the angle in degrees."""
-        rule = transformations.pitch_rule(pitch_offset, degrees)
-        if undoable and ANAT in self.made_from:
-            self._remember(self.made_from[ANAT])
-        self.pitch = (rule['pitch_offset'], rule['pitch_offset_deg'])
-        self._update_system(ANAT)
-        self.session.modified.add(ANAT)
+    # Coordinate systems made from objects
+    def set_option(self, kind, name, number=None, undoable=True):
+        """Sets what the rule of a kind needs to know, for an anatomy the pitch offset of anat: 'none', 'rat', 'mouse', or
+        'custom' with the angle in degrees."""
+        value, system = kinds.of(kind).OPTION.value(name, number), kinds.of(kind).DEFINES
+        if undoable and system in self.made_from:
+            self._remember(self.made_from[system])
+        self.options[kind] = value
+        self._update_system(system)
+        self.session.modified.add(system)
 
     def _make_system(self, system):
-        """The transformation into world or anat, from its object. Raises ValueError if that is not possible (yet)."""
+        """The transformation into a system, from its object. Raises ValueError if that is not possible (yet)."""
         obj = self.objects.get(self.made_from.get(system))
         if obj is None:
-            raise ValueError(f"{system} needs an object of kind {'xyplane' if system == WORLD else 'anatomy'}")
-        if system == WORLD:
-            return transformations.world_from_xyplane(obj, self.session.rig)
-        return transformations.anat_from_anatomy(obj, *self.pitch)
+            names = [name for name, kind in kinds.available().items() if kind.DEFINES == system]
+            raise ValueError(f"{system} needs an object of kind {' or '.join(names)}")
+        return transformations.from_object(obj, self.session.rig, *self.options.get(obj.kind, ()))
 
     def _update_system(self, system):
-        """Makes world or anat again from its object; the system is not defined if that is not possible (yet)."""
+        """Makes a system again from its object; it is not defined if that is not possible (yet)."""
         try:
             tr = self._make_system(system)
         except ValueError:
@@ -194,7 +203,7 @@ class Marking:
             self.session.modified.add(system)
 
     def system_problem(self, system):
-        """Why world or anat is not defined, as text; None if it is."""
+        """Why a system is not defined, as text; None if it is."""
         if system not in self.session.scene.fixed:
             try:
                 self._make_system(system)
@@ -210,17 +219,17 @@ class Marking:
                                  partial(self._set_state, name))
 
     def _state(self, name):
-        """(content of an object, None if there is none; order of all objects; made_from; pitch)"""
+        """(content of an object, None if there is none; order of all objects; made_from; options)"""
         obj = self.objects.get(name)
         content = None if obj is None else (
             (obj.coordinate_system, obj.dynamic, obj.kind),
             {'point_names': list(obj.point_names), 'given': obj.given,
              **{key: getattr(obj, key).copy() for key in ('click_point', 'click_fridx', 'click_camera', 'click_xy')}})
-        return content, list(self.objects), dict(self.made_from), self.pitch
+        return content, list(self.objects), dict(self.made_from), dict(self.options)
 
-    def _set_state(self, name, content, order, made_from, pitch):
-        session, old_from, old_pitch = self.session, self.made_from, self.pitch
-        self.made_from, self.pitch = dict(made_from), pitch
+    def _set_state(self, name, content, order, made_from, options):
+        session, old_from, old_options = self.session, self.made_from, self.options
+        self.made_from, self.options = dict(made_from), dict(options)
         if content is None:
             self._drop(name)
         else:
@@ -235,8 +244,9 @@ class Marking:
             session.modified.add(name)
         self.objects = {n: self.objects[n] for n in order if n in self.objects}
         session.scene.order_objects([naming.LEDS] + order)
-        for system in SOURCE:
-            if name in (made_from.get(system), old_from.get(system)) or (system == ANAT and pitch != old_pitch):
+        changed = {kinds.of(kind).DEFINES for kind, value in options.items() if value != old_options[kind]}
+        for system in kinds.sources():
+            if name in (made_from.get(system), old_from.get(system)) or system in changed:
                 self._update_system(system)
 
     # -----------------------------------------------------------------------------------------------------------------
@@ -319,7 +329,7 @@ class Marking:
             if name in self._stored and not self.objects[name].dynamic:  # a dynamic object had this name before
                 session.delete(markedobjects.object_files(session.prefix, name)[2])
         # Transformations after their objects: their headers hold the hash of the object file
-        for system, source in SOURCE.items():
+        for system, source in kinds.sources().items():
             tr = session.scene.fixed.get(system)
             file = naming.transformation_file(session.prefix, source, system)
             changed = system in modified or self.made_from.get(system) in modified
@@ -336,7 +346,3 @@ class Marking:
                 session.delete(file)
         self._stored = set(self.objects)
         return written
-
-
-def _pitch_of(tr):
-    return tr.rule.get('pitch_offset', 'none'), tr.rule.get('pitch_offset_deg', 0.0)

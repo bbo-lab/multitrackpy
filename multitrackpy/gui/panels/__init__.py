@@ -117,12 +117,4 @@ class Panel(QtWidgets.QWidget):
 
 def available():
     """The panels of all files: name of the file -> class."""
-    found = {}
-    for module in plugins.modules(__name__):
-        classes = [c for c in vars(module).values()
-                   if isinstance(c, type) and issubclass(c, Panel) and c.__module__ == module.__name__]
-        if len(classes) == 1:
-            found[module.__name__.rpartition('.')[2]] = classes[0]
-        else:
-            plugins.report(module.__name__, ValueError(f"it has {len(classes)} classes that are a Panel, not one"))
-    return found
+    return plugins.classes(__name__, Panel)
