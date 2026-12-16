@@ -15,7 +15,7 @@ from scipy.spatial.transform import Rotation
 sys.path.insert(0, str(Path(__file__).parent))
 from test_synthetic import MODEL, setup, track  # noqa: E402
 
-from multitrackpy import markedobjects as mo, naming, objectmodel, provenance, transformations as tf  # noqa: E402
+from multitrackpy import markedobjects as mo, naming, objectmodel, plugins, provenance, transformations as tf  # noqa: E402
 
 try:
     os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
@@ -214,7 +214,7 @@ def test_marking_in_a_session():
 def test_status_strip():
     if not HAVE_GUI:
         return
-    from multitrackpy.gui.timeline import status_strip, STATUS_COLORS
+    from multitrackpy.gui.panels.timeline import status_strip, STATUS_COLORS
     status = np.ones(1000, dtype=np.int8)
     status[[5, 500]], status[700] = 0, 3
     colors, per_column = status_strip(np.arange(1000), status, 0, 1199, n_columns=100)
@@ -242,7 +242,7 @@ def test_main_window(screenshots=None):
         places = [dock.geometry() for dock in window.views.docks]  # a grid: three above, two below
         assert places[0].y() == places[2].y() < places[3].y() == places[4].y() and places[0].x() < places[1].x()
         assert len(window.views_3d) == (1 if view3d.available() is None else 0)
-        assert window.fridx == 0 and window.frame_box.maximum() == 399
+        assert window.work.fridx == 0 and window.frame_box.maximum() == 399
 
         def shot(name):
             app.processEvents()
@@ -256,20 +256,20 @@ def test_main_window(screenshots=None):
         assert 'ambiguous' in texts and all(ord(c) < 256 for text in texts for c in text) and '&#' not in ''.join(texts)
         # Groups of frames without any value in a long recording: a gap, no warning
         import warnings
-        from multitrackpy.gui import timeline as tl
-        timeline = window.timeline
+        from multitrackpy.gui.panels import timeline as tl
+        timeline = window.work.panels['timeline']
         measures = [curve.name for curve in timeline.curves.values() if curve.group == 'Quality']
-        assert list(timeline.plots) == timeline.shown() == measures[:1]  # the default: one plot
+        assert list(timeline.curve_plots) == timeline.state() == measures[:1]  # the default: one plot
         for name in measures:
             timeline.boxes[name].setChecked(name == 'rms')
-        assert list(timeline.plots) == ['rms']
+        assert list(timeline.curve_plots) == ['rms']
         kept, tl.MAX_POINTS = tl.MAX_POINTS, 20
         rms = window.session.result.quality['rms']
         original, rms[:12] = rms.copy(), np.nan
         with warnings.catch_warnings():
             warnings.simplefilter('error')
             timeline.refresh()
-        shown = timeline.plots['rms'].curves['rms'].getData()[1]
+        shown = timeline.curve_plots['rms'].curves['rms'].getData()[1]
         assert len(shown) == 20 and np.all(np.isnan(shown[:2])) and np.isclose(shown[2], np.nanmax(original[12:18]))
         rms[:], tl.MAX_POINTS = original, kept
         timeline.refresh()
@@ -277,7 +277,7 @@ def test_main_window(screenshots=None):
         window.set_frame(40)
         app.processEvents()
         view = window.video_views[1]
-        assert view.fridx == 40 and view.frame == 40 and 'frame 40' in window.frame_text.text()
+        assert view.fridx == 40 and view.frame == 40 and 'frame 40' in window.work.panels['frame'].text.text()
         assert len(view.blob_item.getData()[0]) == len(window.session.blobs(40, 1))
         n_default = len(view.overlay.items())
         assert n_default > 0  # LEDs and the marked objects are projected
@@ -294,10 +294,10 @@ def test_main_window(screenshots=None):
         scene = window.session.scene
         for name in ('pitch', 'roll', 'yaw'):
             timeline.boxes[name].setChecked(True)
-        assert list(timeline.plots) == ['angles', 'rms']
-        angles = timeline.plots['angles']
+        assert list(timeline.curve_plots) == ['angles', 'rms']
+        angles = timeline.curve_plots['angles']
         base = window.views_3d[0].base if window.views_3d else None
-        assert timeline.base == 'world' and '(anat in world)' in angles.label.text()
+        assert window.work.base == 'world' and '(anat in world)' in angles.label.text()
         forward = np.diff(scene.geometry((sc.SYSTEM, 'anat'), 'world', 40, axis_length=1.0)[0]['xyz'][0], axis=0)[0]
         pitch, yaw = np.rad2deg(np.arcsin(forward[2])), np.rad2deg(np.arctan2(forward[1], forward[0]))
         assert f'pitch {pitch:.1f}°' in angles.label.text() and f'yaw {yaw:.1f}°' in angles.label.text()
@@ -315,41 +315,41 @@ def test_main_window(screenshots=None):
             base.setCurrentText('world')
         assert angles.cursor_line.value() == timeline.strip_plot.cursor_line.value() == 40
         angles.cursor_line.setValue(43.2)  # dragged
-        assert window.fridx == 43 and timeline.plots['rms'].cursor_line.value() == 43
+        assert window.work.fridx == 43 and timeline.curve_plots['rms'].cursor_line.value() == 43
         window.set_frame(40)
-        for name in timeline.shown():
+        for name in timeline.state():
             timeline.boxes[name].setChecked(False)
-        assert not timeline.plots and timeline.strip_plot.isVisible()  # the status is always there
+        assert not timeline.curve_plots and timeline.strip_plot.isVisible()  # the status is always there
         timeline.boxes['rms'].setChecked(True)
         # Scene list: switch things on for the videos, here and through the list
-        display = window.display
+        display = window.work.display
         for key in ((sc.SYSTEM, 'anat'), (sc.SYSTEM, 'world'), (sc.OBJECT_TRAJECTORY, 'leds'), (sc.SYSTEM_TRAJECTORY, 'anat')):
             display.set_shown(key, 'video', True)
             display.set_shown(key, '3d', True)
         assert len(view.overlay.items()) > n_default
-        rows = window.scene_list._rows
+        rows = window.work.panels['scene'].list._rows
         row = rows[(sc.OBJECT, 'xyplane')]
         assert not row.isDisabled() and rows[(sc.OBJECT_TRAJECTORY, 'leds')].parent() is rows[(sc.OBJECT, 'leds')]
-        window.scene_list._on_click(row, 2)
+        window.work.panels['scene'].list._on_click(row, 2)
         assert not display.is_shown((sc.OBJECT, 'xyplane'), 'video') and display.is_shown((sc.OBJECT, 'xyplane'), '3d')
-        window.scene_list._on_click(row, 2)
+        window.work.panels['scene'].list._on_click(row, 2)
         cameras = rows[(sc.CAMERAS, sc.POSITIONS)]
-        window.scene_list._on_click(cameras, 2)  # cameras are not projected into the videos
+        window.work.panels['scene'].list._on_click(cameras, 2)  # cameras are not projected into the videos
         assert not display.is_shown((sc.CAMERAS, sc.POSITIONS), 'video')
-        window.scene_list._on_click(cameras.parent(), 1)  # the group switches both camera rows
+        window.work.panels['scene'].list._on_click(cameras.parent(), 1)  # the group switches both camera rows
         assert display.is_shown((sc.CAMERAS, sc.FIELDS_OF_VIEW), '3d')
         window.window_box.setValue(15)
         assert display.window == 15
         shot('2_everything')
         # Navigation
         window.go_to_problem(-1)
-        assert window.fridx == 7 and 'status: failed' in window.frame_text.text()
+        assert window.work.fridx == 7 and 'status: failed' in window.work.panels['frame'].text.text()
         window.go_to_problem(1)
-        assert window.fridx == 7  # there is no further one
-        window.timeline.frameChosen.emit(250)
-        assert window.fridx == 250 and 'not tracked' in window.frame_text.text()
+        assert window.work.fridx == 7  # there is no further one
+        window.work.panels['timeline'].choose(250)
+        assert window.work.fridx == 250 and 'not tracked' in window.work.panels['frame'].text.text()
         window.set_frame(10 ** 6)
-        assert window.fridx == 399
+        assert window.work.fridx == 399
         window.set_frame(60)
         window.video_views[0].follow.setChecked(True)
         window.video_views[0].box.setRange(xRange=(0, 300), yRange=(0, 225), padding=0)
@@ -367,7 +367,7 @@ def test_main_window(screenshots=None):
         app.processEvents()
         assert dock.isFloating() and window.video_views[1].isVisible()
         # It gets a window frame if the desktop shows it without one, here and for the docks at the sides
-        for one in (dock, window.timeline_dock):
+        for one in (dock, window.docks['timeline']):
             one.setFloating(True)
             one.setWindowFlags(QtCore.Qt.Tool | QtCore.Qt.FramelessWindowHint)
             one.setGeometry(50, 60, 500, 400)
@@ -375,7 +375,7 @@ def test_main_window(screenshots=None):
             wait(350)
             assert one.isFloating() and one.isVisible() and one.geometry() == QtCore.QRect(50, 60, 500, 400)
             assert not one.windowFlags() & QtCore.Qt.FramelessWindowHint and one.windowFlags() & QtCore.Qt.WindowTitleHint
-        window.timeline_dock.setFloating(False)
+        window.docks['timeline'].setFloating(False)
         window.views.tile()  # leaves it where it is
         app.processEvents()
         assert [d for d in window.views.docks if d.isFloating()] == [dock]
@@ -392,7 +392,7 @@ def test_main_window(screenshots=None):
 
         # The menu has an entry per view, which shows and hides it
         def entries():
-            actions = window.views_menu.actions()
+            actions = window._menus['&Views'].actions()
             return actions[:actions.index(window._after_views)]
 
         assert [a.text()[:8] for a in entries()] == ['Camera 1', 'Camera 2', 'Camera 3', 'Camera 4', '3d']
@@ -408,7 +408,7 @@ def test_main_window(screenshots=None):
         assert [a.isChecked() for a in entries()] == [False, True, True, True, False] and docks[4].isHidden()
         window.views.tile()
         window.set_frame(62)
-        display = window.display
+        display = window.work.display
         display.set_shown((sc.SYSTEM, 'world'), 'video', False)
         assert [v.fridx for v in window.video_views] == [61, 62, 62, 62] and docks[0].isHidden()
         assert all(v.fridx == 61 for v in window.views_3d)
@@ -431,7 +431,8 @@ def test_3d_view_drawing(screenshots=None):
         return
     from multitrackpy import scene as sc
     from multitrackpy.gui import view3d
-    from multitrackpy.gui.display import Display, VIEW_3D
+    from multitrackpy.gui.display import VIEW_3D
+    from multitrackpy.gui.workspace import Workspace
     from multitrackpy.session import Session
     if view3d.available() is not None:
         print("PyVista is not installed: skipped")
@@ -443,8 +444,8 @@ def test_3d_view_drawing(screenshots=None):
         session = Session(main)
         for i_cam in range(4):
             session.set_image_size(i_cam, 1440, 1080)
-        display = Display(session.scene)
-        view = view3d.View3D(session, display)
+        work = Workspace(session)
+        display, view = work.display, view3d.View3D(work)
         view.plotter.close()
         view.plotter = pv.Plotter(off_screen=True, window_size=(900, 700))
         view._drawn, view._meshes, view._first = {}, {}, True
@@ -553,7 +554,7 @@ def test_marking_in_the_window(screenshots=None):
         return
     from multitrackpy import scene as sc
     from multitrackpy.gui.mainwindow import MainWindow
-    from multitrackpy.gui.marking import NewObjectDialog
+    from multitrackpy.gui.panels.marking import NewObjectDialog
     app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
     with tempfile.TemporaryDirectory() as tmp:
         main, rig, result = write_result(tmp, objects=False)
@@ -561,7 +562,7 @@ def test_marking_in_the_window(screenshots=None):
         window.show()
         assert window.open(main)
         app.processEvents()
-        panel, session, rows = window.marking, window.session, window.scene_list._rows
+        panel, session, rows = window.work.panels['marking'], window.session, window.work.panels['scene'].list._rows
         assert not panel.active() and rows[(sc.SYSTEM, 'world')].isDisabled() and not window.session.modified
 
         def pixel(point, i_cam):
@@ -579,19 +580,19 @@ def test_marking_in_the_window(screenshots=None):
         assert dialog.result() == 1
         panel.object_created(dialog.created)
         assert panel.active() and panel.current_object() == 'floor' and panel.current_point() is None
-        assert (sc.OBJECT, 'floor') in window.scene_list._rows and window.windowTitle().startswith('a *')
+        assert (sc.OBJECT, 'floor') in window.work.panels['scene'].list._rows and window.windowTitle().startswith('a *')
         # Clicks: the first makes the first point; "add point" the next ones
         window.set_frame(20)
         for i, p in enumerate(FLOOR):
             if i:
                 panel.add_named_point(f'p{i}')
             for i_cam in (0, 1, 2):
-                assert panel.click(window.fridx, i_cam, *pixel(p, i_cam))
+                assert panel.click(window.work.fridx, i_cam, *pixel(p, i_cam))
             assert panel.current_point() == f'p{i}'
         app.processEvents()
         assert [panel.points.topLevelItem(i).text(2) for i in range(4)] == ['3'] * 4
-        assert 'world is defined' in panel.info.text() and not window.scene_list._rows[(sc.SYSTEM, 'world')].isDisabled()
-        assert window.display.is_shown((sc.SYSTEM, 'world'), 'video')
+        assert 'world is defined' in panel.info.text() and not window.work.panels['scene'].list._rows[(sc.SYSTEM, 'world')].isDisabled()
+        assert window.work.display.is_shown((sc.SYSTEM, 'world'), 'video')
         view = window.video_views[3]  # no click of p3 in camera 4: the rays of the three others cross there
         n_lines = sum(1 for item in view.overlay.items() if type(item).__name__ == 'PlotCurveItem')
         assert n_lines >= 3
@@ -607,7 +608,7 @@ def test_marking_in_the_window(screenshots=None):
         assert panel.click(30, 1, *(pixel(FLOOR[0], 1) + 2), remove=True, tolerance=6)
         assert panel.current_point() == 'p0' and panel.points.topLevelItem(0).text(1) == '2'
         window.undo()
-        panel.select_next_point()
+        panel.select_next()
         assert panel.current_point() == 'p1'
         panel.mark.setChecked(False)
         assert not panel.click(30, 1, 100.0, 100.0)  # tool off: clicks do nothing
@@ -760,13 +761,13 @@ def test_correcting_in_the_window(screenshots=None):
         window.show()
         assert window.open(main)
         app.processEvents()
-        panel, session, true = window.correcting, window.session, right.led_positions()
+        panel, session, true = window.work.panels['correcting'], window.session, right.led_positions()
         window.set_frame(70)
         assert panel.leds.topLevelItemCount() == 8 and not panel.remove.isEnabled() and panel.around.isEnabled()
         # One tool at a time
-        window.marking.mark.setChecked(True)
+        window.work.panels['marking'].mark.setChecked(True)
         panel.mark.setChecked(True)
-        assert panel.active() and not window.marking.active()
+        assert panel.active() and not window.work.panels['marking'].active()
 
         def center(fridx):
             leds = session.scene.geometry(('object', 'leds'), 'camera_system', fridx)[0]['xyz']
@@ -777,10 +778,10 @@ def test_correcting_in_the_window(screenshots=None):
             panel.select_led(led)
             x, y = rig.project_pixels(true[70])[cam, led]
             assert panel.click(70, cam, x + 1.5, y - 1.5, tolerance=8)  # snaps
-        assert center(70) < 0.1 and 'status: manual' in window.frame_text.text()
+        assert center(70) < 0.1 and 'status: manual' in window.work.panels['frame'].text.text()
         assert '6 LED views' in panel.info.text() and panel.remove.isEnabled() and window.windowTitle().startswith('a *')
         assert panel.leds.topLevelItem(0).text(1) == '1 2'
-        window.select_next(1)
+        window.work.select_next(1)
         assert panel.current_led() == session.result.model.led_names[6]
         assert not panel.click(70, 3, 5.0, 5.0, remove=True)
         # Track around, in the background
@@ -794,7 +795,7 @@ def test_correcting_in_the_window(screenshots=None):
         assert not panel.busy() and 'changed' in panel.info.text() and center(65) < 0.1
         if screenshots is not None:
             window.video_views[0].box.setRange(xRange=(500, 900), yRange=(350, 700), padding=0)
-            window.correction_dock.raise_()
+            window.docks['correcting'].raise_()
             app.processEvents()
             window.grab().save(str(Path(screenshots) / "6_correction.png"))
         window.undo()
@@ -808,10 +809,10 @@ def test_correcting_in_the_window(screenshots=None):
         panel.use.click()
         assert center(100) < 0.1 and panel.candidates.topLevelItem(1).text(2) == 'pose' and panel.preview() is None
         panel.remove.click()
-        assert 'status: ambiguous' in window.frame_text.text()
+        assert 'status: ambiguous' in window.work.panels['frame'].text.text()
         window.set_frame(20)
         panel.reject.click()
-        assert 'status: failed' in window.frame_text.text() and not panel.around.isEnabled()
+        assert 'status: failed' in window.work.panels['frame'].text.text() and not panel.around.isEnabled()
         window.set_frame(300)
         assert 'not tracked' in panel.info.text() and not panel.reject.isEnabled()
         assert not panel.click(300, 0, 100.0, 100.0) and 'not tracked' in panel.info.text()
@@ -933,8 +934,9 @@ def test_importing_with_other_leds(screenshots=None):
     import warnings
     from bbo import header as bbo_header
     from multitrackpy import results, tracker
-    from multitrackpy.gui import marking as marking_module, retracking
+    from multitrackpy.gui import retracking
     from multitrackpy.gui.mainwindow import MainWindow
+    from multitrackpy.gui.panels import marking as marking_module
     from multitrackpy.session import CORRECTED, RETRACKED, Session
     app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
     turn, shift = Rotation.from_euler('zyx', [4, -3, 5], degrees=True).as_matrix(), np.array([0.1, -0.2, 0.05])
@@ -966,7 +968,7 @@ def test_importing_with_other_leds(screenshots=None):
         window = MainWindow()
         window.show()
         assert window.open(ours)
-        session, marking = window.session, window.marking
+        session, marking = window.session, window.work.panels['marking']
         window.set_frame(40)
         question = retracking.ImportQuestion('anatomy', comparison, session.retracking.problem(), marking)
         assert question.retrack.isEnabled() and '8 in common' in question.informativeText()
@@ -1039,21 +1041,22 @@ def test_importing_with_other_leds(screenshots=None):
         fewer.save(Path(tmp) / 'fewer.yml')
         session.save()
         assert retracking.track_again(session, Path(tmp) / 'fewer.yml')
-        window._on_retracked()
+        window.work.session_changed()
         assert [r[0] for r in session.correcting.led_table(40)] == fewer.led_names == [
-            window.correcting.leds.topLevelItem(k).text(0) for k in range(7)]
+            window.work.panels['correcting'].leds.topLevelItem(k).text(0) for k in range(7)]
         window.set_frame(41)
         window.set_frame(40)
         assert np.allclose(nose(), expected, atol=0.06)
         window.undo()
-        assert session.result is new and window.correcting.leds.topLevelItemCount() == 8
+        assert session.result is new and window.work.panels['correcting'].leds.topLevelItemCount() == 8
         session.save()
         # Not while "Track around" is running
         answers = [retracking.RETRACK]
-        window.marking.poses_busy = lambda: True
+        window.work.busy = "\"Track around\" is running"
         session.result.model.space_coords[0] += 0.01
         assert not marking.import_object(file, 'fourth') and 'Track around' in marking.info.text()
         session.result.model.space_coords[0] -= 0.01
+        window.work.busy = None
         # What goes wrong is said, and changes nothing
         command = [sys.executable, '-c', "import sys; print('Solving poses: 5/10 frames', flush=True); sys.exit('broken')"]
         session.retracking.command =lambda *args: command
@@ -1095,7 +1098,7 @@ def test_tools_in_the_window(screenshots=None):
         window.show()
         assert window.open(main) and window.recent_menu.isEnabled()
         app.processEvents()
-        session, marking, view = window.session, window.marking, window.video_views[0]
+        session, marking, view = window.session, window.work.panels['marking'], window.video_views[0]
         window.set_frame(40)
         rng = np.random.default_rng(0)
         view.set_image(view.frame, rng.integers(0, 255, (1080, 1440), dtype=np.uint8))
@@ -1137,13 +1140,13 @@ def test_tools_in_the_window(screenshots=None):
         # Next to it, the image is moved
         assert not drag(start + [200, 0], start + [260, 0]) and view.box.viewRange() != before
         # A marked LED, dragged onto a blob
-        window.correcting.mark.setChecked(True)
+        window.work.panels['correcting'].mark.setChecked(True)
         view.fit()
-        blob, widths = session.blobs(40, 0)[0], (window.frame_dock.width(), window.views.width())
-        window.correcting.click(40, 0, *(blob + [60, 60]), tolerance=1)
+        blob, widths = session.blobs(40, 0)[0], (window.docks['frame'].width(), window.views.width())
+        window.work.panels['correcting'].click(40, 0, *(blob + [60, 60]), tolerance=1)
         app.processEvents()
-        assert 'not enough' in window.frame_text.text()  # a long line, which must not push the views away
-        assert (window.frame_dock.width(), window.views.width()) == widths
+        assert 'not enough' in window.work.panels['frame'].text.text()  # a long line, which must not push the views away
+        assert (window.docks['frame'].width(), window.views.width()) == widths
         drag(blob + [60, 60], blob + 2)
         assert np.allclose(session.correcting.led_marks(40, 0)[0][1], blob)
         window.undo(), window.undo()
@@ -1151,12 +1154,12 @@ def test_tools_in_the_window(screenshots=None):
         window.lens_action.setChecked(True)
         mouse(QtCore.QEvent.MouseMove, (700, 500), QtCore.Qt.NoButton)
         assert view.lens.isVisible() and not view.lens.pixmap().isNull()
-        view.lens.show_at(view._image, view.tone.tone, 255, 0.0, 0.0)  # at the corner of the image
+        view.lens.show_at(view.image, view.tone.tone, 255, 0.0, 0.0)  # at the corner of the image
         if screenshots is not None:
             window.grab().save(str(Path(screenshots) / "7_tools.png"))
 
         # Scene list: an icon that is on can be seen on a selected row, too (it has the colour of the background)
-        tree, display = window.scene_list, window.display
+        tree, display = window.work.panels['scene'].list, window.work.display
         icon, highlight = tree._icons[('3d', True)], tree.palette().highlight().color().rgb()
         for mode, same in ((QtGui.QIcon.Normal, True), (QtGui.QIcon.Selected, False)):
             image = icon.pixmap(18, 18, mode).toImage()
@@ -1164,7 +1167,7 @@ def test_tools_in_the_window(screenshots=None):
             assert (highlight in colors) == same
         # Press on an icon and drag down
         keys = [(sc.SYSTEM, 'camera_system'), (sc.SYSTEM, 'world'), (sc.SYSTEM, 'tracking_leds'), (sc.SYSTEM, 'anat')]
-        window.resizeDocks([window.scene_dock, window.marking_dock], [600, 150], QtCore.Qt.Vertical)
+        window.resizeDocks([window.docks['scene'], window.docks['marking']], [600, 150], QtCore.Qt.Vertical)
         app.processEvents()
         tree.scrollToItem(tree._rows[keys[0]], QtWidgets.QAbstractItemView.PositionAtTop)
         at = [QtCore.QPoint(tree.columnViewportPosition(2) + 10, tree.visualItemRect(tree._rows[k]).center().y()) for k in keys]
@@ -1209,12 +1212,24 @@ def test_tools_in_the_window(screenshots=None):
             frames = [f[1] for f in found if f is not None and f[0] == 'frame']
             assert len(frames) >= 5 and len(set(frames) & set(range(20, 30))) >= 5
             assert view_3d.pick(0.01, 0.01) is None
-            view_3d.pointPicked.emit('xyplane', 'p3')
-            assert marking.current_point() == 'p3'
-            view_3d.pointPicked.emit('leds', 'led4')
-            assert window.correcting.current_led() == 'led4'
-            view_3d.framePicked.emit(55)
-            assert window.fridx == 55
+            widget = QtWidgets.QWidget()
+            widget.resize(900, 700)
+
+            def click(x, y):
+                pos = QtCore.QPointF(900 * x, 700 * y)
+                for kind in (QtCore.QEvent.MouseButtonPress, QtCore.QEvent.MouseButtonRelease):
+                    view_3d.eventFilter(widget, QtGui.QMouseEvent(kind, pos, pos, QtCore.Qt.LeftButton,
+                                                                  QtCore.Qt.LeftButton, QtCore.Qt.NoModifier))
+                app.processEvents()
+
+            click(*view_3d._on_screen(xyz)[3])
+            assert marking.current_object() == 'xyplane' and marking.current_point() == 'p3'
+            window.work.pick('leds', 'led4')
+            assert window.work.panels['correcting'].current_led() == 'led4'
+            picked = [(at, view_3d.pick(*at, 12 / 700)) for at in view_3d._on_screen(path['xyz'][60:])]
+            at, (_, fridx) = next((at, hit) for at, hit in picked if hit is not None and hit[0] == 'frame')
+            click(*at)
+            assert window.work.fridx == fridx >= 50
 
         # Settings: the arrangement of the views is there again, if that is chosen
         assert not window.remember_action.isChecked()
@@ -1238,8 +1253,8 @@ def test_tools_in_the_window(screenshots=None):
         settings.sync()
         window = MainWindow(QtCore.QSettings(str(Path(tmp) / 'settings.ini'), QtCore.QSettings.IniFormat))
         window.show()
-        assert window.lens_action.isChecked() and window._recent() == [str(main)]
-        assert window.open(window._recent()[0])
+        assert window.lens_action.isChecked() and window.memory.recent() == [str(main)]
+        assert window.open(window.memory.recent()[0])
         app.processEvents()
         assert [v.i_cam for v in window.video_views] == [0, 1, 2, 3] and arrangement(window) == arranged
         assert window.video_views[0].lens_on
@@ -1250,10 +1265,10 @@ def test_tools_in_the_window(screenshots=None):
         assert arrangement(window) == arranged
         window.close()
         app.processEvents()
-        window.settings.sync()
+        window.memory.settings.sync()
         window = MainWindow(QtCore.QSettings(str(Path(tmp) / 'settings.ini'), QtCore.QSettings.IniFormat))
-        stored = window.settings.allKeys()
-        assert 'recent' in stored and not {'geometry', 'state', 'timeline', 'docks_4'} & set(stored)
+        stored = window.memory.settings.allKeys()
+        assert 'recent' in stored and not {'geometry', 'state', 'panel_timeline', 'docks_4'} & set(stored)
         window.show()
         assert not window.remember_action.isChecked() and window.open(main) and len(window.video_views) == 4
         assert not any(dock.isFloating() for dock in window.views.docks)
@@ -1261,11 +1276,11 @@ def test_tools_in_the_window(screenshots=None):
         window.remember_action.setChecked(True)
         window.close()
         app.processEvents()
-        window.settings.setValue('docks_4', 'nonsense'), window.settings.setValue('recent', '3')
-        window.settings.sync()
+        window.memory.settings.setValue('docks_4', 'nonsense'), window.memory.settings.setValue('recent', '3')
+        window.memory.settings.sync()
         window = MainWindow(QtCore.QSettings(str(Path(tmp) / 'settings.ini'), QtCore.QSettings.IniFormat))
-        assert window.remember_action.isChecked() and window._arrangement['docks_4'] == 'nonsense'
-        assert window._recent() == [] and window.open(main) and len(window.video_views) == 4
+        assert window.remember_action.isChecked() and window.memory._arrangement['docks_4'] == 'nonsense'
+        assert window.memory.recent() == [] and window.open(main) and len(window.video_views) == 4
         window.close()
         app.processEvents()
 
@@ -1435,7 +1450,7 @@ def test_playing_and_rectangles_in_the_window(screenshots=None):
                 window.views.dock_of(view).close()
             shown = []  # at every change of the frame: whether all images are those of this frame
             window.player.show.connect(lambda fridx: shown.append(
-                (fridx, [int(v._image[0, 0]) for v in window.video_views])))
+                (fridx, [int(v.image[0, 0]) for v in window.video_views])))
 
             window.rate_box.setCurrentIndex(PLAY_RATES.index(None))
             window.play_action.trigger()
@@ -1450,27 +1465,27 @@ def test_playing_and_rectangles_in_the_window(screenshots=None):
             assert 'images/s' in window.rate_label.text()
             window.play_action.trigger()
             print(f"  playing every frame: {len(shown) / (time.perf_counter() - start):.0f} images/s in 4 views")
-            assert not window.player.playing and window.fridx == 20 + len(shown) and len(shown) > 5
+            assert not window.player.playing and window.work.fridx == 20 + len(shown) and len(shown) > 5
             assert [f for f, _ in shown] == list(range(21, 21 + len(shown)))
             assert all(values == [fridx % 250] * 4 for fridx, values in shown)  # images and overlays change together
             assert max(read.count(frame) for frame in set(read)) <= 4  # once per camera: no image is read twice
             wait(100)
-            assert window.fridx == shown[-1][0]
+            assert window.work.fridx == shown[-1][0]
             # With a speed; jumping meanwhile, another view, and stepping, which pauses
             window.rate_box.setCurrentIndex(PLAY_RATES.index(1000))
             shown.clear()
             window.play_action.trigger()
             wait(150)
-            window.timeline.frameChosen.emit(100)
+            window.work.panels['timeline'].choose(100)
             window.add_video_view(1)
             wait(1200)
-            assert not window.player.playing and window.fridx == 399 and max(f for f, _ in shown) == 399  # the end
+            assert not window.player.playing and window.work.fridx == 399 and max(f for f, _ in shown) == 399  # the end
             window.set_frame(10)
             window.rate_box.setCurrentIndex(PLAY_RATES.index(5))
             window.play_action.trigger()
             wait(100)
             window.step(1)
-            assert not window.player.playing and window.fridx == 11
+            assert not window.player.playing and window.work.fridx == 11
             window.set_frame(40)
             wait(200)
 
@@ -1486,11 +1501,11 @@ def test_playing_and_rectangles_in_the_window(screenshots=None):
             window.play_action.trigger()
             window.set_frame(300)
             wait(100)
-            assert set(cameras) == {'cam2', 'cam4'} and views[0]._image[0, 0] == 40
+            assert set(cameras) == {'cam2', 'cam4'} and views[0].image[0, 0] == 40
             for view in (views[0], views[2], views[1]):
                 docks.dock_of(view).show()
             wait(200)
-            assert all(view.fridx == 300 and view._image[0, 0] == 50 for view in views)
+            assert all(view.fridx == 300 and view.image[0, 0] == 50 for view in views)
             window.set_frame(40)
             wait(200)
 
@@ -1501,25 +1516,25 @@ def test_playing_and_rectangles_in_the_window(screenshots=None):
             wait(1200)
             frames = np.linspace(0, 399, 50).round().astype(int)
             for view in (views[1], views[4]):
-                assert np.isclose(view._image[0, 0], np.mean(frames % 250), atol=1e-3)
+                assert np.isclose(view.image[0, 0], np.mean(frames % 250), atol=1e-3)
                 assert view.message.toPlainText() == 'average of 50 frames of the recording'
             cameras.clear()
             window.set_frame(41)
             wait(200)
-            assert set(cameras) <= {'cam1', 'cam3', 'cam4'} and views[0]._image[0, 0] == 41
-            assert np.isclose(views[1]._image[0, 0], np.mean(frames % 250), atol=1e-3)
+            assert set(cameras) <= {'cam1', 'cam3', 'cam4'} and views[0].image[0, 0] == 41
+            assert np.isclose(views[1].image[0, 0], np.mean(frames % 250), atol=1e-3)
             views[1].average.ended.emit(False)
             wait(200)
-            assert views[1]._image[0, 0] == views[4]._image[0, 0] == 41 and views[1].message.toPlainText() == ''
-            window.start_average(0, 11, around=True, every=True)
+            assert views[1].image[0, 0] == views[4].image[0, 0] == 41 and views[1].message.toPlainText() == ''
+            window.reading.averages.start(0, 11, around=True, every=True)
             wait(600)
-            assert all(np.isclose(view._image[0, 0], 41) and 'around frame 41' in view.message.toPlainText() for view in views)
-            window.start_average(0, 5000)  # takes long: ended before it is there
+            assert all(np.isclose(view.image[0, 0], 41) and 'around frame 41' in view.message.toPlainText() for view in views)
+            window.reading.averages.start(0, 5000)  # takes long: ended before it is there
             wait(100)
-            window.end_average(0, every=True)
+            window.reading.averages.end(0, every=True)
             window.set_frame(40)
             wait(300)
-            assert window.averages == {} and all(view._image[0, 0] == 40 for view in views)
+            assert window.reading.averages.shown == {} and all(view.image[0, 0] == 40 for view in views)
 
             # Range and gamma: per camera, in all of its views
             def grey(view):
@@ -1541,14 +1556,14 @@ def test_playing_and_rectangles_in_the_window(screenshots=None):
                 views[0].tone.menu().actions()[0].defaultWidget().grab().save(str(Path(screenshots) / "9_tone.png"))
 
             # A rectangle: complete with three corners
-            session, marking = window.session, window.marking
+            session, marking = window.session, window.work.panels['marking']
             screen = np.array([[-6, -5, -2.0], [6, -5, -2], [6, 4, -2], [-6, 4, -2]])
             marking.object_created(session.marking.add_object('screen', kind=mo.KIND_RECTANGLE))
             assert 'at least 3' in marking.info.text() and marking.current_point() == 'corner0'
             for p in screen[:3]:
                 for i_cam in (0, 1, 2):
                     marking.click(40, i_cam, *rig.project_pixels(p[None])[i_cam, 0])
-                marking.select_next_point()
+                marking.select_next()
             assert marking.current_point() == 'corner3' and '12.00 × 9.00 cm' in marking.info.text()
             assert 'missing corner' in marking.info.text()
             polygon = session.scene.geometry((sc.OBJECT, 'screen'), 'camera_system', 40)[1]['xyz']
@@ -1574,13 +1589,57 @@ def test_playing_and_rectangles_in_the_window(screenshots=None):
             window = MainWindow(QtCore.QSettings(str(Path(tmp) / 'settings.ini'), QtCore.QSettings.IniFormat))
             window.show()
             assert window.player.rate is None and window.open(main)
-            assert [window.display.tone(i) for i in range(4)] == [Tone(0, 80, 2), Tone(0, 80, 2), Tone(), Tone(0, 80, 2)]
+            assert [window.work.display.tone(i) for i in range(4)] == [Tone(0, 80, 2), Tone(0, 80, 2), Tone(), Tone(0, 80, 2)]
             assert window.video_views[0].tone.tone == Tone(0, 80, 2)
             window.play_action.trigger()
             window.close()  # while it plays
             app.processEvents()
     finally:
         detection.open_reader = original
+
+
+def test_benchmark():
+    """multitrackpy-gui RESULT --benchmark, with videos that are made up."""
+    if not HAVE_GUI:
+        return
+    import contextlib
+    import io
+    from multitrackpy import detection
+    from multitrackpy.gui import benchmark
+    from multitrackpy.gui.mainwindow import MainWindow
+    app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+
+    class FakeReader:
+        def __init__(self, video):
+            pass
+
+        def get_data(self, frame):
+            return np.zeros((1080, 1440), dtype=np.uint8)
+
+        def close(self):
+            pass
+
+    kept = detection.open_reader, benchmark.SECONDS
+    detection.open_reader, benchmark.SECONDS = FakeReader, 0.3
+    try:
+        with tempfile.TemporaryDirectory() as tmp, contextlib.redirect_stdout(io.StringIO()) as printed:
+            main, _, _ = write_result(tmp)
+            for i in range(4):
+                (Path(tmp) / f'cam{i + 1}.ccv').write_bytes(b'x')
+            window = MainWindow()
+            window.show()
+            assert window.open(main)
+            app.processEvents()
+            n_3d = len(window.views_3d)
+            benchmark.Benchmark(window).run()
+            window.close()
+            app.processEvents()
+    finally:
+        detection.open_reader, benchmark.SECONDS = kept
+    lines = printed.getvalue().splitlines()
+    assert '4 videos' in lines[0] and len(lines) == (9 if n_3d else 6), lines
+    assert all('images/s' in line or 'ms per image' in line for line in lines[1:]), lines
+    assert all('computing' in line for line in lines if 'CPU' in line), lines
 
 
 def test_locations():
@@ -1644,36 +1703,36 @@ def test_locating_files_in_the_window(screenshots=None):
         answers = [str(tmp), '']
         texts = []
         window._ask_folder = lambda text, title: (texts.append(text), answers.pop(0))[1]
-        assert not window.open(main) and window.session is None and window.moves == [] and answers == []
+        assert not window.open(main) and window.session is None and window.memory.moves == [] and answers == []
         assert str(old / 'calibration.yml') in texts[0] and 'Not found in' in texts[1]
         # Another file of the same name is not taken
         (tmp / 'wrong').mkdir()
         (tmp / 'wrong' / 'calibration.yml').write_text('calibs: []')
         answers = [str(tmp / 'wrong'), str(tmp / 'new')]
-        assert window.open(main) and window.moves == [(str(tmp / 'old'), str(tmp / 'new'))]
+        assert window.open(main) and window.memory.moves == [(str(tmp / 'old'), str(tmp / 'new'))]
         session = window.session
         assert session.detections is not None and session.video_found == [True, True, True, False]
         assert session.missing == [old / 'cam4.ccv'] and window.locate_action.isEnabled()
-        assert not window.locate_button.isHidden()
+        assert not window.work.panels['frame'].locate.isHidden()
         # The video of another size is not taken; then the right one
         window.set_frame(33)
-        assert not window.locate(tmp / 'new') and 'not the same files' in window.notes.text() and window.session is session
+        assert not window.locate(tmp / 'new') and 'not the same files' in window.work.panels['frame'].notes.text() and window.session is session
         (tmp / 'other').mkdir()
         (tmp / 'other' / 'cam4.ccv').write_bytes(b'xxx')
         answers = [str(tmp / 'other')]
         window.locate_dialog()
-        assert window.session.video_found == [True] * 4 and window.session.missing == [] and window.fridx == 33
-        assert window.locate_button.isHidden() and not window.locate_action.isEnabled() and window.notes.isHidden()
+        assert window.session.video_found == [True] * 4 and window.session.missing == [] and window.work.fridx == 33
+        assert window.work.panels['frame'].locate.isHidden() and not window.locate_action.isEnabled() and window.work.panels['frame'].notes.isHidden()
         # What is marked is stored as usual
         window.session.marking.set_pitch('mouse')
-        assert window.save() and Session(main, window.moves).marking.pitch == ('mouse', 40.0)
+        assert window.save() and Session(main, window.memory.moves).marking.pitch == ('mouse', 40.0)
         window.close()
         app.processEvents()
         settings.sync()
         # The next time, nothing is asked
         window = MainWindow(QtCore.QSettings(str(tmp / 'settings.ini'), QtCore.QSettings.IniFormat))
         window._ask_folder = None
-        assert len(window.moves) == 2 and window.open(main) and window.session.missing == []
+        assert len(window.memory.moves) == 2 and window.open(main) and window.session.missing == []
         window.close()
         app.processEvents()
 
@@ -1767,4 +1826,5 @@ if __name__ == '__main__':
     for name, fun in list(globals().items()):
         if name.startswith('test_'):
             fun(*sys.argv[1:2]) if 'window' in name or '3d' in name else fun()
+            assert plugins.problems == {}, plugins.problems  # errors in panels do not end the program
             print(f"{name}: ok")

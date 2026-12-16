@@ -3,7 +3,9 @@ videos), in the manner of the object list of Blender."""
 from PySide6 import QtCore, QtGui, QtWidgets
 
 from multitrackpy.gui.display import VIEW_3D, VIEW_VIDEO
+from multitrackpy.gui.panels import Panel
 
+ORDER = 10
 COLUMNS = {1: VIEW_3D, 2: VIEW_VIDEO}
 _KEY = QtCore.Qt.UserRole
 
@@ -44,6 +46,18 @@ def _pixmap(where, on, color):
         painter.drawPolygon(QtGui.QPolygonF([QtCore.QPointF(7, 6.5), QtCore.QPointF(7, 11.5), QtCore.QPointF(11.5, 9)]))
     painter.end()
     return pixmap
+
+
+class ScenePanel(Panel):
+    """Nothing to do for frames and changes: the list follows the display."""
+    TITLE, SIZE = "Scene", 260
+
+    def __init__(self, work):
+        super().__init__(work)
+        self.list = SceneList(self.session, self.display)
+        layout = QtWidgets.QVBoxLayout(self)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.addWidget(self.list)
 
 
 class SceneList(QtWidgets.QTreeWidget):

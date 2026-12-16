@@ -6,13 +6,13 @@ from PySide6 import QtCore, QtGui, QtWidgets
 from multitrackpy import scene as sc
 from multitrackpy.gui.average import AverageControl
 from multitrackpy.gui.display import AXIS_COLORS, VIEW_VIDEO
+from multitrackpy.gui.docks import View
 from multitrackpy.gui.overlay import Overlay
 from multitrackpy.gui.tone import Tone, ToneControl
 from multitrackpy.gui.widgets import fix_size, tool_bar
 from multitrackpy.naming import CAMERA_SYSTEM, LEDS
 
 MAX_LABELS = 60
-MARK_COLOR, PREVIEW_COLOR = (200, 140, 255), (255, 120, 60)  # LEDs marked by hand; a candidate pose
 
 
 class _Box(pg.ViewBox):
@@ -66,27 +66,23 @@ class Lens(QtWidgets.QLabel):
         self.raise_()
 
 
-class VideoView(QtWidgets.QWidget):
-    hovered = QtCore.Signal(str)  # text for the status bar
-    clicked = QtCore.Signal(int, float, float, object)  # camera, x, y (pixels of the video), mouse event
-    closed = QtCore.Signal(object)  # this view
-    appeared = QtCore.Signal(object)  # this view: it can be seen (again) and needs its image
+class VideoView(View):
+    """Attributes: i_cam; fridx, the frame index, and frame, that of the video; image (None: there is none), overlay."""
 
-    def __init__(self, session, display, i_cam, parent=None):
-        super().__init__(parent)
-        self.session, self.display, self.i_cam = session, display, i_cam
-        self.fridx, self.frame = 0, -1
-        self._image = None
+    def __init__(self, work, i_cam, parent=None):
+        super().__init__(work, parent)
+        session, display = self.session, self.display
+        self.i_cam, self.frame = i_cam, -1
+        self.image = None
         self._fitted = False
         self._center = None  # of the LEDs in the image
-        self.marking, self.correcting = None, None
 
         self.graphics = pg.GraphicsLayoutWidget()
         self.box = _Box(lockAspect=True, invertY=True, enableMenu=False)
         self.box.view = self
         self.graphics.addItem(self.box)
         self.overlay = Overlay(self.box)
-        self._dragged = None  # (panel, what it grabbed, marker that is shown, frame)
+        self._dragged = None  # (tool, what it grabbed, marker that is shown, frame)
         self.lens = Lens(self.graphics)
         self.lens_on = False
         self.image_item = pg.ImageItem(axisOrder='row-major')
@@ -135,19 +131,11 @@ class VideoView(QtWidgets.QWidget):
         self.graphics.scene().sigMouseMoved.connect(self._on_hover)
         self.graphics.scene().sigMouseClicked.connect(self._on_click)
         display.changed.connect(self.update_overlays)
-
-    def closeEvent(self, event):
-        """When the result is closed (closing the dock only hides it)."""
-        self.closed.emit(self)
-        super().closeEvent(event)
+        work.toolChanged.connect(self._on_tool)
 
     def can_be_seen(self):
         """Whether the view is on the screen: others need no images."""
         return self.isVisible() and not self.window().isMinimized()
-
-    def showEvent(self, event):
-        super().showEvent(event)
-        QtCore.QTimer.singleShot(0, self, lambda: self.appeared.emit(self))
 
     # -----------------------------------------------------------------------------------------------------------------
     def set_frame(self, fridx):
@@ -161,8 +149,8 @@ class VideoView(QtWidgets.QWidget):
         """The image of a frame of the video (None: not readable, or there is no video)."""
         if frame != self.frame or self._average is not None:
             return  # an answer to an older request
-        self._image = None if image is None else np.asarray(image).squeeze()
-        self._new_image(self._image is not None and self._image.dtype == np.uint8)
+        self.image = None if image is None else np.asarray(image).squeeze()
+        self._new_image(self.image is not None and self.image.dtype == np.uint8)
 
     def set_average(self, text, image=None, eight_bit=True):
         """Shows an average (None: there is none yet, what is shown stays) instead of single frames, and text with
@@ -170,20 +158,20 @@ class VideoView(QtWidgets.QWidget):
         self._average = text
         self.message.setText(text or '')
         if image is not None:
-            self._image = image
+            self.image = image
             self._new_image(eight_bit)
 
     def _new_image(self, eight_bit):
-        if self._image is not None:
-            self.session.set_image_size(self.i_cam, self._image.shape[1], self._image.shape[0])
-            full = 255.0 if eight_bit else max(self._full, float(self._image.max()))
+        if self.image is not None:
+            self.session.set_image_size(self.i_cam, self.image.shape[1], self.image.shape[0])
+            full = 255.0 if eight_bit else max(self._full, float(self.image.max()))
             if full != self._full:
                 self._full = full
                 self.tone.set_tone(self.tone.tone, full)
         self._show_image()
 
     def _show_image(self):
-        if self._image is None:
+        if self.image is None:
             self.image_item.clear()
             found = self.i_cam < len(self.session.video_found) and self.session.video_found[self.i_cam]
             self.message.setText("no video" if not found else "no frame" if self.frame < 0 else "frame not readable")
@@ -193,10 +181,10 @@ class VideoView(QtWidgets.QWidget):
             return
         self.message.setText(self._average or '')
         tone = self.tone.tone
-        if self._image.dtype == np.uint8 and self._image.ndim == 2:  # by a colour table while drawing: fast
-            image, table = self._image, tone.apply(np.arange(256, dtype=np.uint8), self._full)
+        if self.image.dtype == np.uint8 and self.image.ndim == 2:  # by a colour table while drawing: fast
+            image, table = self.image, tone.apply(np.arange(256, dtype=np.uint8), self._full)
         else:
-            image, table = tone.apply(self._image, self._full), None
+            image, table = tone.apply(self.image, self._full), None
         self.image_item.setImage(image, autoLevels=False, levels=(0, 255), lut=table)
         if not self._fitted:
             self.fit()
@@ -208,12 +196,12 @@ class VideoView(QtWidgets.QWidget):
             self._show_image()
 
     def _auto_tone(self):
-        if self._image is not None:
-            self.display.set_tone(self.i_cam, Tone.auto(self._image, self._full, self.tone.tone.gamma))
+        if self.image is not None:
+            self.display.set_tone(self.i_cam, Tone.auto(self.image, self._full, self.tone.tone.gamma))
 
     def fit(self):
-        if self._image is not None:
-            h, w = self._image.shape[:2]
+        if self.image is not None:
+            h, w = self.image.shape[:2]
             self.box.setRange(xRange=(-0.5, w - 0.5), yRange=(-0.5, h - 0.5), padding=0)
             self._fitted = True
         else:  # no image: about the size of the sensor, which the calibration has its principal point in the middle of
@@ -224,7 +212,7 @@ class VideoView(QtWidgets.QWidget):
     def update_overlays(self):
         blobs = self.session.blobs(self.fridx, self.i_cam) if self.blobs_button.isChecked() else None
         self.blob_item.setData(pos=np.zeros((0, 2)) if blobs is None else blobs)
-        rig, shown, names = self.session.rig, {'marking', 'correction'}, self.names_button.isChecked()
+        rig, shown, names = self.session.rig, set(), self.names_button.isChecked()
         for item in self.session.scene.items():
             if not item.in_videos or not self.display.is_shown(item.key, VIEW_VIDEO):
                 continue
@@ -242,13 +230,7 @@ class VideoView(QtWidgets.QWidget):
                         center = np.nanmean(xy, axis=0)
             if item.key == (sc.OBJECT, LEDS):
                 self._center = center
-        self.overlay.keep(shown)
-        with self.overlay.layer('marking'):
-            if self.marking is not None and self.marking.current_object() is not None:
-                self._draw_marking()
-        with self.overlay.layer('correction'):
-            if self.correcting is not None:
-                self._draw_correction()
+        self.overlay.keep(shown | self.work.draw(self))
         if self.follow.isChecked() and (sc.OBJECT, LEDS) in shown and self._center is not None:
             center = self._center
             (x0, x1), (y0, y1) = self.box.viewRange()
@@ -256,52 +238,17 @@ class VideoView(QtWidgets.QWidget):
             self.box.setRange(xRange=(center[0] - w / 2, center[0] + w / 2),
                               yRange=(center[1] - h / 2, center[1] + h / 2), padding=0)
 
-    def set_marking(self, marking, correcting=None):
-        """The panels of the tools: the marking panel whose object is drawn with its clicks, and the correction panel
-        for the marked LEDs (None: without)."""
-        self.marking, self.correcting = marking, correcting
-        self.update_marking()
+    def _tool(self):
+        """The panel whose tool is switched on, if it has something to do."""
+        return self.work.tool if self.work.tool is not None and self.work.tool.active() else None
 
-    def _draw_correction(self):
-        """The LEDs that are marked in this frame, and the candidate pose that is selected."""
-        marks = self.session.correcting.led_marks(self.fridx, self.i_cam)
-        if marks:
-            xy = np.array([p for _, p in marks])
-            self.overlay.points(xy, MARK_COLOR, 's', size=16, width=2, z=14)
-            for led, p in marks:
-                self.overlay.text(p, led, MARK_COLOR, (1.15, 0.0), z=15)
-        pose = self.correcting.preview() if self.correcting.fridx == self.fridx else None
-        if pose is not None:
-            xy = sc.project(self.session.rig, self.i_cam, self.session.result.model.space_coords @ pose[0].T + pose[1])
-            self.overlay.points(xy[np.isfinite(xy[:, 0])], PREVIEW_COLOR, 'd', size=13, width=1.5, z=13)
-
-    def update_marking(self):
-        active = any(panel is not None and panel.active() for panel in (self.marking, self.correcting))
-        self.graphics.setCursor(QtCore.Qt.CrossCursor if active else QtCore.Qt.ArrowCursor)
+    def _on_tool(self):
+        self.graphics.setCursor(QtCore.Qt.CrossCursor if self._tool() is not None else QtCore.Qt.ArrowCursor)
         self.update_overlays()
 
-    def pixel_size(self):
-        """Size of a screen pixel in pixels of the video (for tolerances of clicks)."""
-        return float(self.box.viewPixelSize()[0])
-
-    def _draw_marking(self):
-        """The clicks of the object that is marked, and for the selected point the rays of its other clicks."""
-        session, name, point = self.session, self.marking.current_object(), self.marking.current_point()
-        obj = session.marking.objects[name]
-        color = self.display.color((sc.OBJECT, name))
-        index, xy, _ = session.marking.clicks_in_view(name, self.fridx, self.i_cam)
-        if len(xy):
-            self.overlay.points(xy, color, 'x', size=12, width=2, z=14)
-            selected = index == (obj.point_names.index(point) if point in obj.point_names else -1)
-            if np.any(selected):
-                self.overlay.points(xy[selected], (255, 255, 255), 'o', size=20, width=1.5, z=15)
-        if not self.marking.active() or point is None:
-            return
-        for _, ray in session.marking.epipolar_lines(name, point, self.fridx):
-            line = sc.project(session.rig, self.i_cam, ray)
-            ok = np.isfinite(line[:, 0])
-            if np.count_nonzero(ok) > 1 and np.linalg.norm(np.ptp(line[ok], axis=0)) > 3:  # not the click's own view
-                self.overlay.curve(line, color + (200,), width=1, z=9, style=QtCore.Qt.DashLine)
+    def _tolerance(self):
+        """How far a click may be away from what it is meant for: a distance on the screen, in pixels of the video."""
+        return 12 * float(self.box.viewPixelSize()[0])
 
     def _draw(self, prim, xy, color):
         kind = prim['kind']
@@ -343,37 +290,34 @@ class VideoView(QtWidgets.QWidget):
     def _update_lens(self, scene_pos, x, y):
         """Shows the lens while it is switched on or something is dragged, in the upper corner away from the
         cursor."""
-        if self._image is None or not (self.lens_on or self._dragged):
+        if self.image is None or not (self.lens_on or self._dragged):
             self.lens.hide()
             return
-        self.lens.show_at(self._image, self.tone.tone, self._full, x, y)
+        self.lens.show_at(self.image, self.tone.tone, self._full, x, y)
         at, width = self.graphics.mapFromScene(scene_pos), self.graphics.width()
         self.lens.move(6 if at.x() > width / 2 else width - self.lens.width() - 6, 6)
 
     def drag(self, start, now, is_start, is_finish):
-        """Dragging from pixel start to pixel now: moves the click or mark of the active tool that is there. Returns
-        False if there is none."""
-        tolerance = 12 * self.pixel_size()
+        """Dragging from pixel start to pixel now: moves what the tool grabs there. Returns False if there is nothing."""
+        tolerance = self._tolerance()
         if is_start:
-            self._dragged = None
-            for panel in (self.marking, self.correcting):
-                grabbed = panel.grab(self.fridx, self.i_cam, *start, tolerance=tolerance) if panel is not None else None
-                if grabbed is not None:
-                    marker = pg.ScatterPlotItem(symbol='+', size=22, pen=pg.mkPen((255, 255, 255), width=1.5), pxMode=True)
-                    marker.setZValue(30)
-                    self.box.addItem(marker, ignoreBounds=True)
-                    self._dragged = panel, grabbed, marker, self.fridx
-                    break
+            self._dragged, tool = None, self._tool()
+            grabbed = None if tool is None else tool.grab(self.fridx, self.i_cam, *start, tolerance=tolerance)
+            if grabbed is not None:
+                marker = pg.ScatterPlotItem(symbol='+', size=22, pen=pg.mkPen((255, 255, 255), width=1.5), pxMode=True)
+                marker.setZValue(30)
+                self.box.addItem(marker, ignoreBounds=True)
+                self._dragged = tool, grabbed, marker, self.fridx
         if self._dragged is None:
             return False
-        panel, grabbed, marker, fridx = self._dragged
+        tool, grabbed, marker, fridx = self._dragged
         marker.setData(pos=np.array([now]))
         if is_finish:
             self.box.removeItem(marker)
             self._dragged = None
             self.lens.setVisible(self.lens.isVisible() and self.lens_on)
             if fridx == self.fridx:  # not if the frame was changed meanwhile
-                panel.drop(grabbed, fridx, self.i_cam, *now, tolerance=tolerance)
+                tool.drop(grabbed, fridx, self.i_cam, *now, tolerance=tolerance)
         return True
 
     def _on_hover(self, scene_pos):
@@ -383,13 +327,17 @@ class VideoView(QtWidgets.QWidget):
         x, y = self.pixel_at(scene_pos)
         self._update_lens(scene_pos, x, y)
         text = f"cam {self.i_cam + 1}:  x {x:.1f}  y {y:.1f}"
-        if self._image is not None:
+        if self.image is not None:
             col, row = int(round(x)), int(round(y))
-            if 0 <= row < self._image.shape[0] and 0 <= col < self._image.shape[1]:
-                text += "  value " + ", ".join(f"{v:.5g}" for v in np.ravel(self._image[row, col]))
-        self.hovered.emit(text)
+            if 0 <= row < self.image.shape[0] and 0 <= col < self.image.shape[1]:
+                text += "  value " + ", ".join(f"{v:.5g}" for v in np.ravel(self.image[row, col]))
+        self.work.message.emit(text, 0)
 
     def _on_click(self, event):
-        if self.box.sceneBoundingRect().contains(event.scenePos()):
-            x, y = self.pixel_at(event.scenePos())
-            self.clicked.emit(self.i_cam, x, y, event)
+        tool = self._tool()
+        if tool is None or not self.box.sceneBoundingRect().contains(event.scenePos()):
+            return
+        if event.button() in (QtCore.Qt.LeftButton, QtCore.Qt.RightButton):
+            tool.click(self.fridx, self.i_cam, *self.pixel_at(event.scenePos()),
+                       remove=event.button() == QtCore.Qt.RightButton, tolerance=self._tolerance())
+        event.accept()

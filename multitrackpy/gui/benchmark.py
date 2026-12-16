@@ -42,7 +42,7 @@ class Benchmark:
         self.step = min(3000, len(tracked) // 20)
         self.start = int(tracked[len(tracked) // 3])
         window.player.show.connect(lambda fridx: self.shown.append(time.perf_counter()))
-        self._timed(window, 'set_frame', 'computing')
+        self._timed(window.work, 'set_frame', 'computing')
         for view in window.views_3d:
             self._timed(view, 'set_frame', 'the 3d view in it')
 
@@ -69,7 +69,7 @@ class Benchmark:
         self.spent.clear()
         self.updates.n, self.updates.seconds = 0, 0.0
         cpu = time.process_time()
-        window.player.start(window.fridx, window.session.frame_range()[1])
+        window.player.start(window.work.fridx, window.session.frame_range()[1])
         _wait(SECONDS)
         window.player.stop()
         n, cpu = len(self.shown), (time.process_time() - cpu) / SECONDS
@@ -85,9 +85,9 @@ class Benchmark:
     def read(self):
         """Only reading, as far ahead as when playing."""
         from multitrackpy.gui.player import AHEAD
-        window, source = self.window, self.window.source
+        window, source = self.window, self.window.reading.source
         self.start += self.step
-        cameras = window._cameras_to_read()
+        cameras = window.reading.cameras()
         if not cameras:
             return
         counts, loop = dict.fromkeys(cameras, 0), QtCore.QEventLoop()
@@ -103,23 +103,20 @@ class Benchmark:
             else:
                 loop.quit()
 
-        source.frameReady.disconnect(window._on_frame)
-        source.frameReady.connect(on_frame)
+        source.frameReady.connect(on_frame)  # the views ignore these images: they are of other frames
         for i_cam in cameras:
             for k in range(AHEAD):
                 source.request(i_cam, window.session.camera_frame(self.start + k, i_cam), ahead=True)
         loop.exec()
         seconds = time.perf_counter() - begin
         source.frameReady.disconnect(on_frame)
-        source.frameReady.connect(window._on_frame)
         print(f"{'only reading':34s} {min(counts.values()) / seconds:6.1f} images/s", flush=True)
         _wait(1)
 
     def paint(self):
         """Only painting the videos and plots, into an image that is not sent to the screen."""
         window = self.window
-        views = [view.graphics for view in window.video_views if view.can_be_seen()]
-        views += [window.timeline.strip_plot, *window.timeline.plots.values()]
+        views = [view.graphics for view in window.video_views if view.can_be_seen()] + window.work.plots()
         start = time.perf_counter()
         for _ in range(20):
             for view in views:
@@ -132,24 +129,24 @@ class Benchmark:
         screen = window.screen()
         print(f"{QtWidgets.QApplication.platformName()}, screen {screen.size().width()} x {screen.size().height()}, scale "
               f"{window.devicePixelRatioF():.2f}, {screen.refreshRate():.0f} Hz, window {window.width()} x "
-              f"{window.height()}, {len(window._cameras_to_read())} videos, {len(window.views_3d)} 3d views")
+              f"{window.height()}, {len(window.reading.cameras())} videos, {len(window.views_3d)} 3d views")
         self.read()
         self.paint()
         self.play("everything, every frame")
         self.play("everything, 25 frames/s", 25)
-        images = {view.i_cam: view._image for view in window.video_views}
-        request = window.source.request
-        window.source.request = lambda i_cam, frame, ahead=False: window.source.frameReady.emit(
-            i_cam, frame, images.get(i_cam))
+        images = {view.i_cam: view.image for view in window.video_views}
+        source, request = window.reading.source, window.reading.source.request
+        source.request = lambda i_cam, frame, ahead=False: source.frameReady.emit(i_cam, frame, images.get(i_cam))
         self.play("without reading")
         if not window.views_3d:
             return
-        views_3d, window.views_3d = window.views_3d, []
+        for view in window.views_3d:
+            view.set_frame = lambda fridx: None
         self.play("without reading, 3d view still")
-        for view in views_3d:
+        for view in window.views_3d:
             window.views.dock_of(view).close()
         self.play("without reading, without 3d view")
-        window.source.request = request
+        source.request = request
         self.play("without 3d view")
 
 
@@ -159,6 +156,6 @@ def run(window):
     if window.session is None:
         print("No result was opened")
     else:
-        window.settings = None
+        window.memory.settings = None
         Benchmark(window).run()
     os._exit(0)  # not through closing: there is nothing to save, and readers may be busy

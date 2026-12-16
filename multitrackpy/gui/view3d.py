@@ -3,10 +3,9 @@ import numpy as np
 from PySide6 import QtCore, QtWidgets
 
 from multitrackpy.gui.display import AXIS_COLORS, VIEW_3D
+from multitrackpy.gui.docks import View
 from multitrackpy.gui.widgets import tool_bar
-from multitrackpy.naming import CAMERA_SYSTEM, WORLD
 from multitrackpy.scene import CAMERAS, OBJECT
-
 
 switched_off = False  # see app.py: --no-3d
 
@@ -55,20 +54,14 @@ def _polyline_segments(xyz):
     return np.stack((xyz[:-1][both], xyz[1:][both]), axis=1)
 
 
-class View3D(QtWidgets.QWidget):
-    closed = QtCore.Signal(object)  # this view
-    appeared = QtCore.Signal(object)  # this view: it is shown (again)
-    framePicked = QtCore.Signal(int)  # a trajectory was clicked: the frame there
-    pointPicked = QtCore.Signal(str, str)  # a point of an object was clicked: object, point
-    baseChanged = QtCore.Signal(str)  # the coordinate system that the scene is drawn in
+class View3D(View):
+    """Shows the current frame by itself while its dock is open."""
 
-    def __init__(self, session, display, parent=None):
-        super().__init__(parent)
+    def __init__(self, work, parent=None):
+        super().__init__(work, parent)
         self._closed = False
         self._shown, self._pressed = [], None  # what can be picked; where the mouse was pressed
         from pyvistaqt import QtInteractor
-        self.session, self.display = session, display
-        self.fridx = 0
         self._drawn = {}  # actor name -> stamp of what it shows
         self._meshes = {}  # name -> (what it looks like, [(actor name, mesh, its part of the primitive)]), see _draw
         self._first = True
@@ -76,13 +69,13 @@ class View3D(QtWidgets.QWidget):
         self.base = QtWidgets.QComboBox()
         self.base.setToolTip("Coordinate system that the scene is drawn in")
         self._fill_base()
-        self.base.currentTextChanged.connect(self._on_base)
+        self.base.currentTextChanged.connect(work.set_base)
         reset = QtWidgets.QToolButton(text='Fit')
         reset.setToolTip("Show everything")
         reset.clicked.connect(self.fit)
         self.eye = QtWidgets.QComboBox()
         self.eye.addItem('free')
-        self.eye.addItems([f'camera {i + 1}' for i in range(session.n_cams)])
+        self.eye.addItems([f'camera {i + 1}' for i in range(self.session.n_cams)])
         self.eye.setToolTip("Look at the scene from a camera, as in its video (without lens distortion). Turning or "
                             "zooming the view makes it free again")
         self.eye.currentIndexChanged.connect(self._on_eye)
@@ -99,7 +92,9 @@ class View3D(QtWidgets.QWidget):
         layout.setSpacing(0)
         layout.addWidget(bar)
         layout.addWidget(self.plotter.interactor, 1)
-        display.changed.connect(self._on_display)
+        self.display.changed.connect(self._on_display)
+        work.baseChanged.connect(self._on_base)
+        work.frameChanged.connect(lambda fridx: self.is_hidden() or self.set_frame(fridx))  # else when it is shown again
         self.plotter.interactor.installEventFilter(self)
 
     # -----------------------------------------------------------------------------------------------------------------
@@ -123,8 +118,8 @@ class View3D(QtWidgets.QWidget):
                                   12 / max(watched.height(), 1))
                 if found is not None:
                     # Not from within the event: what follows draws this view again
-                    signal = self.framePicked if found[0] == 'frame' else self.pointPicked
-                    QtCore.QTimer.singleShot(0, self, lambda: signal.emit(*found[1:]))
+                    act = self.work.set_frame if found[0] == 'frame' else self.work.pick
+                    QtCore.QTimer.singleShot(0, self, lambda: act(*found[1:]))
         return super().eventFilter(watched, event)
 
     # -----------------------------------------------------------------------------------------------------------------
@@ -162,8 +157,7 @@ class View3D(QtWidgets.QWidget):
         if i_cam < 0:
             return False
         renderer, camera = self.plotter.renderer, self.plotter.camera
-        view = self.session.camera_view(i_cam, self.base.currentText() or CAMERA_SYSTEM, self.fridx,
-                                        renderer.GetTiledAspectRatio())
+        view = self.session.camera_view(i_cam, self.work.base, self.fridx, renderer.GetTiledAspectRatio())
         if view is not None:
             camera.SetPosition(*view['position'])
             camera.SetFocalPoint(*view['focal_point'])
@@ -205,17 +199,13 @@ class View3D(QtWidgets.QWidget):
         return best['point'][1] or best['frame'][1]
 
     def _fill_base(self):
-        systems = self.session.scene.systems()
-        current = self.base.currentText() or (WORLD if WORLD in systems else CAMERA_SYSTEM)
         with QtCore.QSignalBlocker(self.base):
             self.base.clear()
-            self.base.addItems(systems)
-            self.base.setCurrentText(current if current in systems else CAMERA_SYSTEM)
-        if self.base.currentText() != current:  # it is not defined any more
-            self.baseChanged.emit(self.base.currentText())
+            self.base.addItems(self.session.scene.systems())
+            self.base.setCurrentText(self.work.base)
 
     def _on_base(self, name):
-        self.baseChanged.emit(name)
+        self._fill_base()
         self._first = True
         self.update_scene()
 
@@ -237,7 +227,9 @@ class View3D(QtWidgets.QWidget):
 
     # -----------------------------------------------------------------------------------------------------------------
     def update_scene(self):
-        base = self.base.currentText() or CAMERA_SYSTEM
+        if self._closed:
+            return
+        base = self.work.base
         wanted, self._shown = {}, []
         for item in self.session.scene.items():
             if not self.display.is_shown(item.key, VIEW_3D):
@@ -325,15 +317,9 @@ class View3D(QtWidgets.QWidget):
             faces = np.concatenate(([len(xyz)], np.arange(len(xyz))))
             self._mesh(name, pv.PolyData(xyz, faces=faces), stamp, color=rgb, opacity=0.25, show_edges=True)
 
-    def showEvent(self, event):
-        super().showEvent(event)
-        QtCore.QTimer.singleShot(0, self, lambda: self._closed or self.appeared.emit(self))
-
     def closeEvent(self, event):
         """When the result is closed (closing the dock only hides it). VTK has to be shut down before Qt deletes the widget."""
         if not self._closed:
             self._closed = True
-            self.display.changed.disconnect(self._on_display)
             self.plotter.close()
-            self.closed.emit(self)
         super().closeEvent(event)

@@ -1,15 +1,17 @@
 """Marking objects in the videos: the dock with the objects and their points, and what a click in a video does.
-The work is done by session/marking.py; this only collects the input."""
+The work is done by session/marking.py; this only collects the input and draws the clicks."""
 import numpy as np
 from PySide6 import QtCore, QtWidgets
 
 from multitrackpy import markedobjects as mo, scene as sc
 from multitrackpy.gui.display import VIEW_3D, VIEW_VIDEO
+from multitrackpy.gui.panels import Action, Panel
 from multitrackpy.gui.retracking import RETRACK, ImportQuestion, track_again
 from multitrackpy.naming import ANAT, CAMERA_SYSTEM, TRACKING_LEDS, WORLD, object_name
 from multitrackpy.paths import decode_path
 from multitrackpy.transformations import PITCH_CUSTOM, PITCH_OFFSETS
 
+ORDER = 20
 KINDS = {  # kind -> (text, default name, coordinate system and time if the kind fixes them)
     mo.KIND_POINTS: ("points", "", None),
     mo.KIND_XYPLANE: ("xy plane (defines world)", "xyplane", (CAMERA_SYSTEM, False)),
@@ -138,15 +140,16 @@ class NewObjectDialog(QtWidgets.QDialog):
         super().accept()
 
 
-class MarkingPanel(QtWidgets.QWidget):
-    changed = QtCore.Signal()  # objects, points or clicks changed
-    retracked = QtCore.Signal()  # all poses and the LEDs changed
-    selectionChanged = QtCore.Signal()  # another object or point is the one that is marked, or the tool was switched
+class MarkingPanel(Panel):
+    TITLE, IS_TOOL = "Marking", True
+    ACTIONS = [Action("&Mark", "&New object...", lambda panel: panel.new_object()),
+               Action("&Mark", "&Import object...", lambda panel: panel.import_dialog()),
+               Action("&Mark", "&Remove object", lambda panel: panel.remove_object()),
+               Action("&Mark", "&Marking tool on / off", lambda panel: panel.mark.toggle(), "M")]
 
-    def __init__(self, session, display, parent=None):
-        super().__init__(parent)
-        self.session, self.marking, self.display = session, session.marking, display
-        self.poses_busy = lambda: False  # whether poses are being changed in the background: set by the window
+    def __init__(self, work):
+        super().__init__(work)
+        self.marking = self.session.marking
         self.objects = QtWidgets.QComboBox()
         self.objects.setToolTip("The object that is marked")
         new = QtWidgets.QToolButton(text="New...")
@@ -159,9 +162,8 @@ class MarkingPanel(QtWidgets.QWidget):
         menu.addAction("Import object...", self.import_dialog)
         self.remove_action = menu.addAction("Remove object", self.remove_object)
         more.setMenu(menu)
-        self.mark = QtWidgets.QToolButton(text="Mark", checkable=True)
-        self.mark.setToolTip("Tool: a left click in a video sets the selected point there, dragging moves a click, a "
-                             "right click removes the click under the cursor (M)")
+        self.mark = self.tool_button("Mark", "Tool: a left click in a video sets the selected point there, dragging moves "
+                                             "a click, a right click removes the click under the cursor (M)")
         self.points = QtWidgets.QTreeWidget()
         self.points.setColumnCount(4)
         self.points.setHeaderLabels(["Point", "Clicks", "Used", "Error (px)"])
@@ -204,9 +206,8 @@ class MarkingPanel(QtWidgets.QWidget):
         layout.addLayout(pitch)
         layout.addWidget(self.info)
 
-        self.objects.currentIndexChanged.connect(self._on_object)
-        self.points.currentItemChanged.connect(lambda *args: self.selectionChanged.emit())
-        self.mark.toggled.connect(lambda on: self.selectionChanged.emit())
+        self.objects.currentIndexChanged.connect(lambda i: self._fill_points())
+        self.points.currentItemChanged.connect(lambda *args: work.toolChanged.emit())
         self.pitch.changed.connect(self._on_pitch)
         self.refresh()
 
@@ -220,11 +221,12 @@ class MarkingPanel(QtWidgets.QWidget):
         return None if item is None else item.text(0)
 
     def active(self):
-        """Whether clicks in the videos mark."""
-        return self.mark.isChecked() and self.current_object() is not None
+        return super().active() and self.current_object() is not None
+
+    def set_frame(self, fridx):
+        pass  # the same in all frames
 
     def refresh(self, select_object=None, select_point=None):
-        """Shows the objects and points of the session as they are now."""
         name = select_object or self.current_object()
         point = select_point or self.current_point()
         with QtCore.QSignalBlocker(self.objects):
@@ -233,6 +235,11 @@ class MarkingPanel(QtWidgets.QWidget):
             if name in self.marking.objects:
                 self.objects.setCurrentText(name)
         self._fill_points(point)
+
+    def _changed(self, **select):
+        """Something was marked here: shows it here and everywhere else."""
+        self.refresh(**select)
+        self.work.session_changed(by=self)
 
     def _fill_points(self, select=None):
         name = self.current_object()
@@ -268,7 +275,7 @@ class MarkingPanel(QtWidgets.QWidget):
         if obj is not None and obj.kind == mo.KIND_RECTANGLE:
             text += "\n" + self._rectangle_text(obj)
         self.info.setText(text)
-        self.selectionChanged.emit()
+        self.work.toolChanged.emit()
 
     def _rectangle_text(self, obj):
         text = "Corners one after the other around it; for a screen from its upper left corner clockwise."
@@ -282,14 +289,11 @@ class MarkingPanel(QtWidgets.QWidget):
         return (f"{r.width:.2f} × {r.height:.2f} {unit}, corners off by up to {np.nanmax(r.distance):.2f} {unit}"
                 + ("" if np.all(np.isfinite(r.distance)) else "; the missing corner follows from the others"))
 
-    def _on_object(self):
-        self._fill_points()
-
     def _on_pitch(self):
         if self.pitch.isVisible() and self.pitch.value() != (
                 self.marking.pitch[0], self.marking.pitch[1] if self.marking.pitch[0] == PITCH_CUSTOM else None):
             self.marking.set_pitch(*self.pitch.value())
-            self.changed.emit()
+            self.work.session_changed(by=self)
 
     # -----------------------------------------------------------------------------------------------------------------
     def new_object(self):
@@ -323,7 +327,7 @@ class MarkingPanel(QtWidgets.QWidget):
                     if not track_again(self.session, mo.leds_next_to(decode_path(file)), self):
                         self.info.setText("Not imported: tracking was cancelled, nothing has changed")
                         return False
-                    self.retracked.emit()
+                    self.work.session_changed()
             obj = self.marking.import_object(file, name)
         except (ValueError, OSError, KeyError) as e:
             self.info.setText(f"Not imported: {e}")
@@ -335,7 +339,7 @@ class MarkingPanel(QtWidgets.QWidget):
         return ImportQuestion(name, leds, self._retracking_problem(), self).ask()
 
     def _retracking_problem(self):
-        return "poses are being changed by \"Track around\"" if self.poses_busy() else self.session.retracking.problem()
+        return self.work.busy or self.session.retracking.problem()
 
     def remove_object(self, ask=True):
         name = self.current_object()
@@ -348,8 +352,7 @@ class MarkingPanel(QtWidgets.QWidget):
             if answer != QtWidgets.QMessageBox.Yes:
                 return
         self.marking.remove_object(name)
-        self.refresh()
-        self.changed.emit()
+        self._changed()
 
     def remove_point(self):
         name, point = self.current_object(), self.current_point()
@@ -360,13 +363,13 @@ class MarkingPanel(QtWidgets.QWidget):
         except ValueError as e:
             self.info.setText(str(e))
             return
-        self.refresh()
-        self.changed.emit()
+        self._changed()
 
     def select(self, name, point=None):
-        """Selects an object and one of its points."""
-        if name in self.marking.objects:
-            self.refresh(select_object=name, select_point=point)
+        if name not in self.marking.objects:
+            return False
+        self.refresh(select_object=name, select_point=point)
+        return True
 
     def object_created(self, obj, mark=True):
         """Shows a new object everywhere and selects it. mark: switches the tool on."""
@@ -374,10 +377,9 @@ class MarkingPanel(QtWidgets.QWidget):
             self.display.shown[where].add((sc.OBJECT, obj.name))
             if obj.kind in SYSTEM_OF_KIND:
                 self.display.shown[where].add((sc.SYSTEM, SYSTEM_OF_KIND[obj.kind]))
-        self.refresh(select_object=obj.name)
+        self._changed(select_object=obj.name)
         if mark:
             self.mark.setChecked(True)
-        self.changed.emit()
 
     def add_point(self):
         name = self.current_object()
@@ -395,36 +397,31 @@ class MarkingPanel(QtWidgets.QWidget):
         except ValueError as e:
             self.info.setText(str(e))
             return
-        self.refresh(select_point=point)
-        self.changed.emit()
+        self._changed(select_point=point)
 
     def remove_clicks(self):
         name, point = self.current_object(), self.current_point()
         if name is not None and point is not None:
             self.marking.remove_click(name, point)
-            self.refresh()
-            self.changed.emit()
+            self._changed()
 
-    def select_next_point(self, step=1):
+    # -----------------------------------------------------------------------------------------------------------------
+    def select_next(self, step=1):
         n = self.points.topLevelItemCount()
         if n:
             i = self.points.indexOfTopLevelItem(self.points.currentItem())
             self.points.setCurrentItem(self.points.topLevelItem((i + step) % n))
 
     def grab(self, fridx, i_cam, x, y, tolerance=10.0):
-        """The click at pixel (x, y) that can be dragged: (point, its frame), None if there is none."""
+        """The click there: (point, its frame)."""
         return self.marking.click_at(self.current_object(), fridx, i_cam, (x, y), tolerance) if self.active() else None
 
     def drop(self, grabbed, fridx, i_cam, x, y, tolerance=10.0):
-        """Moves a click from grab() to pixel (x, y)."""
         point, frame = grabbed
         self.marking.set_click(self.current_object(), point, frame, i_cam, (x, y))
-        self.refresh(select_point=point)
-        self.changed.emit()
+        self._changed(select_point=point)
 
     def click(self, fridx, i_cam, x, y, remove=False, tolerance=10.0):
-        """A click of the marking tool in the video of a camera at pixel (x, y). remove: take away the click that
-        is shown within `tolerance` pixels. Returns whether something changed."""
         name = self.current_object()
         if not self.active():
             return False
@@ -441,6 +438,25 @@ class MarkingPanel(QtWidgets.QWidget):
                 point = f"p{len(obj.point_names)}"
             self.marking.set_click(name, point, fridx, i_cam, (x, y),
                                    replace_camera=self.marking.one_click_per_camera(obj))
-        self.refresh(select_point=point)
-        self.changed.emit()
+        self._changed(select_point=point)
         return True
+
+    def draw(self, view):
+        """The clicks of the object that is marked, and for the selected point the rays of its other clicks."""
+        name, point = self.current_object(), self.current_point()
+        if name is None:
+            return
+        obj, color = self.marking.objects[name], self.display.color((sc.OBJECT, name))
+        index, xy, _ = self.marking.clicks_in_view(name, view.fridx, view.i_cam)
+        if len(xy):
+            view.overlay.points(xy, color, 'x', size=12, width=2, z=14)
+            selected = index == (obj.point_names.index(point) if point in obj.point_names else -1)
+            if np.any(selected):
+                view.overlay.points(xy[selected], (255, 255, 255), 'o', size=20, width=1.5, z=15)
+        if not self.active() or point is None:
+            return
+        for _, ray in self.marking.epipolar_lines(name, point, view.fridx):
+            line = sc.project(self.session.rig, view.i_cam, ray)
+            ok = np.isfinite(line[:, 0])
+            if np.count_nonzero(ok) > 1 and np.linalg.norm(np.ptp(line[ok], axis=0)) > 3:  # not the click's own view
+                view.overlay.curve(line, color + (200,), width=1, z=9, style=QtCore.Qt.DashLine)

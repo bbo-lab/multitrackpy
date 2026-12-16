@@ -17,6 +17,67 @@ def frames_to_average(session, i_cam, n, around=None):
     return sorted({f for f in (session.camera_frame(int(i), i_cam) for i in fridx) if f >= 0})
 
 
+class Averages(QtCore.QObject):
+    """The averages that are shown now, in all views of a camera in place of its frames."""
+
+    def __init__(self, reading):
+        """reading: reading.Reading, whose views they are for."""
+        super().__init__(reading)
+        self.reading, self.work = reading, reading.work
+        self.shown = {}  # camera -> {'n': frames, 'what': text, 'shown': arguments of VideoView.set_average}
+        reading.source.averageReady.connect(self._on_average)
+
+    def add(self, view):
+        """A new view."""
+        view.average.wanted.connect(lambda n, around, every: self.start(view.i_cam, n, around, every))
+        view.average.ended.connect(lambda every: self.end(view.i_cam, every))
+        if view.i_cam in self.shown:
+            view.set_average(*self.shown[view.i_cam]['shown'])
+
+    def _views(self, i_cam):
+        return [view for view in self.reading.views if view.i_cam == i_cam]
+
+    def start(self, i_cam, n, around=False, every=False):
+        """n: number of frames. around: next to the current one, else spread. every: for all cameras."""
+        fridx, player = self.work.fridx, self.reading.player
+        for i in sorted({view.i_cam for view in self.reading.views}) if every else [i_cam]:
+            frames = frames_to_average(self.work.session, i, n, fridx if around else None)
+            if not self.reading.source.average(i, frames):
+                self.work.message.emit(f"Camera {i + 1}: no frames to average", 5000)
+                continue
+            what = f"around frame {fridx}" if around else "of the recording"
+            self.shown[i] = {'n': len(frames), 'what': what}
+            self._show(i, f"averaging {len(frames)} frames {what} ...")
+        if player.playing:
+            player.moved(fridx)
+
+    def end(self, i_cam, every=False):
+        """Shows single frames again."""
+        for i in list(self.shown) if every else [i_cam]:
+            if self.shown.pop(i, None) is not None:
+                self.reading.source.end_average(i)
+                for view in self._views(i):
+                    view.set_average(None)
+                    self.reading.update(view)
+
+    def _on_average(self, i_cam, n, image, eight_bit):
+        average = self.shown.get(i_cam)
+        if average is None:
+            return
+        if image is None:
+            text = "average: no frame could be read"
+        elif n < average['n']:
+            text = f"average of {n} of {average['n']} frames {average['what']} ..."
+        else:
+            text = f"average of {n} frames {average['what']}"
+        self._show(i_cam, text, image, eight_bit)
+
+    def _show(self, i_cam, *shown):
+        self.shown[i_cam]['shown'] = shown
+        for view in self._views(i_cam):
+            view.set_average(*shown)
+
+
 class AverageControl(QtWidgets.QToolButton):
     """Button with a popup that asks for an average, and shows how far it is."""
     wanted = QtCore.Signal(int, bool, bool)  # number of frames; next to the current one (else: spread); all videos

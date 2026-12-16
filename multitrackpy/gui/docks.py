@@ -76,6 +76,33 @@ class Dock(QtWidgets.QDockWidget):
         self.show()
 
 
+class View(QtWidgets.QWidget):
+    """What is in the docks of a ViewRegion: something that shows the current frame."""
+    appeared = QtCore.Signal()  # it is shown (again), with the current frame
+
+    def __init__(self, work, parent=None):
+        """work: workspace.Workspace."""
+        super().__init__(parent)
+        self.work, self.session, self.display = work, work.session, work.display
+        self.fridx = 0
+
+    def set_frame(self, fridx):
+        raise NotImplementedError
+
+    def is_hidden(self):
+        """Whether its dock was closed. (Not whether it can be seen: it may be behind others.)"""
+        return isinstance(self.parent(), QtWidgets.QDockWidget) and self.parent().isHidden()
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        QtCore.QTimer.singleShot(0, self, self._appear)
+
+    def _appear(self):
+        if self.work.fridx >= 0:
+            self.set_frame(self.work.fridx)
+            self.appeared.emit()
+
+
 class ViewRegion(QtWidgets.QMainWindow):
     """Closing the dock of a view hides it; dock.toggleViewAction() is an entry for a menu that shows it again, where it
     was."""
@@ -101,10 +128,6 @@ class ViewRegion(QtWidgets.QMainWindow):
 
     def dock_of(self, widget):
         return next(dock for dock in self.docks if dock.widget() is widget)
-
-    def is_hidden(self, widget):
-        """Whether a view was closed. (Not whether it can be seen: it may be behind others.)"""
-        return self.dock_of(widget).isHidden()
 
     def close_all(self):
         """Closes all views for good."""
@@ -167,3 +190,14 @@ class OneUpdate(QtCore.QObject):
         for window in self._waiting:  # Qt takes its own request as sent, and makes no further one
             QtCore.QCoreApplication.postEvent(window, QtCore.QEvent(QtCore.QEvent.UpdateRequest),
                                               QtCore.Qt.LowEventPriority.value)
+
+
+def paint_at_once(graphics, window):
+    """Has everything that a new frame changes painted at once. On its own, Qt sends the whole window to the screen after
+    each video and each plot, 9 times per frame, and on some desktops each time waits for the screen. graphics: graphics
+    views in this window or in docks outside of it."""
+    app = QtCore.QCoreApplication
+    with OneUpdate({view.window() for view in graphics} | {window}):
+        for view in graphics:
+            app.sendPostedEvents(view.scene(), QtCore.QEvent.MetaCall.value)
+        app.sendPostedEvents(None, QtCore.QEvent.LayoutRequest.value)

@@ -6,9 +6,10 @@ from PySide6 import QtCore, QtGui, QtWidgets
 
 from multitrackpy import results
 from multitrackpy.gui import curves
+from multitrackpy.gui.panels import Panel
 from multitrackpy.gui.widgets import set_popup
-from multitrackpy.naming import CAMERA_SYSTEM
 
+ORDER = 50
 MAX_COLUMNS = 4000  # of the strip
 MAX_POINTS = 2000  # of a curve, at most what a screen can show: they are drawn again whenever the cursor moves
 STATUS_COLORS = {results.STATUS_FAILED: (200, 60, 60), results.STATUS_OK: (60, 150, 80),
@@ -172,17 +173,15 @@ class _CurvePlot(_Plot):
         self.label.setText(' '.join(parts) + (f" ({self.note})" if self.note else ''))
 
 
-class Timeline(QtWidgets.QWidget):
-    frameChosen = QtCore.Signal(int)
+class TimelinePanel(Panel):
+    TITLE, AREA, SIZE = "Timeline", 'bottom', 190
 
-    def __init__(self, session, shown=None, parent=None):
-        """shown: names of the curves that are plotted, None: what is shown at the start."""
-        super().__init__(parent)
-        self.session = session
-        self.first, self.last = session.frame_range()
+    def __init__(self, work):
+        super().__init__(work)
+        self.first, self.last = self.session.frame_range()
         self.fridx = self.first
-        self.base = CAMERA_SYSTEM  # see set_base
-        self.curves = curves.available(session)
+        self.curves = curves.available(self.session)
+        work.baseChanged.connect(lambda base: self.update_values())
 
         # The strip with the status, always there
         self.strip_plot = _Plot(self)
@@ -194,7 +193,7 @@ class Timeline(QtWidgets.QWidget):
         self.strip_plot.addItem(self.strip)
         self.strip_plot.getPlotItem().vb.sigXRangeChanged.connect(lambda *args: self._on_range())
 
-        self.plots = {}  # name of the plot -> _CurvePlot, for what is shown
+        self.curve_plots = {}  # name of the plot -> _CurvePlot, for what is shown
         rows = QtWidgets.QWidget()
         self._rows = QtWidgets.QVBoxLayout(rows)
         self._rows.setContentsMargins(0, 0, 0, 0)
@@ -215,7 +214,7 @@ class Timeline(QtWidgets.QWidget):
             for curve in self.curves.values():
                 if curve.group == group:
                     box = self.boxes[curve.name] = QtWidgets.QCheckBox(curve.name)
-                    box.setChecked(curve.start if shown is None else curve.name in shown)
+                    box.setChecked(curve.start)
                     box.setToolTip(curve.tip)
                     if curve.color is not None:
                         box.setStyleSheet(f"color: rgb{curve.color}; font-weight: bold;")
@@ -246,32 +245,41 @@ class Timeline(QtWidgets.QWidget):
         layout.addLayout(side)
         self._make_plots()
         # Start with what was tracked (zooming out shows the whole recording)
-        fridx = session.result.fridx
+        fridx = self.session.result.fridx
         tracked = (int(fridx.min()), int(fridx.max())) if len(fridx) else (self.first, self.last)
         self.strip_plot.setXRange(*tracked, padding=0.03)
 
-    def shown(self):
+    def state(self):
         """Names of the curves that are plotted."""
         return [name for name, box in self.boxes.items() if box.isChecked()]
+
+    def set_state(self, shown):
+        for name, box in self.boxes.items():
+            with QtCore.QSignalBlocker(box):
+                box.setChecked(name in shown)
+        self._make_plots()
+
+    def plots(self):
+        return [self.strip_plot, *self.curve_plots.values()]
 
     # -----------------------------------------------------------------------------------------------------------------
     def _make_plots(self):
         wanted = {}  # name of the plot -> its curves
-        for name in self.shown():
+        for name in self.state():
             curve = self.curves[name]
             wanted.setdefault(curve.plot or name, []).append(curve)
-        for name in self.plots.keys() - wanted.keys():
-            plot = self.plots.pop(name)
+        for name in self.curve_plots.keys() - wanted.keys():
+            plot = self.curve_plots.pop(name)
             plot.setXLink(None)
             self._rows.removeWidget(plot)
             plot.hide()
             plot.deleteLater()
         for i, (name, shown) in enumerate(wanted.items()):
-            if name not in self.plots:
-                self.plots[name] = _CurvePlot(self)
-                self._rows.insertWidget(i, self.plots[name])
-            self.plots[name].set_curves(shown)
-        self.plots = {name: self.plots[name] for name in wanted}  # from top to bottom
+            if name not in self.curve_plots:
+                self.curve_plots[name] = _CurvePlot(self)
+                self._rows.insertWidget(i, self.curve_plots[name])
+            self.curve_plots[name].set_curves(shown)
+        self.curve_plots = {name: self.curve_plots[name] for name in wanted}  # from top to bottom
         self._scroll.setVisible(bool(wanted))
         self.update_values()
         self.set_frame(self.fridx)
@@ -281,7 +289,7 @@ class Timeline(QtWidgets.QWidget):
 
     def _on_range(self):
         self._update_strip()
-        for plot in self.plots.values():
+        for plot in self.curve_plots.values():
             plot.draw(*self._visible())
 
     def _update_strip(self):
@@ -299,31 +307,25 @@ class Timeline(QtWidgets.QWidget):
     # -----------------------------------------------------------------------------------------------------------------
     def update_values(self):
         """Calculates the curves from the result and the objects as they are now, and draws those that changed."""
-        for plot in self.plots.values():
-            if plot.update_values(self.session, self.base):
+        for plot in self.curve_plots.values():
+            if plot.update_values(self.session, self.work.base):
                 plot.draw(*self._visible())
         self._write()
 
     def refresh(self):
-        """Shows the poses of the result as they are now."""
         self._update_strip()
-        self.update_values()
-
-    def set_base(self, base):
-        """The coordinate system that the curves are shown in."""
-        self.base = base
         self.update_values()
 
     def _write(self):
         index = self.session.index(self.fridx)
-        for plot in self.plots.values():
+        for plot in self.curve_plots.values():
             plot.write(index)
 
     def set_frame(self, fridx):
         self.fridx = fridx
-        for plot in (self.strip_plot, *self.plots.values()):
+        for plot in self.plots():
             plot.move_cursor(fridx)
         self._write()
 
     def choose(self, x):
-        self.frameChosen.emit(int(np.clip(round(x), self.first, self.last)))
+        self.work.set_frame(round(x))
