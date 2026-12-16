@@ -324,21 +324,21 @@ def test_main_window(screenshots=None):
         timeline.boxes['rms'].setChecked(True)
         # Scene list: switch things on for the videos, here and through the list
         display = window.work.display
-        for key in ((sc.SYSTEM, 'anat'), (sc.SYSTEM, 'world'), (sc.OBJECT_TRAJECTORY, 'leds'), (sc.SYSTEM_TRAJECTORY, 'anat')):
+        for key in ((sc.SYSTEM, 'anat'), (sc.SYSTEM, 'world'), ('object_trajectory', 'leds'), ('system_trajectory', 'anat')):
             display.set_shown(key, 'video', True)
             display.set_shown(key, '3d', True)
         assert len(view.overlay.items()) > n_default
         rows = window.work.panels['scene'].list._rows
         row = rows[(sc.OBJECT, 'xyplane')]
-        assert not row.isDisabled() and rows[(sc.OBJECT_TRAJECTORY, 'leds')].parent() is rows[(sc.OBJECT, 'leds')]
+        assert not row.isDisabled() and rows[('object_trajectory', 'leds')].parent() is rows[(sc.OBJECT, 'leds')]
         window.work.panels['scene'].list._on_click(row, 2)
         assert not display.is_shown((sc.OBJECT, 'xyplane'), 'video') and display.is_shown((sc.OBJECT, 'xyplane'), '3d')
         window.work.panels['scene'].list._on_click(row, 2)
-        cameras = rows[(sc.CAMERAS, sc.POSITIONS)]
+        cameras = rows[('cameras', 'positions')]
         window.work.panels['scene'].list._on_click(cameras, 2)  # cameras are not projected into the videos
-        assert not display.is_shown((sc.CAMERAS, sc.POSITIONS), 'video')
+        assert not display.is_shown(('cameras', 'positions'), 'video')
         window.work.panels['scene'].list._on_click(cameras.parent(), 1)  # the group switches both camera rows
-        assert display.is_shown((sc.CAMERAS, sc.FIELDS_OF_VIEW), '3d')
+        assert display.is_shown(('cameras', 'fields_of_view'), '3d')
         window.window_box.setValue(15)
         assert display.window == 15
         shot('2_everything')
@@ -459,12 +459,12 @@ def test_3d_view_drawing(screenshots=None):
         def center(key):
             return np.array(view.plotter.actors['/'.join(key) + '/0'].center)
 
-        leds, trajectory = (sc.OBJECT, 'leds'), (sc.OBJECT_TRAJECTORY, 'leds')
-        assert drawn(leds) and drawn((sc.CAMERAS, sc.POSITIONS)) and not drawn(trajectory)
+        leds, trajectory = (sc.OBJECT, 'leds'), ('object_trajectory', 'leds')
+        assert drawn(leds) and drawn(('cameras', 'positions')) and not drawn(trajectory)
         assert view.plotter.camera.distance < 100  # starts with the plane and the head, not with the far cameras
         in_world = session.scene.geometry(leds, 'world', 40)[0]['xyz']
         assert np.allclose(center(leds), (in_world.min(axis=0) + in_world.max(axis=0)) / 2, atol=1e-3)
-        for key in (trajectory, (sc.SYSTEM, 'anat'), (sc.CAMERAS, sc.FIELDS_OF_VIEW)):
+        for key in (trajectory, (sc.SYSTEM, 'anat'), ('cameras', 'fields_of_view')):
             display.set_shown(key, VIEW_3D, True)
             assert drawn(key)
         if screenshots is not None:
@@ -1198,7 +1198,7 @@ def test_tools_in_the_window(screenshots=None):
             view_3d.plotter.close()
             view_3d.plotter = pv.Plotter(off_screen=True, window_size=(900, 700))
             view_3d._drawn, view_3d._first = {}, True
-            display.set_shown((sc.OBJECT_TRAJECTORY, 'leds'), '3d', True)
+            display.set_shown(('object_trajectory', 'leds'), '3d', True)
             view_3d.plotter.screenshot(None, return_img=True)
             base = view_3d.base.currentText()
             xyz = session.scene.geometry((sc.OBJECT, 'xyplane'), base, 40)[0]['xyz']
@@ -1208,7 +1208,7 @@ def test_tools_in_the_window(screenshots=None):
                 renderer.WorldToDisplay()
                 assert np.allclose(renderer.GetDisplayPoint()[:2], (x * 900, (1 - y) * 700), atol=1)
                 assert view_3d.pick(x + 0.003, y) == ('point', 'xyplane', f'p{k}')
-            path = session.scene.geometry((sc.OBJECT_TRAJECTORY, 'leds'), base, 40)[0]
+            path = session.scene.geometry(('object_trajectory', 'leds'), base, 40)[0]
             found = [view_3d.pick(x, y, 0.002) for x, y in view_3d._on_screen(path['xyz'][20:30])]
             frames = [f[1] for f in found if f is not None and f[0] == 'frame']
             assert len(frames) >= 5 and len(set(frames) & set(range(20, 30))) >= 5

@@ -26,6 +26,9 @@ def get_default_tracking_opts():
     }
 
 
+OPTIONS = options.Group('tracking options', 'track_', get_default_tracking_opts)
+
+
 def _tracking_opts(tracking_opts):
     return options.merge(get_default_tracking_opts(), tracking_opts, name='tracking options')
 

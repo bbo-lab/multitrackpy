@@ -39,6 +39,9 @@ def get_default_detection_opts():
     }
 
 
+OPTIONS = options.Group('detection options', 'det_', get_default_detection_opts)
+
+
 def detect_blobs(img, opts=None):
     """Detects LED blobs in a single frame.
 

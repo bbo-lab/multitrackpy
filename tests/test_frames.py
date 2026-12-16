@@ -460,7 +460,7 @@ def test_rectangle():
     """The fit of a rectangle to its corners, and the object of this kind."""
     from scipy.optimize import minimize
     from scipy.spatial.transform import Rotation as Rot
-    from multitrackpy import frames, kinds, markedobjects as mo, scene as sc
+    from multitrackpy import frames, kinds, markedobjects as mo, scene as sc, things
     R, shift = Rot.from_euler('zyx', [20, 40, -70], degrees=True).as_matrix(), np.array([3.0, -1, 2])
     true = np.array([[0, 0, 0], [40, 0, 0], [40, 25, 0], [0, 25, 0]]) @ R.T + shift
     r = frames.fit_rectangle(true)
@@ -501,7 +501,7 @@ def test_rectangle():
     scene = sc.Scene.__new__(sc.Scene)
     scene.objects = {'screen': sc.object_data(obj)}
     scene.points_in = lambda name, base, fridx: obj.solution['points'][None]
-    points, polygon = scene._object('screen', 'camera_system', 0)
+    points, polygon = things.available()['object'].geometry(scene, 'screen', 'camera_system', 0, None)
     assert len(points['xyz']) == 3 and polygon['kind'] == 'polygon' and np.allclose(polygon['xyz'], true)
 
 

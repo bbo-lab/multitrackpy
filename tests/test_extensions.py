@@ -20,7 +20,8 @@ from test_gui import HAVE_GUI, write_result  # noqa: E402
 import multitrackpy  # noqa: E402
 from multitrackpy import plugins  # noqa: E402
 
-FOLDERS = ['multitrackpy.kinds', 'multitrackpy.gui.curves', 'multitrackpy.gui.panels']  # all that are loaded file by file
+FOLDERS = ['multitrackpy.kinds', 'multitrackpy.things', 'multitrackpy.methods', 'multitrackpy.gui.curves',
+           'multitrackpy.gui.panels']  # all that are loaded file by file
 
 
 def example(package):
@@ -127,6 +128,116 @@ def test_adding_a_kind():
             raise AssertionError("no error for a kind that is not there")
         except ValueError:
             pass
+
+
+def test_adding_a_thing():
+    """The example of things/__init__.py, and files that do not work."""
+    from multitrackpy.session import Session
+    head = "from multitrackpy.things import Item, Thing\nclass Broken(Thing):\n"
+    item = head + "    def items(self, scene):\n        yield Item((self.name, 'x'), 'x', 'Others', shown=('3d', 'video'))\n"
+    fails = "(self, *args):\n        raise RuntimeError('broken')\n"
+    broken = {'no_thing': "x = 1", 'no_items': f"{head}    def items{fails}", 'no_geometry': f"{item}    def geometry{fails}",
+              'no_place': item.replace("'video'", "'radio'"), 'no_answer': f"{item}    def available{fails}",
+              'no_color': f"{item}    def color{fails}    def geometry(self, *args):\n        return []\n",
+              'bad_shape': f"{item}    def geometry(self, *args):\n        return [dict(kind='polygon', xyz=[1, 2, 3])]\n"}
+    orphan = item.replace("'Others'", "'Objects', parent=('not', 'there')") + (
+        "    def geometry(self, *args):\n        return [dict(kind='points', xyz=[[0, 0, 0]], labels=['here'])]\n")
+    package, plumb = 'multitrackpy.things', ('plumb', 'leds')
+    with tempfile.TemporaryDirectory() as tmp, added(package, plumb=example(package), orphan=orphan, **broken):
+        main, _, _ = write_result(tmp)
+        session = Session(main)
+        scene, keys = session.scene, [item.key for item in session.scene.items()]
+        assert keys.index(('object', 'leds')) < keys.index(('object_trajectory', 'leds')) < keys.index(plumb)
+        line, = scene.geometry(plumb, 'world', 40)
+        center = scene.points_in('leds', 'world', 40)[0].mean(axis=0)
+        assert np.allclose(line['xyz'], [[center, [center[0], center[1], 0]]])
+        assert np.allclose(scene.geometry(plumb, 'camera_system', 40)[0]['xyz'][0, 0],
+                           scene.points_in('leds', 'camera_system', 40)[0].mean(axis=0))
+        assert scene.geometry(plumb, 'world', 7) == []  # no pose
+        if HAVE_GUI:
+            from PySide6 import QtWidgets
+            from multitrackpy.gui.mainwindow import MainWindow
+            app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+            window = MainWindow()
+            window.show()
+            assert window.open(main)
+            window.set_frame(40)
+            display, rows = window.work.display, window.work.panels['scene'].list._rows
+            assert rows[plumb].text(0) == 'line down to the xy plane' and not rows[plumb].isDisabled()
+            assert display.is_shown(plumb, '3d') and not display.is_shown(plumb, 'video')
+            assert rows[('orphan', 'x')].parent() is rows[plumb].parent()  # its parent is not there
+            n_drawn = len(window.video_views[0].overlay.items())
+            display.set_shown(plumb, 'video', True)
+            assert len(window.video_views[0].overlay.items()) > n_drawn
+            window.close()
+            app.processEvents()
+        else:
+            for item in scene.items():
+                scene.geometry(item.key), scene.color(item.key)
+        said = ' '.join(plugins.problems)
+        assert all(name in said for name in broken) and len(plugins.problems) == len(broken), plugins.problems
+
+
+def test_adding_a_method():
+    """The example of methods/__init__.py in a complete run, and files that do not work."""
+    from multitrackpy import detection, methods, naming, objectmodel, pipeline
+    from multitrackpy.results import TrackingResult
+    from multitrackpy.session import Session
+    from test_synthetic import MODEL
+    head = "from multitrackpy.methods import TrackingMethod\n"
+    broken = {'no_method': "x = 1", 'wrong_options': head + "class Wrong(TrackingMethod):\n    option_groups = {'w_opts': dict}\n"}
+
+    class FakeReader:
+        def __init__(self, video):
+            pass
+
+        def __len__(self):
+            return 50
+
+        def get_meta_data(self):
+            return {'sensor': {'offset': [0, 0]}, 'fps': 100}
+
+        def close(self):
+            pass
+
+    kept, detection.open_reader = detection.open_reader, FakeReader
+    package = 'multitrackpy.methods'
+    try:
+        with tempfile.TemporaryDirectory() as tmp:
+            write_result(tmp)
+            videos = [Path(tmp) / f'cam{i + 1}.ccv' for i in range(4)]
+            for video in videos:
+                video.write_bytes(b'x')
+            args = Path(tmp) / 'calibration.yml', videos, Path(tmp) / 'b'
+            with added(package, still=example(package), **broken):
+                assert list(methods.available()) == ['new', 'legacy', 'still'] and 'still_opts' in pipeline.option_groups()
+                pipeline.run(*args, model=objectmodel.ObjectModel(MODEL, unit='cm'), method='still', progress=False,
+                             still_opts={'height': 1.5})
+                said = ' '.join(plugins.problems)
+                assert all(name in said for name in broken) and len(plugins.problems) == 2, plugins.problems
+                shown = subprocess.run([sys.executable, '-c', f"import {package} as m; m.__path__.append({m_path(package)!r}); "
+                                        "from multitrackpy.__main__ import main; main()", '--help'],
+                                       capture_output=True, text=True, timeout=120).stdout
+                assert 'options for still LEDs' in shown and '--still_height' in shown and 'legacy,still' in shown
+            # Without its file, the result can be opened, but is not tracked again
+            main = naming.tracking_file(args[2])
+            result = TrackingResult.load(main)
+            assert len(result.fridx) == 50 and np.allclose(result.t, [0, 0, 1.5])
+            assert result.meta['method'] == 'still' and result.meta['still_opts'] == {'height': 1.5}
+            assert 'still method, which is not known here' in Session(main).retracking.problem()
+            for error, wrong in ((ValueError, {'method': 'still'}), (TypeError, {'still_opts': {}})):
+                try:
+                    pipeline.run(*args, progress=False, **wrong)
+                    raise AssertionError(f"no error for {wrong}")
+                except error:
+                    pass
+    finally:
+        detection.open_reader = kept
+
+
+def m_path(package):
+    """The folder that added() has put to those of a package."""
+    return importlib.import_module(package).__path__[-1]
 
 
 def test_adding_a_curve():
@@ -273,16 +384,22 @@ def use_everything(folder):
     the files of test_gui.write_result(), which were made with the complete package."""
     from PySide6 import QtWidgets
     from test_gui import wait
-    from multitrackpy import kinds, naming
+    from multitrackpy import kinds, matlab_export, naming, pipeline
     from multitrackpy.gui.mainwindow import MainWindow
     app = QtWidgets.QApplication([])
+    assert 'pose_opts' in pipeline.option_groups()
     with tempfile.TemporaryDirectory() as tmp:
         shutil.copytree(folder, tmp, dirs_exist_ok=True)
         main = naming.tracking_file(Path(tmp) / 'a')
+        assert matlab_export.export(main).is_file()
         window = MainWindow()
         window.show()
         assert window.open(main), "not opened"
         work = window.work
+        for item in window.session.scene.items():
+            for where in ('3d', 'video') if item.in_videos else ('3d',):
+                work.display.set_shown(item.key, where, True)
+        window.session.retracking.problem()
         if 'timeline' in work.panels:
             for box in work.panels['timeline'].boxes.values():
                 box.setChecked(True)

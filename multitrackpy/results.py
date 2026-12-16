@@ -94,6 +94,9 @@ def get_default_output_opts():
     }
 
 
+OPTIONS = options.Group('output options (pose table)', 'out_', get_default_output_opts)
+
+
 @dataclass
 class KnownPoses:
     """Poses of some frames that are known before tracking, e.g. from an earlier tracking. NaN: none."""

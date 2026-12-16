@@ -2,11 +2,7 @@
 import argparse
 import logging
 
-from multitrackpy import pipeline
-from multitrackpy.options import add_arguments as _add_opts, from_arguments as _collect_opts
-from multitrackpy.pose import get_default_pose_opts
-from multitrackpy.results import get_default_output_opts
-from multitrackpy.tracker import get_default_tracking_opts
+from multitrackpy import pipeline, pose, results, tracker
 
 
 def main():
@@ -29,19 +25,17 @@ def main():
     parser.add_argument('--n_cpu', type=int, default=4)
     parser.add_argument('--verbose', action='store_true')
     parser.add_argument('--progress', action='store_true', help="Show a tqdm progress bar")
-    _add_opts(parser, 'pose options (default: as in the existing result)', 'pose_', get_default_pose_opts())
-    _add_opts(parser, 'tracking options (default: as in the existing result)', 'track_',
-              get_default_tracking_opts())
-    _add_opts(parser, 'output options (default: as in the existing result)', 'out_', get_default_output_opts())
+    pose.OPTIONS.add_to(parser, 'pose options (default: as in the existing result)')
+    tracker.OPTIONS.add_to(parser, 'tracking options (default: as in the existing result)')
+    results.OPTIONS.add_to(parser, 'output options (default: as in the existing result)')
     args = parser.parse_args()
 
     logging.basicConfig(level=logging.INFO if args.verbose else logging.WARNING, format='%(message)s')
     pipeline.replace_model(args.poses, args.model, out=args.out, use_old_poses=not args.from_scratch,
                            detections=args.detections, calibration=args.calibration, n_cpu=args.n_cpu,
                            progress='bar' if args.progress else True,
-                           pose_opts=_collect_opts(args, 'pose_', get_default_pose_opts()),
-                           tracking_opts=_collect_opts(args, 'track_', get_default_tracking_opts()),
-                           output_opts=_collect_opts(args, 'out_', get_default_output_opts()))
+                           pose_opts=pose.OPTIONS.given(args), tracking_opts=tracker.OPTIONS.given(args),
+                           output_opts=results.OPTIONS.given(args))
 
 
 if __name__ == "__main__":

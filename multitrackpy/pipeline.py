@@ -14,12 +14,12 @@ from pathlib import Path
 
 import numpy as np
 
-from multitrackpy import corrections as corr, detection, methods, modelbuilder, naming, options, provenance, tracker
+from multitrackpy import (corrections as corr, detection, methods, modelbuilder, naming, objectmodel, options, pose,
+                          provenance, results, tracker)
 from multitrackpy.cameras import CameraRig
 from multitrackpy.objectmodel import ObjectModel
 from multitrackpy.observations import ObservationSource
 from multitrackpy.paths import decode_path, encode_path, move_path
-from multitrackpy.pose import get_default_pose_opts
 from multitrackpy.progress import message
 from multitrackpy.results import STATUS_MANUAL, TrackingResult
 from multitrackpy.sources import Sources
@@ -48,10 +48,19 @@ class OutputFiles:
                            naming.object_file(out, naming.LEDS), naming.tracking_file(out))
 
 
+def option_groups():
+    """The arguments of run() that are options of one of its components: name -> options.Group."""
+    groups = {'detection_opts': detection.OPTIONS, 'model_opts': objectmodel.OPTIONS, 'pose_opts': pose.OPTIONS,
+              'tracking_opts': tracker.OPTIONS, 'output_opts': results.OPTIONS}
+    for method in methods.available().values():
+        groups.update(method.option_groups)
+    return groups
+
+
 def run(calibration, videos, out, model=None, frame_offsets=None, time_files=None, time_base_file=None,
         interpolate=True, frames=None, n_cpu=1, detection_opts=None, pose_opts=None, tracking_opts=None,
         model_opts=None, model_frames=3000, output_opts=None, sensor_offsets=None, detections_dir=None,
-        method='new', legacy_opts=None, progress=True):
+        method='new', progress=True, **method_opts):
     """Tracks an LED head stage in synchronized (or timed) multi camera videos.
 
     calibration: calibcam calibration file (yml).
@@ -73,12 +82,16 @@ def run(calibration, videos, out, model=None, frame_offsets=None, time_files=Non
         the poses, e.g. because those are kept in a git repository. Default: same directory as the other files.
     method: 'new', or 'legacy' for the tracking as it was done with the MATLAB tool multitrack (see
         methods/legacy.py). The legacy method works on the images, so it reads every frame again and does not use
-        detections (apart from building an automatic model). legacy_opts: see methods.legacy.get_default_legacy_opts().
+        detections (apart from building an automatic model).
+    method_opts: options of single methods, e.g. legacy_opts (see methods.legacy.get_default_legacy_opts()).
     progress: False - no output; True - messages and plain frame counters; 'bar' - tqdm progress bars for the
         detection and for the poses.
 
     Paths may contain bbo.path_management placeholders. Returns a results.TrackingResult.
     """
+    unknown = [name for name in method_opts if name not in option_groups()]
+    if unknown:
+        raise TypeError(f"run() got unknown arguments: {', '.join(unknown)}")
     _warn_if_too_few_cores(n_cpu)
     method = methods.get(method)
     calibration = decode_path(calibration)
@@ -149,8 +162,8 @@ def run(calibration, videos, out, model=None, frame_offsets=None, time_files=Non
         'sensor_offsets': sensor_offsets.tolist(),
         'sensor_offsets_source': offset_source,
     }
-    method_opts = {'pose_opts': pose_opts, 'tracking_opts': tracking_opts, 'legacy_opts': legacy_opts}
-    result = method.track(recording, model_obj, fridxs, method_opts, n_cpu=n_cpu, progress=progress, meta=meta)
+    opts = {'pose_opts': pose_opts, 'tracking_opts': tracking_opts, **method_opts}
+    result = method.track(recording, model_obj, fridxs, opts, n_cpu=n_cpu, progress=progress, meta=meta)
     result.header = header
     _apply_corrections(result, corrected, files.poses, rig, recording.source, progress)
     result.save(files.poses, output_opts)
@@ -209,7 +222,7 @@ def replace_model(poses, model, out=None, use_old_poses=True, detections=None, c
                  "models do not fit to each other, tracking from scratch"))
 
     # Options of the existing result (possibly written by another version), with the changes
-    p_opts = options.merge(options.merge(get_default_pose_opts(), meta.get('pose_opts'), strict=False), pose_opts,
+    p_opts = options.merge(options.merge(pose.get_default_pose_opts(), meta.get('pose_opts'), strict=False), pose_opts,
                            name='pose options')
     t_opts = options.merge(options.merge(tracker.get_default_tracking_opts(), meta.get('tracking_opts'),
                                          strict=False), tracking_opts, name='tracking options')

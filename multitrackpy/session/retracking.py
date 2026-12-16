@@ -18,9 +18,11 @@ class Retracking:
 
     def problem(self):
         """Why the recording cannot be tracked again with other LEDs, as text; None if it can."""
-        session, meta = self.session, self.session.result.meta
-        if not methods.get(meta.get('method', 'new')).uses_blobs:
-            return f"it was tracked with the {meta['method']} method, which has no detections to reuse"
+        session, name = self.session, self.session.result.meta.get('method', 'new')
+        method = methods.available().get(name)
+        if method is None or not method.uses_blobs:
+            return f"it was tracked with the {name} method, which " + (
+                "is not known here" if method is None else "has no detections to reuse")
         if session.detections is None:
             return "the detections were not found"
         if CORRECTED in session.modified:

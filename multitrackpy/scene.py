@@ -1,45 +1,17 @@
-"""What can be shown of a result, as geometry in any of its coordinate systems. No drawing happens here: the 3d view
-draws what geometry() returns, the video views project it with the calibration first (base: camera_system).
-
-Things that can be shown (keys):
-
-    ('object', NAME)              the points of an object at a frame (LEDs with struts, an xy plane with a rectangle)
-    ('object_trajectory', NAME)   the paths of its points over a range of frames
-    ('system', NAME)              a coordinate system: three axes from its origin, x y z in red green blue
-    ('system_trajectory', NAME)   the path of its origin
-    ('cameras', 'positions')      camera centres with their viewing direction
-    ('cameras', 'fields_of_view') viewing pyramids
-
-geometry() returns a list of primitives, dicts with 'kind':
-
-    points     xyz (n, 3), labels (n)
-    segments   xyz (m, 2, 3), colors: None or (m) of 'x' / 'y' / 'z' (axes)
-    polyline   xyz (k, 3), fridx (k)      NaN rows are gaps
-    polygon    xyz (k, 3)                 a flat, filled area
-"""
-from dataclasses import dataclass
+"""The scene of a result: its cameras, objects and coordinate systems, and how these move. What can be shown of it, and
+how it looks, is in the files of things/; each thing has a key, e.g. ('object', 'leds') or ('system', 'world')."""
+import inspect
 
 import numpy as np
 
-from multitrackpy import kinds, plugins, transformations as tf
+from multitrackpy import kinds, plugins, things, transformations as tf
 from multitrackpy.naming import CAMERA_SYSTEM, LEDS, TRACKING_LEDS
 from multitrackpy.timing import find_frames
 
-OBJECT, OBJECT_TRAJECTORY, SYSTEM, SYSTEM_TRAJECTORY, CAMERAS = (
-    'object', 'object_trajectory', 'system', 'system_trajectory', 'cameras')
-POSITIONS, FIELDS_OF_VIEW = 'positions', 'fields_of_view'
+OBJECT, SYSTEM = 'object', 'system'  # in the keys of objects and coordinate systems
 
 
-@dataclass
-class Item:
-    key: tuple  # (what, name), see module docstring
-    label: str
-    group: str  # 'Objects', 'Coordinate systems', 'Cameras'
-    parent: tuple = None  # key of the row that this one is a child of (trajectories)
-    in_videos: bool = True  # can be projected into the videos
-
-
-def object_data(obj, struts=None):
+def object_data(obj):
     """What the scene needs of an object: from a markedobjects.MarkedObject (solved), an objectmodel.ObjectModel, or
     the dict of markedobjects.read_points (returned as it is)."""
     if isinstance(obj, dict):
@@ -139,14 +111,15 @@ class Scene:
         tr = self.transformation(system, base)
         return tr is not None and tr.dynamic
 
-    def _at(self, tr, fridx):
-        """(R (k, 3, 3), t (k, 3)) of a transformation at frames (k,), NaN where it has none."""
-        fridx = np.atleast_1d(fridx)
+    def pose(self, system, base, fridx):
+        """(R (k, 3, 3), t (k, 3)) of a coordinate system in `base` at frames (k,): x_base = R @ x_system + t. NaN where
+        there is none."""
+        tr, fridx = self.transformation(system, base), np.atleast_1d(fridx)
         R, t = np.full((len(fridx), 3, 3), np.nan), np.full((len(fridx), 3), np.nan)
-        if tr.dynamic:
+        if tr is not None and tr.dynamic:
             pos = find_frames(tr.fridx, fridx)
             R[pos >= 0], t[pos >= 0] = tr.R[pos[pos >= 0]], tr.t[pos[pos >= 0]]
-        else:
+        elif tr is not None:
             R[:], t[:] = tr.R, tr.t
         return R, t
 
@@ -162,43 +135,63 @@ class Scene:
         return out
 
     def points_in(self, name, base, fridx):
-        """Points (k, n_points, 3) of the object `name` at frames (k,) in `base`. None if base is not defined."""
+        """Points (k, n_points, 3) of the object `name` at frames (k,) in `base`, NaN where they have no position."""
         data = self.objects[name]
-        tr = self.transformation(data['coordinate_system'], base)
-        if tr is None:
-            return None
-        R, t = self._at(tr, fridx)
+        R, t = self.pose(data['coordinate_system'], base, fridx)
         return np.einsum('kij,kpj->kpi', R, self._object_points(data, fridx)) + t[:, None, :]
 
     # -----------------------------------------------------------------------------------------------------------------
+    # Things that can be shown. One that does not work must not keep the others from being drawn
+    @staticmethod
+    def _ask(key, question, default=None):
+        """question(thing, name), with the Thing and the name that a key stands for."""
+        what, name = key
+        thing = things.available().get(what)
+        return default if thing is None else plugins.call(f"Thing {what}", question, thing, name, default=default)
+
     def items(self):
-        """All things that can be shown, in the order of the scene list."""
-        out = []
-        for name, data in self.objects.items():
-            out.append(Item((OBJECT, name), name, 'Objects'))
-            out.append(Item((OBJECT_TRAJECTORY, name), 'trajectory', 'Objects', parent=(OBJECT, name)))
-        for system in self.all_systems():
-            out.append(Item((SYSTEM, system), system, 'Coordinate systems'))
-            if self.on_head(system):
-                out.append(Item((SYSTEM_TRAJECTORY, system), 'origin trajectory', 'Coordinate systems',
-                                parent=(SYSTEM, system)))
-        out.append(Item((CAMERAS, POSITIONS), 'positions', 'Cameras', in_videos=False))
-        out.append(Item((CAMERAS, FIELDS_OF_VIEW), 'fields of view', 'Cameras', in_videos=False))
-        return out
+        """All things that can be shown, things.Item: each is followed by its children."""
+        found = [item for what, thing in things.available().items()
+                 for item in plugins.call(f"Thing {what}", lambda: list(thing.items(self)), default=[])]
+        keys, children = {item.key for item in found}, {}
+        for item in found:
+            children.setdefault(item.parent if item.parent in keys else None, []).append(item)
+
+        def branches(parent):
+            for item in children.get(parent, ()):
+                yield item
+                yield from branches(item.key)
+        return list(branches(None))
 
     def available(self, key, base=CAMERA_SYSTEM):
         """Whether there is something to show for this key in this base system."""
-        what, name = key
-        if self.transformation(base, CAMERA_SYSTEM) is None:
-            return False
-        if what in (OBJECT, OBJECT_TRAJECTORY):
-            data = self.objects.get(name)
-            if data is None or self.transformation(data['coordinate_system'], base) is None:
-                return False
-            return what == OBJECT or data['dynamic'] or self.moves(data['coordinate_system'], base)
-        if what in (SYSTEM, SYSTEM_TRAJECTORY):
-            return self.transformation(name, base) is not None and (what == SYSTEM or self.moves(name, base))
-        return True
+        return self.transformation(base, CAMERA_SYSTEM) is not None and self._ask(
+            key, lambda thing, name: bool(thing.available(self, name, base)), False)
+
+    def still(self, key, base, window=None):
+        """Whether geometry() is the same at all frames."""
+        return self._ask(key, lambda thing, name: thing.still(self, name, base, window), False)
+
+    def color(self, key):
+        """See things.Thing.color."""
+        return self._ask(key, lambda thing, name: thing.color(self, name))
+
+    def geometry(self, key, base=CAMERA_SYSTEM, fridx=0, window=None, **options):
+        """What a thing looks like in the coordinate system `base` at frame fridx: a list of primitives, see things/. [] if
+        there is nothing to show (not defined, or no pose at this frame).
+
+        window: trajectories only: frames before and after fridx (None: the whole recording).
+        options: those that the geometry() of single things has, e.g. axis_length for coordinate systems. They are ignored
+        for the others.
+        """
+        if not self.available(key, base):
+            return []
+
+        def geometry(thing, name):
+            known = inspect.signature(thing.geometry).parameters if options else ()
+            own = {option: value for option, value in options.items() if option in known}
+            return things.checked(thing.geometry(self, name, base, fridx, window, **own))
+        return self._ask(key, geometry, [])
 
     def frame_range(self):
         """(first, last) frame of the result, or of the dynamic objects if there is none."""
@@ -206,8 +199,9 @@ class Scene:
         frames += [np.asarray(d['fridx']) for d in self.objects.values() if d['dynamic'] and len(d.get('fridx', []))]
         return (0, 0) if not frames else (int(min(f.min() for f in frames)), int(max(f.max() for f in frames)))
 
-    def _trajectory_frames(self, fridx, window, max_points, frames=None):
-        """Frames of a trajectory: all (window None) or those within +- window of fridx; at most max_points."""
+    def frames_around(self, fridx, window, max_points, frames=None):
+        """Frames of a trajectory: all (window None) or those within +- window of fridx; at most max_points. frames: to
+        choose from (default: those of the result)."""
         if frames is None:
             first, last = self.frame_range()
             frames = np.arange(first, last + 1)
@@ -223,91 +217,6 @@ class Scene:
             return float(np.linalg.norm(np.ptp(leds['points'], axis=0)))
         return 0.1 * float(np.linalg.norm(np.ptp(self.rig.centers, axis=0))) or 1.0
 
-    def geometry(self, key, base=CAMERA_SYSTEM, fridx=0, window=None, max_points=4000, axis_length=None,
-                 fov_distance=None):
-        """Primitives (see module docstring) of one thing in the coordinate system `base` at frame fridx.
-
-        window: trajectories only: frames before and after fridx (None: the whole recording).
-        max_points: trajectories are decimated to this number of positions.
-        axis_length: length of the axes of coordinate systems (default: size()).
-        fov_distance: length of the viewing pyramids (default: a bit further than what was tracked).
-        Returns [] if there is nothing to show (not defined, or no pose at this frame).
-        """
-        if not self.available(key, base):
-            return []
-        what, name = key
-        if what == OBJECT:
-            return self._object(name, base, fridx)
-        if what == OBJECT_TRAJECTORY:
-            data = self.objects[name]
-            own = np.asarray(data['fridx']) if data['dynamic'] else None
-            frames = self._trajectory_frames(fridx, window, max_points, own)
-            if len(frames) == 0:
-                return []
-            xyz = self.points_in(name, base, frames)
-            return [{'kind': 'polyline', 'xyz': xyz[:, i], 'fridx': frames, 'label': label}
-                    for i, label in enumerate(data['point_names']) if np.any(np.isfinite(xyz[:, i, 0]))]
-        if what == SYSTEM:
-            R, t = self._at(self.transformation(name, base), fridx)
-            if not np.all(np.isfinite(t[0])):
-                return []
-            length = self.size() if axis_length is None else axis_length
-            ends = t[0] + length * R[0].T  # rows: the axes of the system in base
-            return [{'kind': 'segments', 'xyz': np.stack((np.broadcast_to(t[0], (3, 3)), ends), axis=1),
-                     'colors': ['x', 'y', 'z']},
-                    {'kind': 'points', 'xyz': t[:1], 'labels': [name]}]
-        if what == SYSTEM_TRAJECTORY:
-            frames = self._trajectory_frames(fridx, window, max_points)
-            if len(frames) == 0:
-                return []
-            return [{'kind': 'polyline', 'xyz': self._at(self.transformation(name, base), frames)[1],
-                     'fridx': frames, 'label': name}]
-        return self._cameras(name, base, fridx, fov_distance)
-
-    def _object(self, name, base, fridx):
-        data = self.objects[name]
-        xyz = self.points_in(name, base, fridx)[0]
-        ok = np.all(np.isfinite(xyz), axis=1)
-        if not np.any(ok):
-            return []
-        out = [{'kind': 'points', 'xyz': xyz[ok], 'labels': [n for n, o in zip(data['point_names'], ok) if o]}]
-        if data.get('struts'):
-            pairs = [(a, b) for strut in data['struts'] for a, b in zip(strut[:-1], strut[1:]) if ok[a] and ok[b]]
-            if pairs:
-                out.append({'kind': 'segments', 'xyz': xyz[np.array(pairs)], 'colors': None})
-        corners = plugins.call(f"Kind {data['kind']}", kinds.of(data['kind']).polygon, xyz)
-        if corners is not None:
-            out.append({'kind': 'polygon', 'xyz': corners})
-        return out
-
-    def _cameras(self, name, base, fridx, fov_distance):
-        R, t = self._at(self.transformation(CAMERA_SYSTEM, base), fridx)
-        if not np.all(np.isfinite(t[0])):
-            return []
-
-        def to_base(x):
-            return x @ R[0].T + t[0]
-
-        rig = self.rig
-        centers = rig.centers
-        if name == POSITIONS:
-            length = 2 * self.size()
-            ends = centers + length * rig.R[:, 2, :]  # optical axes in camera_system
-            return [{'kind': 'points', 'xyz': to_base(centers), 'labels': [f'cam {i + 1}' for i in range(rig.n_cams)]},
-                    {'kind': 'segments', 'xyz': np.stack((to_base(centers), to_base(ends)), axis=1), 'colors': None}]
-        if self.image_sizes is None:
-            return []
-        if fov_distance is None:
-            fov_distance = 1.2 * self.camera_distance()
-        segments = []
-        for i_cam, (width, height) in enumerate(self.image_sizes):
-            corners = np.array([[0, 0], [width - 1, 0], [width - 1, height - 1], [0, height - 1]], dtype=float)
-            rays = rig.virtual_to_rays(i_cam, rig.pixels_to_virtual(i_cam, corners))
-            axis = rig.R[i_cam, 2]
-            far = centers[i_cam] + rays * (fov_distance / (rays @ axis))[:, None]  # a flat end, at the distance
-            segments += [(centers[i_cam], f) for f in far] + [(far[k], far[(k + 1) % 4]) for k in range(4)]
-        return [{'kind': 'segments', 'xyz': to_base(np.array(segments)), 'colors': None}]
-
     def camera_view(self, i_cam, base=CAMERA_SYSTEM, fridx=0, aspect=1.0, image_size=None):
         """How a 3d view has to look at the scene to show what camera i_cam sees, without its lens distortion. The
         whole image fits into the view, centred.
@@ -316,10 +225,7 @@ class Scene:
         optical axis. Returns a dict in the terms of VTK: position, focal_point (at the distance of what was tracked),
         up, view_angle (vertical, degrees), window_center (shift for an optical axis that is not in the middle of the
         image). None if camera_system has no pose in `base` at this frame."""
-        tr = self.transformation(CAMERA_SYSTEM, base)
-        if tr is None:
-            return None
-        R, t = self._at(tr, fridx)
+        R, t = self.pose(CAMERA_SYSTEM, base, fridx)
         if not np.all(np.isfinite(t[0])):
             return None
         rig = self.rig

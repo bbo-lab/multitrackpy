@@ -1,9 +1,9 @@
 """What is shown where (the state behind the scene list), and in which colours."""
+from numbers import Integral
+
 from PySide6 import QtCore
 
-from multitrackpy import scene as sc
 from multitrackpy.gui.tone import Tone
-from multitrackpy.naming import CAMERA_SYSTEM, LEDS
 
 VIEW_3D, VIEW_VIDEO = '3d', 'video'
 AXIS_COLORS = {'x': (230, 60, 60), 'y': (60, 190, 60), 'z': (70, 110, 240)}
@@ -24,13 +24,9 @@ class Display(QtCore.QObject):
         self.shown = {VIEW_3D: set(), VIEW_VIDEO: set()}
         self.window = None  # trajectories: frames before and after the current one (None: the whole recording)
         self._cache, self._version = {}, 0  # geometry that does not depend on the frame; counts the changes of the scene
-        for key in ((sc.OBJECT, LEDS), (sc.SYSTEM, CAMERA_SYSTEM), (sc.CAMERAS, sc.POSITIONS)):
-            self.shown[VIEW_3D].add(key)
-        self.shown[VIEW_VIDEO].add((sc.OBJECT, LEDS))
-        for name, data in scene.objects.items():
-            if name != LEDS:
-                self.shown[VIEW_3D].add((sc.OBJECT, name))
-                self.shown[VIEW_VIDEO].add((sc.OBJECT, name))
+        for item in scene.items():
+            for where in item.shown:
+                self.shown[where].add(item.key)
 
     def is_shown(self, key, where):
         return key in self.shown[where]
@@ -58,31 +54,15 @@ class Display(QtCore.QObject):
         self.changed.emit()
 
     def color(self, key):
-        what, name = key
-        if what in (sc.OBJECT, sc.OBJECT_TRAJECTORY) and name in self.scene.objects:
-            return _PALETTE[list(self.scene.objects).index(name) % len(_PALETTE)]
-        if what == sc.SYSTEM_TRAJECTORY:
-            return _PALETTE[(3 + self.scene.all_systems().index(name)) % len(_PALETTE)]
-        return _GREY
-
-    def _moves(self, key, base):
-        """Whether an object, coordinate system or the cameras may look different at another frame."""
-        what, name = key
-        if what == sc.OBJECT:
-            data = self.scene.objects.get(name)
-            return data is not None and (data['dynamic'] or self.scene.moves(data['coordinate_system'], base))
-        return self.scene.moves(name if what == sc.SYSTEM else CAMERA_SYSTEM, base)
+        color = self.scene.color(key)
+        return _GREY if color is None else _PALETTE[color % len(_PALETTE)] if isinstance(color, Integral) else tuple(color)
 
     def geometry(self, key, base, fridx):
-        """(primitives, stamp): scene.geometry with the settings of the display. Whole trajectories and what does
-        not move in `base` do not depend on the frame and are kept; the stamp changes when the primitives may have
+        """(primitives, stamp): scene.geometry with the settings of the display. What does not depend on the frame, such as
+        whole trajectories and what does not move in `base`, is kept; the stamp changes when the primitives may have
         changed."""
-        if key[0] in (sc.OBJECT_TRAJECTORY, sc.SYSTEM_TRAJECTORY):
-            still = self.window is None
-        else:
-            still = not self._moves(key, base)
-        if not still:
+        if not self.scene.still(key, base, self.window):
             return self.scene.geometry(key, base, fridx, window=self.window), (self._version, fridx)
         if (key, base) not in self._cache:
-            self._cache[(key, base)] = self.scene.geometry(key, base, fridx, window=None)
+            self._cache[(key, base)] = self.scene.geometry(key, base, fridx, window=self.window)
         return self._cache[(key, base)], (self._version, None)

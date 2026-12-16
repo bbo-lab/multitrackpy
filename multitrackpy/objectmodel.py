@@ -276,6 +276,9 @@ def get_default_model_opts():
     }
 
 
+OPTIONS = options.Group('object model options', 'model_', get_default_model_opts)
+
+
 def _registration_pass(point_sets, model, o):
     """Registers all point sets to the model.
 

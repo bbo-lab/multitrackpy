@@ -2,13 +2,6 @@ import argparse
 import logging
 
 from multitrackpy import methods, pipeline
-from multitrackpy.detection import get_default_detection_opts
-from multitrackpy.methods.legacy import get_default_legacy_opts
-from multitrackpy.objectmodel import get_default_model_opts
-from multitrackpy.options import add_arguments as _add_opts, from_arguments as _collect_opts
-from multitrackpy.pose import get_default_pose_opts
-from multitrackpy.results import get_default_output_opts
-from multitrackpy.tracker import get_default_tracking_opts
 
 
 def main():
@@ -25,7 +18,7 @@ def main():
     parser.add_argument('--detections_dir', default=None,
                         help="Directory for the (large, binary) detections file, if it should not be next to model "
                              "and poses, e.g. a project folder on a network drive while --out is in a git repository")
-    parser.add_argument('--method', choices=tuple(methods.METHODS), default='new',
+    parser.add_argument('--method', choices=tuple(methods.available()), default='new',
                         help="legacy: track as the MATLAB tool multitrack did (python detection v1, then image fit "
                              "with fminsearch from neighboring frames). Much slower, reads all frames again")
     parser.add_argument('--model', default=None, help="Object model file (default: build it automatically)")
@@ -51,13 +44,9 @@ def main():
     parser.add_argument('--progress', action='store_true',
                         help="Show tqdm progress bars (one for the detection, one for the poses) with rate and "
                              "remaining time, instead of a plain frame counter")
-    _add_opts(parser, 'detection options', 'det_', get_default_detection_opts())
-    _add_opts(parser, 'object model options', 'model_', get_default_model_opts())
-    _add_opts(parser, 'pose options', 'pose_', get_default_pose_opts())
-    _add_opts(parser, 'tracking options', 'track_', get_default_tracking_opts())
-    _add_opts(parser, 'output options (pose table)', 'out_', get_default_output_opts())
-    _add_opts(parser, 'legacy method options (--legacy_pydetect/_matlab/_reverse/_one_based_pixels 0 switch the '
-                      'respective part off)', 'legacy_', get_default_legacy_opts(), bool_as_int=True)
+    groups = pipeline.option_groups()
+    for group in groups.values():
+        group.add_to(parser)
     args = parser.parse_args()
 
     logging.basicConfig(level=logging.INFO if args.verbose else logging.WARNING, format='%(message)s')
@@ -67,13 +56,7 @@ def main():
                  time_files=args.time_files, time_base_file=args.time_base, interpolate=not args.no_interpolation,
                  frames=args.frames, n_cpu=args.n_cpu, model_frames=args.model_frames,
                  sensor_offsets=args.sensor_offsets, detections_dir=args.detections_dir, method=args.method,
-                 progress='bar' if args.progress else True,
-                 legacy_opts=_collect_opts(args, 'legacy_', get_default_legacy_opts()),
-                 output_opts=_collect_opts(args, 'out_', get_default_output_opts()),
-                 detection_opts=_collect_opts(args, 'det_', get_default_detection_opts()),
-                 model_opts=_collect_opts(args, 'model_', get_default_model_opts()),
-                 pose_opts=_collect_opts(args, 'pose_', get_default_pose_opts()),
-                 tracking_opts=_collect_opts(args, 'track_', get_default_tracking_opts()))
+                 progress='bar' if args.progress else True, **{name: group.given(args) for name, group in groups.items()})
 
 
 if __name__ == "__main__":

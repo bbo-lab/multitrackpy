@@ -27,7 +27,7 @@ import numpy as np
 import scipy.io
 
 from multitrackpy import naming
-from multitrackpy.methods.legacy import matrices_to_eas
+from multitrackpy.geometry import matrices_to_eas
 from multitrackpy.paths import decode_path
 from multitrackpy.results import TrackingResult
 

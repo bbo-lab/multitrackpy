@@ -52,6 +52,45 @@ def yaw_pitch_roll(R):
                                 np.arctan2(R[:, 2, 1], R[:, 2, 2])), axis=1))
 
 
+# Euler angles of the MATLAB tool multitrack (pitchrollyaw2rotmat_dg): ea = (pitch, roll, yaw) in rad, for the legacy
+# method and MTT files
+def ea_to_matrix(ea):
+    pitch, roll, yaw = ea
+    cr, sr, cp, sp, cy, sy = np.cos(roll), np.sin(roll), np.cos(pitch), np.sin(pitch), np.cos(yaw), np.sin(yaw)
+    B = np.array([[1, 0, 0], [0, cr, sr], [0, -sr, cr]])
+    C = np.array([[cp, 0, -sp], [0, 1, 0], [sp, 0, cp]])
+    D = np.array([[cy, sy, 0], [-sy, cy, 0], [0, 0, 1]])
+    return D @ C @ B
+
+
+def matrix_to_ea(A):
+    """The two Euler angle solutions of a rotation matrix, (2, 3) with rows (pitch, roll, yaw)."""
+    out = np.zeros((2, 3))
+    theta = np.arcsin(np.clip(A[2, 0], -1, 1))
+    for i, th in enumerate((theta, np.pi - theta)):
+        c = np.cos(th)
+        out[i] = (th, np.arctan2(-A[2, 1] / c, A[2, 2] / c), np.arctan2(-A[1, 0] / c, A[0, 0] / c))
+    return out
+
+
+def eas_to_matrices(ea):
+    R = np.full((len(ea), 3, 3), np.nan)
+    for i in np.flatnonzero(np.all(np.isfinite(ea), axis=1)):
+        R[i] = ea_to_matrix(ea[i])
+    return R
+
+
+def matrices_to_eas(R):
+    """Euler angles for a sequence of rotations: of the two solutions, the one closer to the frame before (as
+    multitrack.import.pytracking)."""
+    ea = np.full((len(R), 3), np.nan)
+    prev = np.zeros(3)
+    for i in np.flatnonzero(np.all(np.isfinite(R), axis=(1, 2))):
+        a = matrix_to_ea(R[i])
+        ea[i] = prev = a[np.argmin(np.sum(np.abs(a - prev), axis=1))]
+    return ea
+
+
 def rigid_transforms(R, t):
     """Poses (n, 3, 3), (n, 3) (or a single one) as bbo.geometry.RigidTransform; NaN poses stay NaN."""
     R, t = np.asarray(R, dtype=float), np.asarray(t, dtype=float)

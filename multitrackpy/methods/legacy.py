@@ -29,7 +29,8 @@ import numpy as np
 from scipy import ndimage, optimize
 
 from multitrackpy import detection, options, parallel
-from multitrackpy.methods.base import TrackingMethod
+from multitrackpy.geometry import ea_to_matrix, eas_to_matrices, matrices_to_eas, matrix_to_ea
+from multitrackpy.methods import TrackingMethod
 from multitrackpy.progress import Progress
 from multitrackpy.results import STATUS_FAILED, STATUS_OK, TrackingResult
 from multitrackpy.v1 import pointcloud
@@ -69,44 +70,8 @@ def get_default_legacy_opts():
     }
 
 
-# ---------------------------------------------------------------------------------------------------------------------
-# Euler angles of the MATLAB tool (pitchrollyaw2rotmat_dg): ea = (pitch, roll, yaw), X_world = R @ x_model + T
-# ---------------------------------------------------------------------------------------------------------------------
-def ea_to_matrix(ea):
-    pitch, roll, yaw = ea
-    cr, sr, cp, sp, cy, sy = np.cos(roll), np.sin(roll), np.cos(pitch), np.sin(pitch), np.cos(yaw), np.sin(yaw)
-    B = np.array([[1, 0, 0], [0, cr, sr], [0, -sr, cr]])
-    C = np.array([[cp, 0, -sp], [0, 1, 0], [sp, 0, cp]])
-    D = np.array([[cy, sy, 0], [-sy, cy, 0], [0, 0, 1]])
-    return D @ C @ B
-
-
-def matrix_to_ea(A):
-    """The two Euler angle solutions of a rotation matrix, (2, 3) with rows (pitch, roll, yaw)."""
-    out = np.zeros((2, 3))
-    theta = np.arcsin(np.clip(A[2, 0], -1, 1))
-    for i, th in enumerate((theta, np.pi - theta)):
-        c = np.cos(th)
-        out[i] = (th, np.arctan2(-A[2, 1] / c, A[2, 2] / c), np.arctan2(-A[1, 0] / c, A[0, 0] / c))
-    return out
-
-
-def eas_to_matrices(ea):
-    R = np.full((len(ea), 3, 3), np.nan)
-    for i in np.flatnonzero(np.all(np.isfinite(ea), axis=1)):
-        R[i] = ea_to_matrix(ea[i])
-    return R
-
-
-def matrices_to_eas(R):
-    """Euler angles for a sequence of rotations: of the two solutions, the one closer to the frame before (as
-    multitrack.import.pytracking)."""
-    ea = np.full((len(R), 3), np.nan)
-    prev = np.zeros(3)
-    for i in np.flatnonzero(np.all(np.isfinite(R), axis=(1, 2))):
-        a = matrix_to_ea(R[i])
-        ea[i] = prev = a[np.argmin(np.sum(np.abs(a - prev), axis=1))]
-    return ea
+OPTIONS = options.Group('legacy method options (--legacy_pydetect/_matlab/_reverse/_one_based_pixels 0 switch the '
+                        'respective part off)', 'legacy_', get_default_legacy_opts, bool_as_int=True)
 
 
 # ---------------------------------------------------------------------------------------------------------------------
@@ -582,7 +547,7 @@ class LegacyMethod(TrackingMethod):
     name = 'legacy'
     description = "As the MATLAB tool multitrack: python detection v1, then image fit from neighboring frames"
     uses_blobs = False
-    option_groups = {'legacy_opts': get_default_legacy_opts}
+    option_groups = {'legacy_opts': OPTIONS}
 
     def track(self, recording, model, fridxs, opts=None, n_cpu=1, progress=True, meta=None, init=None):
         o = options.merge(get_default_legacy_opts(), (opts or {}).get('legacy_opts'), name='legacy options')

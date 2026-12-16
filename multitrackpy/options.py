@@ -1,9 +1,12 @@
 """Option dictionaries: every component has a get_default_..._opts() with all its options and their defaults.
 
 Callers pass only what they want to change. `merge` is the one place where changes are applied to defaults, and it
-rejects names that the component does not have (a misspelled option would otherwise silently do nothing).
+rejects names that the component does not have (a misspelled option would otherwise silently do nothing). The Group of a
+component, OPTIONS, says how its options are given on the command line.
 """
 import logging
+from dataclasses import dataclass
+from typing import Callable
 
 logger = logging.getLogger(__name__)
 
@@ -27,22 +30,27 @@ def merge(defaults, *changes, name='options', strict=True):
     return out
 
 
-def add_arguments(parser, title, prefix, defaults, bool_as_int=False):
-    """Adds one command line argument --<prefix><name> per option to an argparse parser, in a group of its own.
+@dataclass(frozen=True)
+class Group:
+    """The options of a component as command line arguments --<prefix><name>."""
+    title: str  # heading in the help
+    prefix: str
+    get_defaults: Callable  # the get_default_..._opts() of the component
+    bool_as_int: bool = False  # switches take 0 or 1 (for options that are on by default); otherwise they are flags
 
-    bool_as_int: switches take 0 or 1 (for options that are on by default); otherwise they are flags.
-    """
-    group = parser.add_argument_group(title)
-    for key, value in defaults.items():
-        if isinstance(value, bool) and bool_as_int:
-            group.add_argument(f'--{prefix}{key}', type=lambda s: bool(int(s)), default=None, metavar=str(int(value)))
-        elif isinstance(value, bool):
-            group.add_argument(f'--{prefix}{key}', action='store_true', default=None)
-        else:
-            group.add_argument(f'--{prefix}{key}', type=type(value), default=None, metavar=str(value))
+    def add_to(self, parser, title=None):
+        """Adds the arguments to an argparse parser, in a group of their own."""
+        group = parser.add_argument_group(title or self.title)
+        for key, value in self.get_defaults().items():
+            if isinstance(value, bool) and self.bool_as_int:
+                how = {'type': lambda s: bool(int(s)), 'metavar': str(int(value))}
+            elif isinstance(value, bool):
+                how = {'action': 'store_true'}
+            else:
+                how = {'type': type(value), 'metavar': str(value)}
+            group.add_argument(f'--{self.prefix}{key}', default=None, **how)
 
-
-def from_arguments(args, prefix, defaults):
-    """The options that were given on the command line (see add_arguments), or None if there were none."""
-    opts = {key: getattr(args, prefix + key) for key in defaults if getattr(args, prefix + key) is not None}
-    return opts or None
+    def given(self, args):
+        """The options that were given on the command line, or None if there were none."""
+        values = {key: getattr(args, self.prefix + key) for key in self.get_defaults()}
+        return {key: value for key, value in values.items() if value is not None} or None

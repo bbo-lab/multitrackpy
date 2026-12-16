@@ -2,10 +2,11 @@
 import numpy as np
 from PySide6 import QtCore, QtWidgets
 
+from multitrackpy import things
 from multitrackpy.gui.display import AXIS_COLORS, VIEW_3D
 from multitrackpy.gui.docks import View
 from multitrackpy.gui.widgets import tool_bar
-from multitrackpy.scene import CAMERAS, OBJECT
+from multitrackpy.scene import OBJECT
 
 switched_off = False  # see app.py: --no-3d
 
@@ -251,16 +252,15 @@ class View3D(View):
             self._usual_lens()
             self.plotter.view_isometric(render=False)
             self.plotter.camera.is_set = True  # else PyVista shows everything again with the next rendering
-            self.plotter.reset_camera(bounds=self._content_bounds(wanted), render=False)
+            self.plotter.reset_camera(bounds=self._content_bounds(), render=False)
             self._first = False
         self.plotter.render()
 
-    @staticmethod
-    def _content_bounds(wanted):
-        """Bounds of what is drawn apart from the cameras, which are far away and would make the rest tiny. None
-        (everything) if there is nothing else."""
-        xyz = [np.asarray(prim['xyz'], dtype=float).reshape(-1, 3) for name, (prim, _, _) in wanted.items()
-               if not name.startswith(CAMERAS + '/')]
+    def _content_bounds(self):
+        """Bounds of what is drawn apart from things that are far away, like the cameras: they would make the rest tiny.
+        None (everything) if there is nothing else."""
+        far = {name for name, thing in things.available().items() if thing.FAR}
+        xyz = [np.asarray(prim['xyz'], dtype=float).reshape(-1, 3) for (what, _), prim in self._shown if what not in far]
         xyz = np.concatenate(xyz) if xyz else np.zeros((0, 3))
         xyz = xyz[np.all(np.isfinite(xyz), axis=1)]
         if len(xyz) == 0 or not np.any(np.ptp(xyz, axis=0) > 0):
