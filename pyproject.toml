@@ -26,7 +26,7 @@ dependencies = [
     "bbo-calibcamlib>=0.6.0",
     "bbo-svidreader",
     "bbo-ccvtools",
-    "bbo-bbo>=0.10.0",
+    "bbo-bbo>=0.10.1",
 ]
 
 [project.optional-dependencies]

@@ -326,7 +326,7 @@ All object and transformation files, and their tables, start with a comment head
 
 ```
 # generator: multitrackpy
-# generator_version: 3.0.0
+# generator_version: 4.0.0
 # generator_commit: 22e3466               (if run from a git checkout; "+modified": uncommitted changes)
 # dep-file_calibration: {storage}/.../multicam_calibration.yml
 # dep-hash_calibration: 2356bdfe...       (sha256 of the file)
@@ -357,7 +357,7 @@ place is also accepted next to the result, under the same name, if it has the re
 that was moved can be copied along. `check_header` raises `bbo.header.MissingDependencyError` for a file that is
 not found, and another `DependencyError` for one that has changed. With `check_header(file, missing='warn')` files that
 are not found, e.g. detections that were not copied along, only give a warning, and all others are still checked (bbo
-versions after 0.10.0).
+0.10.1 or newer).
 
 To read the pose table with other tools, skip the comment lines: `pandas.read_csv(file, sep='\t', comment='#')`,
 `numpy.loadtxt(file, skiprows=..., delimiter='\t')`, in MATLAB
