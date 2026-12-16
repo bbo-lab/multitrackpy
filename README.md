@@ -108,7 +108,8 @@ multitrackpy-gui PREFIX_transformation_tracking_leds_to_camera_system.yml
 ```
 
 (or `python -m multitrackpy.gui RESULT`; any file of the result can be given) opens the result with one view per
-video and a 3d view. Views can be dragged to another place or out of the window, by their title. "Views > Tile docked
+video and a 3d view. The menu "Views" has an entry for each that shows and hides it (as does closing it); videos that are
+hidden are not read. Views can be dragged to another place or out of the window, by their title. "Views > Tile docked
 views" arranges those inside the window in a grid, "Redock and tile all views" also brings the others back. The program
 starts with the standard arrangement, unless "Views > Remember window arrangement" is checked. The scene list on the left says what is shown in the 3d views and projected into the videos: objects (the LEDs, marked objects),
 their trajectories, coordinate systems and the cameras.
@@ -158,7 +159,15 @@ in the object file as `rectangle` (`corners`, `width`, `height`, `max_distance`)
 "..." next to it removes an object (its files are deleted with the next save) or **imports** one from another
 recording, e.g. the xy plane of the same calibration, or the anatomy of the same animal and head stage. The positions
 of its points are taken over, not its clicks, which belong to the frames of the other recording; clicks made here
-replace them. Objects in `camera_system` need the same calibration, those in `tracking_leds` LEDs that fit.
+replace them. Objects in `camera_system` need the same calibration, those in `tracking_leds` LEDs that fit. If the LEDs
+are not exactly the same (they are not if both recordings found theirs independently), their differences after a rigid
+alignment are shown, and there are two ways:
+
+- **Import aligned**: the points are moved by the alignment, the poses stay as they are.
+- **Track again**: the LEDs of the other recording replace those here, and the points are taken over as they are. The
+  poses are converted to the new LEDs and refined with the detections, as by `replace_model` (see below). This needs the
+  detections, and corrections have to be saved before. Objects imported earlier are converted. Like any other change, it
+  can be undone, and files are only written with the next save.
 
 Ctrl+Z takes a step back, Ctrl+Shift+Z makes it again, Ctrl+S writes `PREFIX_object_NAME.yml` (with the clicks in `_marks.csv`) and the
 transformations `PREFIX_transformation_camera_system_to_world.yml` / `..._tracking_leds_to_anat.yml`. From

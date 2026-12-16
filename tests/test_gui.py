@@ -385,21 +385,41 @@ def test_main_window(screenshots=None):
         app.processEvents()
         assert not any(dock.isFloating() for dock in window.views.docks) and len(window.views.docks) == 6
         shot('3_follow')
-        # Closing single views, and going on with the others
-        n_3d = len(window.views_3d)
-        window.add_3d_view()
-        app.processEvents()
-        for widget in [window.video_views[0]] + window.views_3d[-1:]:
-            window.views.dock_of(widget).close()
-        for _ in range(3):
-            app.processEvents()
-        assert len(window.video_views) == 4 and len(window.views_3d) == n_3d
-        window.set_frame(62)
-        display.set_shown((sc.SYSTEM, 'world'), 'video', False)
-        assert all(v.fridx == 62 for v in window.video_views + window.views_3d)
         assert window.open(main)
         app.processEvents()
+        app.sendPostedEvents(None, QtCore.QEvent.DeferredDelete)
         assert len(window.video_views) == 4 and len(window.views.docks) == 5
+
+        # The menu has an entry per view, which shows and hides it
+        def entries():
+            actions = window.views_menu.actions()
+            return actions[:actions.index(window._after_views)]
+
+        assert [a.text()[:8] for a in entries()] == ['Camera 1', 'Camera 2', 'Camera 3', 'Camera 4', '3d']
+        assert all(a.isCheckable() and a.isChecked() for a in entries())
+        window.set_frame(61)
+        first, docks = window.video_views[0], window.views.docks
+        window.views.tile()
+        app.processEvents()
+        places = [dock.geometry() for dock in docks]
+        docks[0].close()  # with the button in its title
+        entries()[4].trigger()
+        app.processEvents()
+        assert [a.isChecked() for a in entries()] == [False, True, True, True, False] and docks[4].isHidden()
+        window.views.tile()
+        window.set_frame(62)
+        display = window.display
+        display.set_shown((sc.SYSTEM, 'world'), 'video', False)
+        assert [v.fridx for v in window.video_views] == [61, 62, 62, 62] and docks[0].isHidden()
+        assert all(v.fridx == 61 for v in window.views_3d)
+        for k in (0, 4):
+            entries()[k].trigger()
+        wait(50)
+        assert all(a.isChecked() for a in entries()) and window.video_views[0] is first  # the same view as before
+        assert all(v.fridx == 62 for v in window.video_views + window.views_3d)
+        window.views.tile()
+        app.processEvents()
+        assert [dock.geometry() for dock in docks] == places
         window.close()
         app.processEvents()
 
@@ -906,6 +926,158 @@ def test_removing_redo_and_importing():
         assert 'another calibration' in error(session.import_object, Path(tmp) / 'a_object_xyplane.yml', 'x')
 
 
+def test_importing_with_other_leds(screenshots=None):
+    """An anatomy of a recording with slightly other LEDs: aligned, or by tracking again with these LEDs."""
+    if not HAVE_GUI:
+        return
+    import warnings
+    from bbo import header as bbo_header
+    from multitrackpy import results, tracker
+    from multitrackpy.gui import marking as marking_module, retracking
+    from multitrackpy.gui.mainwindow import MainWindow
+    from multitrackpy.gui.session import CORRECTED, RETRACKED, Session
+    app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+    turn, shift = Rotation.from_euler('zyx', [4, -3, 5], degrees=True).as_matrix(), np.array([0.1, -0.2, 0.05])
+    noise = np.random.default_rng(1).normal(scale=0.01, size=MODEL.shape)
+    with tempfile.TemporaryDirectory() as tmp, tempfile.TemporaryDirectory() as tmp2:
+        # The other recording: its LEDs were found independently, so they differ a little, also in coordinate system
+        theirs, rig, _ = write_result(tmp)
+        there = results.TrackingResult.load(theirs)
+        there.R, there.t = there.R @ turn.T, there.t - there.R @ turn.T @ shift
+        there.model = objectmodel.ObjectModel((MODEL + noise) @ turn.T + shift, unit='cm')
+        there.meta['leds'] = None
+        there.save(theirs)
+        anatomy = mo.MarkedObject.load(Path(tmp) / 'a_object_anatomy.yml')
+        anatomy.save(theirs, rig, there)
+        ours, _, true = write_result(tmp2, objects=False)
+        before = {f.name: f.read_bytes() for f in Path(tmp2).iterdir()}
+
+        # How the LEDs differ
+        comparison = mo.compare_leds(Path(tmp) / 'a_object_anatomy.yml', true)
+        text = '\n'.join(comparison.lines('other recording', 'recording here'))
+        assert not comparison.identical and len(comparison.pairs) == 8 and 0.003 < comparison.distance.max() < 0.05
+        assert '8 in common' in text and 'mean 0.0' in text and 'Only in' not in text and 'rotation by 7' in text, text
+        fewer = objectmodel.ObjectModel(MODEL[1:], unit='cm')
+        assert 'Only in the old model: led0' in tracker.compare_models(true.model, fewer).lines()
+        assert tracker.compare_models(true.model, true.model).identical
+        assert not tracker.compare_models(true.model, objectmodel.ObjectModel(MODEL * 2)).fits
+        assert mo.compare_leds(Path(tmp) / 'a_object_xyplane.yml', true) is None
+
+        window = MainWindow()
+        window.show()
+        assert window.open(ours)
+        session, marking = window.session, window.marking
+        window.set_frame(40)
+        question = retracking.ImportQuestion('anatomy', comparison, session.retracking_problem(), marking)
+        assert question.retrack.isEnabled() and '8 in common' in question.informativeText()
+        if screenshots is not None:
+            question.show()
+            app.processEvents()
+            question.grab().save(str(Path(screenshots) / "10_import.png"))
+        question.close()
+        questions, answers = [], [None, retracking.ALIGN]
+        marking._ask_import = lambda name, leds: (questions.append(name), answers.pop(0))[1]
+        file = Path(tmp) / 'a_object_anatomy.yml'
+        assert not marking.import_object(file) and not session.objects and not session.modified  # cancelled
+
+        def nose():
+            return session.scene.points_in('anatomy', 'camera_system', 40)[0, 2]
+
+        expected = true.R[40] @ [1.6, 0.0, 1.9] + true.t[40]
+        assert marking.import_object(file) and np.allclose(nose(), expected, atol=0.06)
+        assert questions == ['anatomy'] * 2 and np.array_equal(session.result.model.space_coords, MODEL)
+        aligned = session.objects['anatomy'].given['points']['nose']
+
+        # A second object keeps the first one, which is only known by its position: it has to follow the LEDs
+        answers = [retracking.RETRACK, retracking.RETRACK]
+        session.reject(50)
+        assert 'not saved' in session.retracking_problem()
+        session.undo()
+        session.modified.discard(CORRECTED)
+        original = marking_module.track_again
+        marking_module.track_again = lambda *args: False  # cancelled
+        assert not marking.import_object(file, 'again') and 'cancelled' in marking.info.text()
+        marking_module.track_again = original
+        old, summary = session.result, window.session.result.summary()
+        assert marking.import_object(file, 'again'), marking.info.text()
+        new = session.result
+        assert new is not old and np.allclose(new.model.space_coords, there.model.space_coords, atol=1e-6)
+        assert np.allclose(session.objects['again'].given['points']['nose'],
+                           mo.read_points(file)['points'][2], atol=1e-6)  # as it is
+        assert np.allclose(nose(), expected, atol=0.06) and not np.allclose(
+            session.objects['anatomy'].given['points']['nose'], aligned, atol=0.05)
+        assert np.count_nonzero(np.isfinite(new.t[:, 0])) >= 119 and np.array_equal(new.fridx, old.fridx)
+        assert {f.name: f.read_bytes() for f in Path(tmp2).iterdir()} == before  # nothing is written yet
+        shown = [np.stack(i.getData(), axis=1) for i in window.video_views[1].overlay.items()
+                 if type(i).__name__ == 'ScatterPlotItem']
+        leds = rig.project_pixels(new.model.space_coords @ new.R[40].T + new.t[40])[1]
+        assert any(xy.shape == leds.shape and np.allclose(xy, leds, atol=1e-3) for xy in shown)
+        # Undo and redo: first the object, then the tracking
+        assert session.undo() == 'again'
+        window.undo()
+        assert session.result is old and session.objects['anatomy'].given['points']['nose'] == aligned
+        assert old.summary() == summary and np.allclose(nose(), expected, atol=0.06)
+        window.undo(redo=True)
+        assert session.result is new and session.redo() == 'again' and RETRACKED in [s[0] for s in session._undo]
+        # Saved: the files belong together, and give the same again
+        assert window.save() and not session.modified
+        with warnings.catch_warnings():
+            warnings.simplefilter('ignore', bbo_header.GeneratorMismatchWarning)
+            for name in ('a_object_leds.yml', ours.name, 'a_object_anatomy.yml', 'a_object_again.yml'):
+                assert bbo_header.check_header(Path(tmp2) / name, recursive=True), name
+        assert not (Path(tmp2) / 'a_corrections.csv').exists()
+        again = Session(ours)
+        assert again.detections is not None and again.result.meta['calibration'] == './calibration.yml'
+        assert again.result.meta['model_replaced']['old_poses_used'] and not again.missing[4:]
+        assert np.allclose(again.result.t[40], new.t[40], atol=1e-3)
+        assert np.allclose(again.objects['anatomy'].solution['points'], session.objects['anatomy'].solution['points'],
+                           atol=1e-3)
+        # The same LEDs now: no question any more
+        assert marking.import_object(file, 'third') and not answers[1:] and len(questions) == 4
+        # LEDs with other names, in another order, and one less: everything that shows them follows
+        fewer = objectmodel.ObjectModel(MODEL[[5, 2, 7, 1, 0, 3, 6]], led_names=[f'new{i}' for i in range(7)], unit='cm')
+        fewer.save(Path(tmp) / 'fewer.yml')
+        session.save()
+        assert retracking.track_again(session, Path(tmp) / 'fewer.yml')
+        window._on_retracked()
+        assert [r[0] for r in session.led_table(40)] == fewer.led_names == [
+            window.correcting.leds.topLevelItem(k).text(0) for k in range(7)]
+        window.set_frame(41)
+        window.set_frame(40)
+        assert np.allclose(nose(), expected, atol=0.06)
+        window.undo()
+        assert session.result is new and window.correcting.leds.topLevelItemCount() == 8
+        session.save()
+        # Not while "Track around" is running
+        answers = [retracking.RETRACK]
+        window.marking.poses_busy = lambda: True
+        session.result.model.space_coords[0] += 0.01
+        assert not marking.import_object(file, 'fourth') and 'Track around' in marking.info.text()
+        session.result.model.space_coords[0] -= 0.01
+        # What goes wrong is said, and changes nothing
+        command = [sys.executable, '-c', "import sys; print('Solving poses: 5/10 frames', flush=True); sys.exit('broken')"]
+        session.retracking_command = lambda *args: command
+        try:
+            retracking.track_again(session, file)
+            raise AssertionError("no error")
+        except ValueError as e:
+            assert str(e) == 'broken' and session.result is new
+        # Cancelling ends the process
+        command[2] = "import time; print('Solving poses: 5/10 frames', flush=True); time.sleep(60)"
+        dialogs = []
+
+        def cancel():
+            dialogs.append(app.activeModalWidget())
+            dialogs[0].reject()
+
+        QtCore.QTimer.singleShot(1500, cancel)
+        assert not retracking.track_again(session, file)
+        assert dialogs[0].label.text() == "Solving poses: 5 of 10" and dialogs[0].process._process.poll() is not None
+        session.modified.clear()
+        window.close()
+        app.processEvents()
+
+
 def test_tools_in_the_window(screenshots=None):
     """Dragging clicks, lens, scene list, remembered settings, and picking in the 3d view."""
     if not HAVE_GUI:
@@ -1057,10 +1229,10 @@ def test_tools_in_the_window(screenshots=None):
         def arrangement(window):
             docks = window.views.docks
             below = docks[0].x() == docks[2].x() and docks[0].y() > docks[2].y()
-            return below, [dock.isFloating() for dock in docks]
+            return below, [dock.isFloating() for dock in docks], [dock.isHidden() for dock in docks]
 
-        assert arrangement(window) == (True, [False, True, False, False])
-        n_views = len(docks)
+        arranged = (True, [False, True, False, False, False], [False, False, False, True, False])
+        assert arrangement(window) == arranged
         window.close()
         app.processEvents()
         settings.sync()
@@ -1069,14 +1241,13 @@ def test_tools_in_the_window(screenshots=None):
         assert window.lens_action.isChecked() and window._recent() == [str(main)]
         assert window.open(window._recent()[0])
         app.processEvents()
-        assert [v.i_cam for v in window.video_views] == [0, 1, 2] and len(window.views.docks) == n_views == 4
-        assert arrangement(window) == (True, [False, True, False, False])
+        assert [v.i_cam for v in window.video_views] == [0, 1, 2, 3] and arrangement(window) == arranged
         assert window.video_views[0].lens_on
         # Not chosen: kept for the next result, but the program starts with the standard arrangement
         window.remember_action.setChecked(False)
         assert window.open(main)
         app.processEvents()
-        assert arrangement(window) == (True, [False, True, False, False])
+        assert arrangement(window) == arranged
         window.close()
         app.processEvents()
         window.settings.sync()

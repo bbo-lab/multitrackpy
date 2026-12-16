@@ -5,7 +5,9 @@ from PySide6 import QtCore, QtWidgets
 
 from multitrackpy import markedobjects as mo, scene as sc
 from multitrackpy.gui.display import VIEW_3D, VIEW_VIDEO
+from multitrackpy.gui.retracking import RETRACK, ImportQuestion, track_again
 from multitrackpy.naming import ANAT, CAMERA_SYSTEM, TRACKING_LEDS, WORLD, object_name
+from multitrackpy.paths import decode_path
 from multitrackpy.transformations import PITCH_CUSTOM, PITCH_OFFSETS
 
 KINDS = {  # kind -> (text, default name, coordinate system and time if the kind fixes them)
@@ -140,11 +142,13 @@ class NewObjectDialog(QtWidgets.QDialog):
 
 class MarkingPanel(QtWidgets.QWidget):
     changed = QtCore.Signal()  # objects, points or clicks changed
+    retracked = QtCore.Signal()  # all poses and the LEDs changed
     selectionChanged = QtCore.Signal()  # another object or point is the one that is marked, or the tool was switched
 
     def __init__(self, session, display, parent=None):
         super().__init__(parent)
         self.session, self.display = session, display
+        self.poses_busy = lambda: False  # whether poses are being changed in the background: set by the window
         self.objects = QtWidgets.QComboBox()
         self.objects.setToolTip("The object that is marked")
         new = QtWidgets.QToolButton(text="New...")
@@ -307,14 +311,34 @@ class MarkingPanel(QtWidgets.QWidget):
             self.import_object(file, name.strip() or None)
 
     def import_object(self, file, name=None):
-        """Returns whether that worked; the panel says why not."""
+        """Imports an object. If it belongs to other LEDs, the user is asked whether to align it or to track again with
+        these LEDs. Returns whether it was imported; the panel says why not."""
         try:
+            obj, leds = self.session.check_import(file, name)
+            if leds is not None and not leds.identical:
+                how = self._ask_import(obj.name, leds)
+                if how is None:
+                    return False
+                if how == RETRACK:
+                    problem = self._retracking_problem()  # again: "Track around" may have ended meanwhile
+                    if problem is not None:
+                        raise ValueError(problem)
+                    if not track_again(self.session, mo.leds_next_to(decode_path(file)), self):
+                        self.info.setText("Not imported: tracking was cancelled, nothing has changed")
+                        return False
+                    self.retracked.emit()
             obj = self.session.import_object(file, name)
         except (ValueError, OSError, KeyError) as e:
             self.info.setText(f"Not imported: {e}")
             return False
         self.object_created(obj, mark=False)
         return True
+
+    def _ask_import(self, name, leds):
+        return ImportQuestion(name, leds, self._retracking_problem(), self).ask()
+
+    def _retracking_problem(self):
+        return "poses are being changed by \"Track around\"" if self.poses_busy() else self.session.retracking_problem()
 
     def remove_object(self, ask=True):
         name = self.current_object()

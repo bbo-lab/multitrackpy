@@ -76,20 +76,10 @@ class Dock(QtWidgets.QDockWidget):
         self.show()
 
 
-class ViewDock(Dock):
-    """The dock of a view. Closing it closes the view for good (a new one comes from the menu)."""
-
-    def closeEvent(self, event):
-        region = self.parent()
-        if isinstance(region, ViewRegion) and self in region.docks:
-            region.docks.remove(self)
-            self.widget().close()
-            region.removeDockWidget(self)  # it is deleted later: until then, saveState and restoreState must not find it
-            self.setObjectName('')
-        super().closeEvent(event)
-
-
 class ViewRegion(QtWidgets.QMainWindow):
+    """Closing the dock of a view hides it; dock.toggleViewAction() is an entry for a menu that shows it again, where it
+    was."""
+
     def __init__(self, parent=None):
         super().__init__(parent)
         self.setWindowFlags(QtCore.Qt.Widget)
@@ -101,9 +91,8 @@ class ViewRegion(QtWidgets.QMainWindow):
         names = {dock.objectName() for dock in self.docks}
         if name is None or name in names:
             name = next(f'view{i}' for i in range(len(names) + 1) if f'view{i}' not in names)
-        dock = ViewDock(title, self)
+        dock = Dock(title, self)
         dock.setObjectName(name)
-        dock.setAttribute(QtCore.Qt.WA_DeleteOnClose)
         dock.setWidget(widget)
         self.addDockWidget(LEFT, dock)
         self.docks.append(dock)
@@ -113,14 +102,24 @@ class ViewRegion(QtWidgets.QMainWindow):
     def dock_of(self, widget):
         return next(dock for dock in self.docks if dock.widget() is widget)
 
+    def is_hidden(self, widget):
+        """Whether a view was closed. (Not whether it can be seen: it may be behind others.)"""
+        return self.dock_of(widget).isHidden()
+
     def close_all(self):
-        for dock in list(self.docks):
-            dock.close()
+        """Closes all views for good."""
+        docks, self.docks = self.docks, []
+        for dock in docks:
+            dock.widget().close()
+            dock.hide()
+            self.removeDockWidget(dock)  # it is deleted later: until then, saveState and restoreState must not find it
+            dock.setObjectName('')
+            dock.deleteLater()
 
     def tile(self, redock=False):
-        """The views in a grid, in the order in which they were opened. redock: those outside of the window come back;
-        else, they stay where they are."""
-        docks = [dock for dock in self.docks if redock or not dock.isFloating()]
+        """The views in a grid, in the order in which they were opened, without those that are hidden. redock: those
+        outside of the window come back; else, they stay where they are."""
+        docks = [dock for dock in self.docks if not dock.isHidden() and (redock or not dock.isFloating())]
         if not docks:
             return
         for dock in docks:

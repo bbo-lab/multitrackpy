@@ -137,7 +137,7 @@ class VideoView(QtWidgets.QWidget):
         display.changed.connect(self.update_overlays)
 
     def closeEvent(self, event):
-        """Also called when the dock is closed."""
+        """When the result is closed (closing the dock only hides it)."""
         self.closed.emit(self)
         super().closeEvent(event)
 

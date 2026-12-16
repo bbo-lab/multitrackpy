@@ -131,9 +131,8 @@ moved. What is not found is asked for once and remembered per computer (not in t
 +--------------------------------------------------------------------------------------------+
 ```
 
-- **MDI area** (`QMdiArea`): one subwindow per camera video and one (or more) 3d views. Tile, cascade, maximize,
-  close and reopen from a "Views" menu; the arrangement is remembered if that is chosen there. A second subwindow of the same camera is
-  allowed (overview and zoom on the head).
+- **Views** (docks in an area of their own): one per camera video and a 3d view. The menu "Views" has a checkable entry
+  for each that shows and hides it, and tiles them; the arrangement is remembered if that is chosen there.
 - **Docks**: scene list with properties (left), frame information (right), timeline (bottom).
 - One **current frame index** (`fridx`) for all views. Each camera view shows the frame of its video that belongs
   to it (frame map: offsets or frame times).
@@ -305,7 +304,9 @@ Using an object of another result (the xy plane of the same calibration, the ana
 stage) is "import object". It takes over the solved positions (`given` in the object file, with the file they are
 from), not the clicks: those belong to the frames, and for `tracking_leds` to the poses, of the other recording.
 Points that are clicked in this recording get their position from these clicks instead. Objects in `camera_system`
-need the same calibration (hash); for `tracking_leds` the object models have to fit, and positions are converted.
+need the same calibration (hash); for `tracking_leds` the object models have to fit. If they are not identical, the user
+chooses: positions are converted by the rigid alignment, or the recording is tracked again with the other object model
+(`replace_model` in a process of its own, into a temporary folder; the session takes the result over, unsaved).
 
 ## Correcting poses
 

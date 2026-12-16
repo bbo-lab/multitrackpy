@@ -249,17 +249,67 @@ def track(source, model, fridxs=None, pose_opts=None, tracking_opts=None, n_cpu=
 # ---------------------------------------------------------------------------------------------------------------------
 # Changing the object model of an existing tracking
 # ---------------------------------------------------------------------------------------------------------------------
-def model_transform(old_model, new_model, tol=0.15, min_leds=4):
-    """Rigid transform between two models of the same object: x_old = Rm @ x_new + tm.
+@dataclass
+class ModelComparison:
+    """Two models of the same object after rigid alignment: x_old = R @ x_new + t. R and t are None if the models do
+    not fit to each other."""
+    R: np.ndarray
+    t: np.ndarray
+    n_old: int
+    n_new: int
+    pairs: list  # (name in the old model, name in the new model) of the LEDs in common
+    distance: np.ndarray  # (len(pairs),) between the two LEDs of a pair, after the alignment
+    only_old: list  # names of the LEDs that the other model does not have
+    only_new: list
+    identical: bool  # the same LEDs at the same coordinates in the same order: nothing to align
+    tol: float
+    unit: str = None
 
-    The models may differ in coordinate system, LED order and number of LEDs, as long as at least min_leds LEDs are
-    at the same place (within tol) in both. Returns (Rm, tm, n_common), or (None, None, n_common) if they do not fit.
-    """
+    @property
+    def fits(self):
+        return self.R is not None
+
+    def lines(self, old='old model', new='new model'):
+        """The differences as text. old, new: what the two models are called."""
+        unit = f" {self.unit}" if self.unit else ''
+        out = [f"LEDs: {self.n_old} in the {old}, {self.n_new} in the {new}, {len(self.pairs)} in common (within "
+               f"{self.tol:g}{unit} after rigid alignment)"]
+        if not self.fits:
+            return out
+        d, worst = self.distance, int(np.argmax(self.distance))
+        out.append(f"Distance of these after alignment: mean {d.mean():.3f}, rms {np.sqrt(np.mean(d ** 2)):.3f}, "
+                   f"largest {d[worst]:.3f}{unit} ({' / '.join(dict.fromkeys(self.pairs[worst]))})")
+        for names, model in ((self.only_old, old), (self.only_new, new)):
+            if names:
+                out.append(f"Only in the {model}: {', '.join(names)}")
+        angle = np.degrees(np.arccos(np.clip((np.trace(self.R) - 1) / 2, -1, 1)))
+        out.append(f"Alignment: rotation by {angle:.2f} deg, shift by {np.linalg.norm(self.t):.3f}{unit}")
+        return out
+
+
+def compare_models(old_model, new_model, tol=0.15, min_leds=4):
+    """Aligns two models of the same object (ModelComparison). They may differ in coordinate system, LED order and
+    number of LEDs, as long as at least min_leds LEDs are at the same place (within tol) in both."""
     old, new = np.asarray(old_model.space_coords), np.asarray(new_model.space_coords)
     Rm, tm, assignment, n_common = register_points(old, new, tol)
+    k_new = np.flatnonzero(assignment >= 0)
+    k_old = assignment[k_new]
     if Rm is None or n_common < min(min_leds, len(old), len(new)):
-        return None, None, n_common
-    return Rm, tm, n_common
+        Rm = tm = None
+    distance = np.full(len(k_new), np.nan) if Rm is None else np.linalg.norm(
+        new[k_new] @ Rm.T + tm - old[k_old], axis=1)
+    names_old, names_new = [str(n) for n in old_model.led_names], [str(n) for n in new_model.led_names]
+    return ModelComparison(
+        Rm, tm, len(old), len(new), [(names_old[i], names_new[k]) for i, k in zip(k_old, k_new)], distance,
+        [n for i, n in enumerate(names_old) if i not in k_old], [n for k, n in enumerate(names_new) if k not in k_new],
+        old.shape == new.shape and np.allclose(old, new, rtol=0, atol=1e-4), tol, new_model.unit)
+
+
+def model_transform(old_model, new_model, tol=0.15, min_leds=4):
+    """Rigid transform between two models of the same object: x_old = Rm @ x_new + tm, see compare_models().
+    Returns (Rm, tm, n_common), or (None, None, n_common) if they do not fit."""
+    c = compare_models(old_model, new_model, tol, min_leds)
+    return c.R, c.t, len(c.pairs)
 
 
 def transfer_poses(result, new_model, tol=0.15):

@@ -330,6 +330,31 @@ def read_points(filename):
     return out
 
 
+def leds_next_to(filename):
+    """The file with the LEDs that an object in tracking_leds belongs to. Raises ValueError if it is not there."""
+    leds = naming.object_file(naming.prefix_of(filename), naming.LEDS)
+    if not leds.is_file():
+        raise ValueError(f"{leds.name} is needed next to the object, to compare the LEDs")
+    return leds
+
+
+def compare_leds(filename, result):
+    """The LEDs that an object of another recording belongs to ("old") and those of `result` ("new"):
+    tracker.ModelComparison. None for objects in camera_system. Raises ValueError if they do not fit to each other."""
+    from multitrackpy import tracker
+    from multitrackpy.objectmodel import ObjectModel
+    if read_points(filename)['coordinate_system'] != TRACKING_LEDS:
+        return None
+    theirs, ours = ObjectModel.load(leds_next_to(filename)), result.model
+    if theirs.unit and ours.unit and theirs.unit != ours.unit:
+        raise ValueError(f"The units of the two recordings differ: {theirs.unit} and {ours.unit}")
+    comparison = tracker.compare_models(theirs, ours)
+    if not comparison.fits:
+        raise ValueError("The LEDs of the two recordings do not fit to each other. "
+                         + comparison.lines('other recording', 'recording here')[0])
+    return comparison
+
+
 def import_object(filename, result, name=None):
     """An object of another recording, for use with `result`: a MarkedObject with the positions of its points
     (`given`) and without its clicks, which belong to the frames of the other recording.
@@ -338,8 +363,6 @@ def import_object(filename, result, name=None):
     result; they are converted if the object models differ in coordinate system or order. Raises ValueError if the
     object cannot be used.
     """
-    from multitrackpy import tracker
-    from multitrackpy.objectmodel import ObjectModel
     from multitrackpy.paths import encode_path
     filename = Path(filename)
     data = read_points(filename)
@@ -358,13 +381,9 @@ def import_object(filename, result, name=None):
             raise ValueError(f"{data['name']} was marked with another calibration: positions in {CAMERA_SYSTEM} cannot "
                              f"be taken over")
     else:
-        leds = naming.object_file(naming.prefix_of(filename), naming.LEDS)
-        if not leds.is_file():
-            raise ValueError(f"{leds.name} is needed next to the object, to compare the LEDs")
-        Rm, tm, _ = tracker.model_transform(ObjectModel.load(leds), result.model)  # x_theirs = Rm @ x_ours + tm
-        if Rm is None:
-            raise ValueError("The LEDs of the two recordings do not fit to each other")
-        points = (points - tm) @ Rm
+        leds = compare_leds(filename, result)  # x_theirs = R @ x_ours + t
+        if not leds.identical:
+            points = (points - leds.t) @ leds.R
     given = {'from': encode_path(filename), 'points': {
         n: tuple(float(v) for v in p) for n, p, ok in zip(data['point_names'], points, solved) if ok}}
     return MarkedObject(name or data['name'], data['coordinate_system'], False, data['kind'], data['point_names'],

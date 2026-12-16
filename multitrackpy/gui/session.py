@@ -1,12 +1,13 @@
 """The open result: its files, and what the views show of it. No Qt in here."""
 import logging
+import sys
 from pathlib import Path
 
 import numpy as np
 from bbo import header as bbo_header
 
-from multitrackpy import (corrections as corr, detection, markedobjects, naming, provenance, results, timing,
-                          transformations)
+from multitrackpy import (corrections as corr, detection, markedobjects, methods, naming, provenance, results, timing,
+                          tracker, transformations)
 from multitrackpy.cameras import CameraRig
 from multitrackpy.gui import locations
 from multitrackpy.naming import ANAT, CAMERA_SYSTEM, TRACKING_LEDS, WORLD
@@ -14,7 +15,9 @@ from multitrackpy.paths import decode_path
 from multitrackpy.scene import Scene
 
 logger = logging.getLogger(__name__)
-CORRECTED = 'corrected poses'  # what was changed, in modified and undo(); no object can have this name (spaces)
+# What was changed, in modified and undo(); no object can have these names (spaces)
+CORRECTED = 'corrected poses'
+RETRACKED = 'poses tracked with other LEDs'
 
 
 class Session:
@@ -56,6 +59,7 @@ class Session:
             calibration = self._find(meta['calibration'], meta.get('calibration_sha256'))
         except FileNotFoundError:
             raise locations.FilesMissing([decode_path(meta['calibration'], folder)]) from None
+        self._files = {'calibration': calibration, 'detections': None}  # where they are on this computer
         offsets = meta.get('sensor_offsets')
         self.rig = CameraRig.load(calibration, None if offsets is None else np.asarray(offsets, dtype=float))
         self.videos = [self._locate(decode_path(v, folder), header.get(f'dep-size_video{i}'))
@@ -69,8 +73,9 @@ class Session:
         self.detections = None
         if meta.get('detections'):
             try:
-                self.detections = detection.Detections.load(
-                    self._find(meta['detections'], header.get('dep-hash_detections')))
+                file = self._find(meta['detections'], header.get('dep-hash_detections'))
+                self.detections = detection.Detections.load(file)
+                self._files['detections'] = file
             except OSError as e:
                 if isinstance(e, FileNotFoundError):
                     self.missing.append(decode_path(meta['detections'], folder))
@@ -113,6 +118,7 @@ class Session:
         except Exception as e:
             self.notes.append(f"{corr.corrections_file(self.prefix).name} could not be read: {e}")
         self._tracked = {}  # frame index -> its row of the result before it was corrected in this session
+        self._leds_header = None  # of the file with the LEDs, if they were replaced: see adopt_tracking
         self.solver = corr.solver_of(self.result, self.rig)
         self.source = None if self.detections is None else corr.FrameBlobs(self.detections, self.rig, self.framemap)
 
@@ -210,13 +216,20 @@ class Session:
         self._resolve(obj.name)
         return obj
 
-    def import_object(self, file, name=None):
-        """Takes over an object of another recording (markedobjects.import_object). An anatomy brings the pitch
-        offset of its anat along, if there is no anat here yet. Raises ValueError if that is not possible."""
+    def check_import(self, file, name=None):
+        """What import_object() would add, and how the LEDs of the two recordings differ (tracker.ModelComparison, None
+        for objects in camera_system). Changes nothing. Raises ValueError if importing is not possible."""
         file = decode_path(file)
         obj = markedobjects.import_object(file, self.result, name)
         if obj.name in self.scene.objects:
             raise ValueError(f"There is an object '{obj.name}' already")
+        return obj, markedobjects.compare_leds(file, self.result)
+
+    def import_object(self, file, name=None):
+        """Takes over an object of another recording (markedobjects.import_object). An anatomy brings the pitch
+        offset of its anat along, if there is no anat here yet. Raises ValueError if that is not possible."""
+        file = decode_path(file)
+        obj, _ = self.check_import(file, name)
         self._remember(obj.name)
         anat = naming.transformation_file(naming.prefix_of(file), TRACKING_LEDS, ANAT)
         if obj.kind == markedobjects.KIND_ANATOMY and ANAT not in self.made_from and anat.is_file():
@@ -294,8 +307,8 @@ class Session:
         return bool(self._undo)
 
     def undo(self):
-        """Takes back the last change of an object or of the poses. Returns the name of the object, CORRECTED for
-        poses, None if there is nothing to take back."""
+        """Takes back the last change of an object or of the poses. Returns the name of the object, CORRECTED or
+        RETRACKED for poses, None if there is nothing to take back."""
         return self._step(self._undo, self._redo)
 
     def redo(self):
@@ -314,13 +327,19 @@ class Session:
                 if old is not None:
                     values[fridx] = old
             self._restore(rows)
+        elif name == RETRACKED:
+            self._set_tracking(*state)
         else:
             self._set_object_state(name, *state)
         return name
 
     def _state(self, name, like=None):
         """What _step() needs to come back to now. For an object: (its content, None if there is none, order of all
-        objects, made_from, pitch). For poses: those of the frames in the state `like`."""
+        objects, made_from, pitch). For poses: those of the frames in the state `like`. After tracking with other
+        LEDs: everything that depends on the LEDs (as it is, not a copy: what changes it is taken back before)."""
+        if name == RETRACKED:
+            return (self.result, self.corrections, self._tracked, self.solver, self._leds_header,
+                    {n: obj.given for n, obj in self.objects.items() if obj.coordinate_system == TRACKING_LEDS})
         if name == CORRECTED:
             fridx, _, _, rows = like
             return fridx, self.corrections.get(fridx), self._tracked.get(fridx), {i: self._row(i) for i in rows}
@@ -640,6 +659,65 @@ class Session:
         return tuple(float(v) for v in blobs[best]) if distance[best] <= max_distance else tuple(xy)
 
     # -----------------------------------------------------------------------------------------------------------------
+    # Tracking again with the LEDs of another recording (pipeline.replace_model), in a process of its own that writes
+    # into a temporary folder. Its result is taken over like any other change: until save(), in the session only.
+    def retracking_problem(self):
+        """Why the recording cannot be tracked again with other LEDs, as text; None if it can."""
+        if not methods.get(self.result.meta.get('method', 'new')).uses_blobs:
+            return f"it was tracked with the {self.result.meta['method']} method, which has no detections to reuse"
+        if self.detections is None:
+            return "the detections were not found"
+        if CORRECTED in self.modified:
+            return "there are poses that are not saved: save them first"
+        if ANAT in self.scene.fixed and self.made_from.get(ANAT) not in self.objects:
+            return "the object that anat was made from is missing"
+        return None
+
+    def retracking_command(self, leds_file, folder, n_cpu=1):
+        """The command that tracks again with the LEDs in leds_file, and writes into a folder."""
+        return [sys.executable, '-m', 'multitrackpy.replace_model', str(self.tracking_file), str(leds_file),
+                '--out', str(Path(folder) / self.prefix.name), '--calibration', str(self._files['calibration']),
+                '--detections', str(self._files['detections']), '--n_cpu', str(n_cpu)]
+
+    def adopt_tracking(self, leds_file, folder):
+        """Takes over what retracking_command() has written. Objects in tracking_leds follow: those with clicks are
+        solved with the new poses, imported positions are converted."""
+        old, prefix = self.result, Path(folder) / self.prefix.name
+        new = results.TrackingResult.load(naming.tracking_file(prefix))
+        to_new = tracker.compare_models(new.model, old.model)  # x_new = R @ x_old + t
+        if not to_new.fits:
+            raise ValueError("The LEDs do not fit to those that the recording was tracked with")
+        corrections = corr.load(corr.corrections_file(prefix))
+        # The files that the result was made from are the same: named as before, not as seen from the folder
+        names = ('calibration', 'detections', 'videos', 'time_files', 'time_base_file', 'leds')
+        new.meta = {**new.meta, **{k: old.meta[k] for k in names if k in old.meta}}
+        new.header = {k: v for k, v in (old.header or {}).items() if not k.endswith(('_leds', '_corrections'))}
+        new.output_opts = old.output_opts
+        sources = {k: v for k, v in new.header.items() if k.split('_', 1)[-1].startswith(('calibration', 'video'))}
+        leds_header = provenance.make_header({'leds_source': leds_file}, carry=sources,
+                                             relative_to=self.tracking_file.parent)
+        given = {}
+        for name, obj in self.objects.items():
+            if obj.coordinate_system == TRACKING_LEDS:
+                given[name] = obj.given if obj.given is None else {**obj.given, 'points': {
+                    point: tuple(float(v) for v in to_new.R @ np.asarray(xyz) + to_new.t)
+                    for point, xyz in obj.given['points'].items()}}
+        if self._leds_header is None:  # to come back to
+            self._leds_header = provenance.read_header(naming.object_file(self.prefix, naming.LEDS))
+        self._push(RETRACKED, self._state(RETRACKED))
+        self._set_tracking(new, corrections, {}, corr.solver_of(new, self.rig), leds_header, given)
+
+    def _set_tracking(self, result, corrections, tracked, solver, leds_header, given):
+        self.result, self.corrections, self._tracked, self.solver = result, corrections, tracked, solver
+        self._leds_header = leds_header
+        self.scene.result = result
+        self.scene.set_object(result.model)
+        for name, values in given.items():
+            self.objects[name].given = values
+        self.modified.add(naming.LEDS)
+        self._poses_changed()
+
+    # -----------------------------------------------------------------------------------------------------------------
     def save(self):
         """Writes what was changed: corrections and poses, objects, transformations. Returns the files written. The
         files of objects that were removed, and a transformation made from one, are deleted: see self.deleted."""
@@ -651,8 +729,17 @@ class Session:
                 file.unlink()
                 self.deleted.append(file)
 
+        if naming.LEDS in self.modified:  # before the poses: their header holds the hash of the LEDs
+            file = naming.object_file(self.prefix, naming.LEDS)
+            self.result.model.save(file, self._leds_header)
+            named = provenance.make_header({'leds': file}, relative_to=file.parent)
+            self.result.header = {**named, **(self.result.header or {}),
+                                  **{k: v for k, v in named.items() if k.endswith('_leds')}}
+            self.result.meta = {**self.result.meta, 'leds': f'./{file.name}'}
+            written.append(file)
         if CORRECTED in self.modified:  # before the objects: their headers hold the hash of the poses
-            written.append(corr.save_next_to(self.prefix, self.corrections, self.result))
+            if self.corrections or naming.LEDS not in self.modified or corr.corrections_file(self.prefix).is_file():
+                written.append(corr.save_next_to(self.prefix, self.corrections, self.result))
             self.result.save(self.tracking_file)
             written.append(self.tracking_file)
         for name in [n for n in self.objects if n in self.modified]:

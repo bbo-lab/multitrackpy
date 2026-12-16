@@ -14,7 +14,7 @@ from multitrackpy.gui.docks import Dock, OneUpdate, ViewRegion, fix_size
 from multitrackpy.gui.marking import MarkingPanel
 from multitrackpy.gui.player import Player
 from multitrackpy.gui.scenelist import SceneList
-from multitrackpy.gui.session import CORRECTED, Session
+from multitrackpy.gui.session import CORRECTED, RETRACKED, Session
 from multitrackpy.gui.timeline import Timeline
 from multitrackpy.gui.tone import Tone
 from multitrackpy.gui.video import FrameSource
@@ -211,23 +211,27 @@ class MainWindow(QtWidgets.QMainWindow):
                 self.settings.setValue(key, value)
 
     def _open_views(self):
-        """The views as they are arranged in self._arrangement, or one per camera and a 3d view."""
-        n_cams, views, state = self.session.n_cams, [], ''
+        """One view per camera and a 3d view, as they are arranged in self._arrangement, or in a grid."""
+        n_cams, names, state = self.session.n_cams, {}, ''
         try:
             stored = json.loads(self._arrangement.get(f'docks_{n_cams}', '{}'))
-            views = [(what, str(name)) for what, name in stored['views'] if what == '3d' or what in range(n_cams)]
-            state = str(stored['state'])
+            names, state = {what: str(name) for what, name in stored['views']}, str(stored['state'])
         except (TypeError, ValueError, KeyError):
-            views = []  # nothing stored, or by another version
-        for what, name in views or [(what, None) for what in (*range(n_cams), '3d')]:
+            names = {}  # nothing stored, or by another version
+        for what in (*range(n_cams), '3d'):
+            name = names.get(what, f'view_{what}')
             self.add_3d_view(name) if what == '3d' else self.add_video_view(what, name)
         if not self._docks_arranged:  # the first time only: after that, they are as the user wants them
             self._docks_arranged = True
             self.resizeDocks([self.timeline_dock], [190], QtCore.Qt.Vertical)
             self.resizeDocks([self.scene_dock, self.frame_dock], [260, 220], QtCore.Qt.Horizontal)
         QtWidgets.QApplication.processEvents()  # the area gets its size before the views are arranged in it
-        if not views or not self.views.restoreState(QtCore.QByteArray.fromBase64(state.encode())):
+        if not names or not self.views.restoreState(QtCore.QByteArray.fromBase64(state.encode())):
             self.views.tile()
+        elif len(names) < n_cams + 1:  # stored by a version that did not keep closed views
+            for dock in self.views.docks:
+                if dock.objectName() not in names.values():
+                    dock.hide()
 
     def _dock(self, title, area):
         dock = Dock(title, self)
@@ -290,9 +294,7 @@ class MainWindow(QtWidgets.QMainWindow):
                 text, lambda name=name: self.correcting and getattr(self.correcting, name).click(), tip=tip))
 
         self.views_menu = self.menuBar().addMenu("&Views")
-        self.views_menu.addAction(self._action("New &3d view", self.add_3d_view))
-        self.camera_menu = self.views_menu.addMenu("New &video view")
-        self.views_menu.addSeparator()
+        self._after_views = self.views_menu.addSeparator()  # before it: an entry per view, see _add_view
         self.views_menu.addAction(self._action("&Tile docked views", lambda: self.views.tile(), tip="The views inside the window in "
                                                "a grid; those that were taken out stay where they are"))
         self.views_menu.addAction(self._action("&Redock and tile all views", lambda: self.views.tile(redock=True),
@@ -456,9 +458,11 @@ class MainWindow(QtWidgets.QMainWindow):
         self.timeline_dock.setWidget(self.timeline)
         self.marking = MarkingPanel(session, self.display)
         self.marking.changed.connect(self._on_marked)
+        self.marking.retracked.connect(self._on_retracked)
         self.marking.selectionChanged.connect(self._on_marking_selection)
         self.marking_dock.setWidget(self.marking)
         self.correcting = CorrectionPanel(session)
+        self.marking.poses_busy = self.correcting.busy
         self.correcting.changed.connect(self._on_corrected)
         self.correcting.selectionChanged.connect(self._on_marking_selection)
         self.correction_dock.setWidget(self.correcting)
@@ -466,9 +470,6 @@ class MainWindow(QtWidgets.QMainWindow):
         self.marking.mark.toggled.connect(lambda on: on and self.correcting.mark.setChecked(False))
         self.correcting.mark.toggled.connect(lambda on: on and self.marking.mark.setChecked(False))
         self.correcting.mark.toggled.connect(lambda on: on and self.correction_dock.raise_())
-        self.camera_menu.clear()
-        for i_cam in range(session.n_cams):
-            self.camera_menu.addAction(self._action(f"Camera {i_cam + 1}", lambda i=i_cam: self.add_video_view(i)))
         self._open_views()
         self.timeline.set_base(self.views_3d[0].base.currentText() if self.views_3d else
                                WORLD if WORLD in session.scene.systems() else CAMERA_SYSTEM)
@@ -549,12 +550,16 @@ class MainWindow(QtWidgets.QMainWindow):
         if name is None:
             self.statusBar().showMessage(f"Nothing to {'redo' if redo else 'undo'}", 3000)
             return
-        if name == CORRECTED:
-            self.correcting.refresh()
-            self._on_corrected()
+        if name in (CORRECTED, RETRACKED):
+            self._on_retracked()
             return
         self.marking.refresh(select_object=name if name in self.session.objects else None)
         self._on_marked()
+
+    def _on_retracked(self):
+        """Poses changed, and not through the correction panel."""
+        self.correcting.refresh()
+        self._on_corrected()
 
     def _on_corrected(self):
         """Poses changed."""
@@ -659,6 +664,11 @@ class MainWindow(QtWidgets.QMainWindow):
             if view.i_cam == i_cam:
                 view.set_average(*shown)
 
+    def _add_view(self, widget, title, name):
+        """A dock for a view, with an entry in the menu that shows and hides it (and goes when the dock is deleted)."""
+        dock = self.views.add_view(widget, title, name)
+        self.views_menu.insertAction(self._after_views, dock.toggleViewAction())
+
     def add_video_view(self, i_cam, name=None):
         if self.session is None:
             return
@@ -673,7 +683,7 @@ class MainWindow(QtWidgets.QMainWindow):
         view.average.ended.connect(lambda every: self.end_average(i_cam, every))
         self.video_views.append(view)
         video = self.session.videos[i_cam].name if i_cam < len(self.session.videos) else ''
-        self.views.add_view(view, f"Camera {i_cam + 1}  {video}", name)
+        self._add_view(view, f"Camera {i_cam + 1}  {video}", name)
         if i_cam in self.averages:
             view.set_average(*self.averages[i_cam]['shown'])
         self._on_view_appeared(view)
@@ -687,15 +697,16 @@ class MainWindow(QtWidgets.QMainWindow):
             label.setWordWrap(True)
             label.setAlignment(QtCore.Qt.AlignCenter)
             label.setMargin(20)
-            self.views.add_view(label, "3d", name)
+            self._add_view(label, "3d", name)
             return
         view = view3d.View3D(self.session, self.display)
         view.closed.connect(self._on_view_closed)
+        view.appeared.connect(self._on_view_appeared)
         view.framePicked.connect(self.set_frame)
         view.pointPicked.connect(self._on_point_picked)
         view.baseChanged.connect(self.timeline.set_base)
         self.views_3d.append(view)
-        self.views.add_view(view, "3d", name)
+        self._add_view(view, "3d", name)
         if self.fridx >= 0:
             view.set_frame(self.fridx)
 
@@ -727,11 +738,13 @@ class MainWindow(QtWidgets.QMainWindow):
         if not self._showing or not self.correcting.visibleRegion().isEmpty():
             self.correcting.set_frame(fridx)
         for view in self.video_views:
-            view.set_frame(fridx)
+            if not self.views.is_hidden(view):  # else when it is shown again
+                view.set_frame(fridx)
         for i_cam in self._cameras_to_read():
             self.source.request(i_cam, self.session.camera_frame(fridx, i_cam), ahead=self._showing)
         for view in self.views_3d:
-            view.set_frame(fridx)
+            if not self.views.is_hidden(view):
+                view.set_frame(fridx)
         if not self._showing:
             self.player.moved(fridx)
 

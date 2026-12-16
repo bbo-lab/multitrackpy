@@ -57,6 +57,7 @@ def _polyline_segments(xyz):
 
 class View3D(QtWidgets.QWidget):
     closed = QtCore.Signal(object)  # this view
+    appeared = QtCore.Signal(object)  # this view: it is shown (again)
     framePicked = QtCore.Signal(int)  # a trajectory was clicked: the frame there
     pointPicked = QtCore.Signal(str, str)  # a point of an object was clicked: object, point
     baseChanged = QtCore.Signal(str)  # the coordinate system that the scene is drawn in
@@ -326,8 +327,12 @@ class View3D(QtWidgets.QWidget):
             faces = np.concatenate(([len(xyz)], np.arange(len(xyz))))
             self._mesh(name, pv.PolyData(xyz, faces=faces), stamp, color=rgb, opacity=0.25, show_edges=True)
 
+    def showEvent(self, event):
+        super().showEvent(event)
+        QtCore.QTimer.singleShot(0, self, lambda: self._closed or self.appeared.emit(self))
+
     def closeEvent(self, event):
-        """Also called when the dock is closed. VTK has to be shut down before Qt deletes the widget."""
+        """When the result is closed (closing the dock only hides it). VTK has to be shut down before Qt deletes the widget."""
         if not self._closed:
             self._closed = True
             self.display.changed.disconnect(self._on_display)
