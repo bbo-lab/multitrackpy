@@ -10,7 +10,7 @@ from multitrackpy.gui import locations, view3d
 from multitrackpy.gui.average import frames_to_average
 from multitrackpy.gui.correcting import CorrectionPanel
 from multitrackpy.gui.display import Display
-from multitrackpy.gui.docks import Dock, ViewRegion
+from multitrackpy.gui.docks import Dock, OneUpdate, ViewRegion, fix_size
 from multitrackpy.gui.marking import MarkingPanel
 from multitrackpy.gui.player import Player
 from multitrackpy.gui.scenelist import SceneList
@@ -67,8 +67,11 @@ class MainWindow(QtWidgets.QMainWindow):
         panel = QtWidgets.QWidget()
         panel_layout = QtWidgets.QVBoxLayout(panel)
         panel_layout.setContentsMargins(0, 0, 0, 0)
-        panel_layout.addWidget(self.frame_text)
-        panel_layout.addStretch(1)
+        scroll = QtWidgets.QScrollArea()  # its text changes with every frame: that must not arrange the window anew
+        scroll.setWidget(self.frame_text)
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QtWidgets.QFrame.NoFrame)
+        panel_layout.addWidget(scroll, 1)
         panel_layout.addWidget(self.notes)
         self.locate_button = QtWidgets.QPushButton("Locate missing files...")
         self.locate_button.setToolTip("Choose the folder where they are on this computer, or one further up. It is "
@@ -105,7 +108,7 @@ class MainWindow(QtWidgets.QMainWindow):
                                  "frame' shows all of them, as fast as they can be read")
         self.rate_box.currentIndexChanged.connect(lambda i: self.player.set_rate(PLAY_RATES[i]))
         self.rate_label = QtWidgets.QLabel('')
-        self.rate_label.setMinimumWidth(80)
+        fix_size(self.rate_label, " 0000 images/s ")
         self.rate_label.setToolTip("Frames that are really shown per second")
         self._make_actions()
         self.statusBar().showMessage("Open a result: File > Open")
@@ -689,7 +692,9 @@ class MainWindow(QtWidgets.QMainWindow):
         self.frame_box.blockSignals(False)
         self.timeline.set_frame(fridx)
         self.frame_text.setText('\n'.join(self.session.frame_text(fridx)))
-        self.correcting.set_frame(fridx)
+        # While playing only if it can be seen (behind another tab, it counts as visible), else when playing ends
+        if not self._showing or not self.correcting.visibleRegion().isEmpty():
+            self.correcting.set_frame(fridx)
         for view in self.video_views:
             view.set_frame(fridx)
         for i_cam in self._cameras_to_read():
@@ -740,6 +745,18 @@ class MainWindow(QtWidgets.QMainWindow):
             self._showing = False
         speed = self.player.images_per_second()
         self.rate_label.setText('' if speed is None else f" {speed:.0f} images/s")
+        self._settle()
+
+    def _settle(self):
+        """Has everything that a new frame changes painted at once. On its own, Qt sends the whole window to the screen
+        after each video and each plot, 9 times per frame, and on some desktops each time waits for the screen."""
+        app = QtCore.QCoreApplication
+        views = [view.graphics for view in self.video_views]
+        views += [self.timeline.strip_plot, *self.timeline.plots.values()]
+        with OneUpdate({view.window() for view in views} | {self}):
+            for view in views:
+                app.sendPostedEvents(view.scene(), QtCore.QEvent.MetaCall.value)
+            app.sendPostedEvents(None, QtCore.QEvent.LayoutRequest.value)
 
     def _show_play_action(self, playing):
         """The button shows what a click does, by its symbol."""
@@ -753,6 +770,8 @@ class MainWindow(QtWidgets.QMainWindow):
         self._awaited = {}
         if not on:
             self.rate_label.setText('')
+            if self.correcting is not None and self.correcting.fridx != self.fridx:
+                self.correcting.set_frame(self.fridx)
 
     def go_to_problem(self, direction):
         if self.session is None:

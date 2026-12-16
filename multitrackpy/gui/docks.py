@@ -107,6 +107,43 @@ class ViewRegion(QtWidgets.QMainWindow):
         self.resizeDocks([row[0] for row in rows], [100] * len(rows), QtCore.Qt.Vertical)
 
 
+class OneUpdate(QtCore.QObject):
+    """with OneUpdate(windows): what asks for painting in between is painted afterwards, once per window. (Not
+    setUpdatesEnabled: switching it on again paints everything, also what did not change.)"""
+
+    def __init__(self, windows):
+        super().__init__()
+        self._windows, self._waiting = list(windows), []
+
+    def eventFilter(self, window, event):
+        if event.type() != QtCore.QEvent.UpdateRequest:
+            return False
+        if window not in self._waiting:
+            self._waiting.append(window)
+        return True
+
+    def __enter__(self):
+        for window in self._windows:
+            window.installEventFilter(self)
+        return self
+
+    def __exit__(self, *error):
+        for window in self._windows:
+            window.removeEventFilter(self)
+        for window in self._waiting:  # Qt takes its own request as sent, and makes no further one
+            QtCore.QCoreApplication.postEvent(window, QtCore.QEvent(QtCore.QEvent.UpdateRequest),
+                                              QtCore.Qt.LowEventPriority.value)
+
+
+def fix_size(label, longest):
+    """Gives a label the size that the text `longest` needs. For labels that change with every frame: without it, all
+    that surrounds them is arranged and painted again each time."""
+    text = label.text()
+    label.setText(longest)
+    label.setFixedSize(label.sizeHint())
+    label.setText(text)
+
+
 def tool_bar(*widgets):
     """A row of controls for a view. What does not fit is behind an arrow at its end, so that views can be narrow."""
     bar = QtWidgets.QToolBar()

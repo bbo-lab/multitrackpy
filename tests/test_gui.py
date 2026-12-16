@@ -1251,7 +1251,12 @@ def test_playing_and_rectangles_in_the_window(screenshots=None):
             window.play_action.trigger()
             assert window.player.playing and window.play_action.text() == "&Stop"
             start = time.perf_counter()
+            from multitrackpy.gui.benchmark import _Updates
+            updates = _Updates(window)
             wait(1000)
+            # The window is sent to the screen once per frame: each time may have to wait for the screen
+            assert updates.n <= 1.2 * len(shown) + 3, (updates.n, len(shown))
+            window.removeEventFilter(updates)
             assert 'images/s' in window.rate_label.text()
             window.play_action.trigger()
             print(f"  playing every frame: {len(shown) / (time.perf_counter() - start):.0f} images/s in 4 views")

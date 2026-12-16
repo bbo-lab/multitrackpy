@@ -15,9 +15,22 @@ def _wait(seconds):
     loop.exec()
 
 
+class _Updates(QtCore.QObject):
+    """Counts how often the window is sent to the screen."""
+
+    def __init__(self, window):
+        super().__init__()
+        self.n = 0
+        window.installEventFilter(self)
+
+    def eventFilter(self, window, event):
+        self.n += event.type() == QtCore.QEvent.UpdateRequest
+        return False
+
+
 class Benchmark:
     def __init__(self, window):
-        self.window, self.spent, self.shown = window, {}, []
+        self.window, self.spent, self.shown, self.updates = window, {}, [], _Updates(window)
         # Every measurement takes other frames, so that none is in a cache
         tracked = window.session.result.fridx
         self.step = min(3000, len(tracked) // 20)
@@ -48,6 +61,7 @@ class Benchmark:
         _wait(1)
         self.shown.clear()
         self.spent.clear()
+        self.updates.n = 0
         cpu = time.process_time()
         window.player.start(window.fridx, window.session.frame_range()[1])
         _wait(SECONDS)
@@ -59,7 +73,7 @@ class Benchmark:
         speed = (n - 1) / (self.shown[-1] - self.shown[0])
         parts = ', '.join(f"{name} {1000 * t / n:.1f}" for name, t in self.spent.items())
         print(f"{what:34s} {speed:6.1f} images/s  {1000 / speed:6.1f} ms per image (of these: {parts})  "
-              f"CPU {cpu:.2f} cores", flush=True)
+              f"CPU {cpu:.2f} cores, {self.updates.n / n:.1f} updates of the window per image", flush=True)
 
     def read(self):
         """Only reading, as far ahead as when playing."""

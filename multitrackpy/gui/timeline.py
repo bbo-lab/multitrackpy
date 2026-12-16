@@ -51,6 +51,34 @@ def _part(fridx, x0, x1, n_points):
     return a // step * step, b, step
 
 
+class _Text(QtWidgets.QWidget):
+    """A line of text (html) over a plot. QLabel would have the window painted a second time whenever it changes."""
+
+    def __init__(self, parent):
+        super().__init__(parent)
+        self.setAttribute(QtCore.Qt.WA_TransparentForMouseEvents)
+        self._text = QtGui.QStaticText()
+        self._text.setTextFormat(QtCore.Qt.RichText)
+        one_line = QtGui.QTextOption()
+        one_line.setWrapMode(QtGui.QTextOption.NoWrap)
+        self._text.setTextOption(one_line)
+
+    def text(self):
+        return self._text.text()
+
+    def setText(self, text):
+        self._text.setText(text)
+        self.update()
+
+    def paintEvent(self, event):
+        painter = QtGui.QPainter(self)
+        self._text.prepare(font=self.font())
+        painter.fillRect(QtCore.QRectF(QtCore.QPointF(0, 0), self._text.size()), QtGui.QColor(0, 0, 0, 150))
+        painter.setPen(QtGui.QColor(210, 210, 210))
+        painter.drawStaticText(0, 0, self._text)
+        painter.end()
+
+
 class _Plot(pg.PlotWidget):
     """A plot over the frames, with the cursor. The frame axis of the strip below belongs to all of them."""
 
@@ -72,10 +100,13 @@ class _Plot(pg.PlotWidget):
         self.cursor_line.sigPositionChanged.connect(lambda: timeline.choose(self.cursor_line.value()))
         self.scene().sigMouseClicked.connect(lambda event: self._on_click(event, timeline))
         self.curves = {}
-        self.label = QtWidgets.QLabel(self)  # what is shown, with the values at the current frame
-        self.label.setAttribute(QtCore.Qt.WA_TransparentForMouseEvents)
-        self.label.setStyleSheet("background: rgba(0, 0, 0, 150); color: rgb(210, 210, 210);")
+        self.label = _Text(self)  # what is shown, with the values at the current frame
         self.label.move(56, 2)
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        if hasattr(self, 'label'):
+            self.label.resize(max(self.width() - 60, 1), self.label.fontMetrics().height() + 2)
 
     def _on_click(self, event, timeline):
         if event.button() == QtCore.Qt.LeftButton and self.sceneBoundingRect().contains(event.scenePos()):
@@ -88,7 +119,6 @@ class _Plot(pg.PlotWidget):
 
     def write(self, text):
         self.label.setText(text)
-        self.label.adjustSize()
 
     def scale(self, values):
         """Sets the range of values to what there is."""

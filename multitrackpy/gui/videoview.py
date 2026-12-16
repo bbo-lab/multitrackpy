@@ -6,7 +6,7 @@ from PySide6 import QtCore, QtGui, QtWidgets
 from multitrackpy import scene as sc
 from multitrackpy.gui.average import AverageControl
 from multitrackpy.gui.display import AXIS_COLORS, VIEW_VIDEO
-from multitrackpy.gui.docks import tool_bar
+from multitrackpy.gui.docks import fix_size, tool_bar
 from multitrackpy.gui.overlay import Overlay
 from multitrackpy.gui.tone import Tone, ToneControl
 from multitrackpy.naming import CAMERA_SYSTEM, LEDS
@@ -122,7 +122,9 @@ class VideoView(QtWidgets.QWidget):
         self.average = AverageControl()
         self._average = None  # what is written into the image while an average is shown instead of single frames
         self.frame_label = QtWidgets.QLabel('')
-        self.frame_label.setContentsMargins(6, 0, 6, 0)
+        self.frame_label.setContentsMargins(4, 0, 0, 0)
+        self.frame_label.setToolTip("Frame of this video that belongs to the current frame index")
+        fix_size(self.frame_label, "no frame")
         layout = QtWidgets.QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(0)
@@ -153,7 +155,6 @@ class VideoView(QtWidgets.QWidget):
         self.fridx = fridx
         self.frame = self.session.camera_frame(fridx, self.i_cam)
         self.frame_label.setText(str(self.frame) if self.frame >= 0 else "no frame")
-        self.frame_label.setToolTip("Frame of this video that belongs to the current frame index")
         self.update_overlays()
 
     def set_image(self, frame, image):
