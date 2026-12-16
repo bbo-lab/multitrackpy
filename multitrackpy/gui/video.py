@@ -110,7 +110,8 @@ class FrameSource(QtCore.QObject):
     frameReady = QtCore.Signal(int, int, object)
     averageReady = QtCore.Signal(int, int, object, bool)  # camera, frames so far, mean or None, 8 bit video
 
-    def __init__(self, videos, cache_frames=24, parent=None):
+    def __init__(self, videos, cache_frames=40, parent=None):
+        """cache_frames: per video; clearly more than player.AHEAD, else frames are dropped before they are shown."""
         super().__init__(parent)
         self._cache = [OrderedDict() for _ in videos]
         self._cache_frames = cache_frames

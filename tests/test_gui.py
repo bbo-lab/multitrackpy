@@ -1124,7 +1124,7 @@ def test_player():
     """Which frames are shown when, with a clock that is set by hand."""
     if not HAVE_GUI:
         return
-    from multitrackpy.gui.player import Player
+    from multitrackpy.gui.player import AHEAD, Player
     app = QtCore.QCoreApplication.instance() or QtWidgets.QApplication([])
 
     def play(rate, reading, last=100, seconds=1.0, jump=None, readers=1, drawing=0.0):
@@ -1147,7 +1147,7 @@ def test_player():
         player.show.connect(show)
         player.start(0, last)
         while player.playing and now[0] < seconds:
-            assert len(player.planned) <= 6
+            assert len(player.planned) <= AHEAD
             if not player._timer.isActive():
                 due[0] = None
             elif due[0] is None:

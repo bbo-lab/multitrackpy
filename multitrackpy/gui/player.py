@@ -10,7 +10,8 @@ from collections import OrderedDict, deque
 
 from PySide6 import QtCore
 
-AHEAD = 6  # frames that are read in advance, at most
+AHEAD = 18  # frames that are read in advance, at most: bridges the moments in which a network share is slow
+AHEAD_LATE = 6  # the same if reading cannot keep up with the speed: more would only wait for each other
 
 
 class Player(QtCore.QObject):
@@ -28,6 +29,7 @@ class Player(QtCore.QObject):
         self._start = None  # (time, frame) that the speed is counted from, None: as soon as the current frame is there
         self._latency = 0.0  # how long reading takes
         self._ahead = 2  # frames that are read in advance now: more and more, until it is known how long reading takes
+        self._skipping = False  # whether frames had to be left out last, as reading cannot keep up
         self._run = 0  # changes when playing goes on from another place
         self._shown = deque(maxlen=30)  # times of the last frames
         self._timer = QtCore.QTimer(self)
@@ -63,7 +65,7 @@ class Player(QtCore.QObject):
             self._timer.stop()
             self._shown.clear()
             self.planned.clear()
-            self._current, self._start, self._ahead = fridx, None, 2
+            self._current, self._start, self._ahead, self._skipping = fridx, None, 2, False
             self._ask(fridx)  # its own images first
 
     def _ask(self, fridx):
@@ -85,7 +87,10 @@ class Player(QtCore.QObject):
                 self._plan()
             return
         self.planned[fridx][1] = True
-        self._ahead = min(self._ahead + 1, AHEAD)
+        if self._ahead < (AHEAD_LATE if self._skipping else AHEAD):
+            self._ahead += 1
+        elif self._skipping and self._ahead > AHEAD_LATE:
+            self._ahead -= 1
         self._latency += 0.5 * (now - self.planned[fridx][0] - self._latency)
         self._wait()
 
@@ -94,12 +99,15 @@ class Player(QtCore.QObject):
 
     def _plan(self):
         """Asks for further frames, as many as are read in advance."""
-        run, last = self._run, next(reversed(self.planned), self._current)
+        run, last, first_asked = self._run, next(reversed(self.planned), self._current), True
         while self.playing and run == self._run and len(self.planned) < self._ahead and last < self._last:
             last += 1
             if self.rate is not None:  # not before the frame that will be due when it is read
                 t, first = self._start
-                last = max(last, first + math.ceil((self._clock() + self._latency - t) * self.rate - 1e-6))
+                possible = first + math.ceil((self._clock() + self._latency - t) * self.rate - 1e-6)
+                if first_asked:  # those after it follow without a gap in any case
+                    self._skipping, first_asked = possible > last, False
+                last = max(last, possible)
             last = min(last, self._last)
             self._ask(last)
 
