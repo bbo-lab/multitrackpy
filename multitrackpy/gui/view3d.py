@@ -66,7 +66,7 @@ class View3D(QtWidgets.QWidget):
         self.grid.toggled.connect(self._on_grid)
         bar = tool_bar(QtWidgets.QLabel(' Base '), self.base, QtWidgets.QLabel(' View '), self.eye, reset, self.grid)
 
-        self.plotter = QtInteractor(self)
+        self.plotter = QtInteractor(self, auto_update=False)  # else, it is drawn again five times a second
         self.plotter.set_background('#202124')
         self.plotter.add_axes(color='white')
         layout = QtWidgets.QVBoxLayout(self)

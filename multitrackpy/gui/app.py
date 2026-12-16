@@ -12,7 +12,11 @@ def main(argv=None):
                     "PREFIX_transformation_tracking_leds_to_camera_system.yml, or any other file of the result.")
     parser.add_argument('result', nargs='?', default=None)
     parser.add_argument('--verbose', action='store_true')
+    parser.add_argument('--benchmark', action='store_true',
+                        help="measure how fast RESULT can be played and what takes the time, then quit")
     args = parser.parse_args(argv)
+    if args.benchmark and args.result is None:
+        parser.error("--benchmark needs a RESULT")
     faulthandler.enable()  # a crash in Qt or VTK says where in Python it happened
     logging.basicConfig(level=logging.INFO if args.verbose else logging.WARNING, format='%(message)s')
     try:
@@ -31,6 +35,9 @@ def main(argv=None):
     window.show()
     if args.result is not None:
         window.open(args.result)
+    if args.benchmark:
+        from multitrackpy.gui import benchmark
+        QtCore.QTimer.singleShot(0, lambda: benchmark.run(window))
     return app.exec()
 
 

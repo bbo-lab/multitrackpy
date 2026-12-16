@@ -122,6 +122,8 @@ lens distortion), until the view is turned or zoomed. `Z` switches a lens on tha
 
 The space bar plays and stops, at the speed chosen next to the button. Frames are left out if the videos cannot be read
 that fast; "every frame" shows all of them, as fast as they can be read. Only videos with a view on the screen are read.
+If playing is slow, `multitrackpy-gui RESULT --benchmark` measures for about a minute whether reading, drawing or the 3d
+view takes the time.
 Every video has its own **range** (the values between a lower and an upper limit are spread from black to white) and
 **gamma** (above 1: dark parts become brighter), behind the button "Range" above it. They only change how the video is
 shown, and are remembered per camera. **Average** shows the mean of many frames instead of single ones, spread over the
