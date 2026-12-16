@@ -3,7 +3,7 @@ from functools import partial
 
 from multitrackpy.geometry import yaw_pitch_roll
 from multitrackpy.gui.curves import Curve
-from multitrackpy.naming import ANAT, CAMERA_SYSTEM, TRACKING_LEDS
+from multitrackpy.gui.curves._head import head
 
 # Name, column of yaw_pitch_roll, colour, tip
 ANGLES = (('pitch', 1, (235, 70, 70), "Positive: nose up"), ('roll', 2, (60, 170, 60), "Positive: right side down"),
@@ -15,14 +15,6 @@ def curves(session):
     for name, column, color, tip in ANGLES:
         yield Curve(name, partial(angles.values, column), group='Head', plot='angles', text='{:.1f}°', color=color,
                     tip=tip, period=360, zero_line=True, note=note)
-
-
-def head(session, base):
-    """(name, transformation into base or None if it does not move there) of the system that the angles are of."""
-    scene = session.scene
-    name = ANAT if scene.transformation(ANAT, CAMERA_SYSTEM) is not None else TRACKING_LEDS
-    tr = scene.transformation(name, base)
-    return name, tr if tr is not None and tr.dynamic else None
 
 
 def note(session, base):

@@ -58,6 +58,14 @@ class ObjectModel:
     def n_leds(self):
         return self.space_coords.shape[0]
 
+    def hub(self):
+        """The point (3,) where the struts meet (closest to the lines through them), None if there are no two struts."""
+        lines = [line_fit(self.space_coords[list(strut)]) for strut in self.struts or [] if len(strut) > 1]
+        if len(lines) < 2:
+            return None
+        hub, rms = _lines_meeting_point([line[0] for line in lines], [line[1] for line in lines])
+        return hub if np.isfinite(rms) else None
+
     def to_dict(self):
         """The model as it is stored: in the format of marked objects (markedobjects.py), because the LEDs are an
         object like those, a set of named points that is fixed in time in the coordinate system tracking_leds (which

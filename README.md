@@ -116,7 +116,8 @@ their trajectories, coordinate systems and the cameras.
 
 The timeline shows the status of all frames, and above it what is chosen with "Show": quality measures, and pitch, roll
 and yaw of `anat` (of `tracking_leds` as long as there is no anatomy) in the base coordinate system of the 3d view
-(pitch: nose up, roll: right side down, yaw: to the left is positive). There is more space for it outside of the window.
+(pitch: nose up, roll: right side down, yaw: to the left is positive), and the position `x`, `y`, `z` of the head in it:
+of the point between the eyes, or, as long as there is no anatomy, of the point where the struts of the LEDs meet. There is more space for it outside of the window.
 `N` / `P` jump to the next / previous frame that is failed, undecided or flagged as jump, the arrow keys step by 1 (with Shift 10, with Ctrl 100) frames. In the 3d view, a click on a trajectory goes to its
 frame, and a click on a point selects it; "View" looks at the scene from one of the cameras, as in its video (without
 lens distortion), until the view is turned or zoomed. `Z` switches a lens on that enlarges the video around the cursor.

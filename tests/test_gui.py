@@ -212,6 +212,34 @@ def test_marking_in_a_session():
         assert Session(main).marking.options['anatomy'] == ('custom', 12.5)
 
 
+def test_position_of_the_head():
+    """The curves x, y, z: of the point between the eyes, else of the one where the struts meet."""
+    if not HAVE_GUI:
+        return
+    from multitrackpy.gui import curves
+    from multitrackpy.session import Session
+    with tempfile.TemporaryDirectory() as tmp:
+        session = Session(write_result(tmp)[0])
+        result, found = session.result, curves.available(session)
+
+        def position(base):
+            return np.stack([found[name].calculate(session, base) for name in 'xyz'], axis=1)
+
+        eyes = session.scene.points_in('anatomy', 'world', result.fridx)[:, :2].mean(axis=1)
+        assert np.allclose(position('world'), eyes, atol=1e-3, equal_nan=True) and np.all(np.isnan(position('world')[7]))
+        assert found['x'].describe(session, 'world') == 'between the eyes, in world'
+        assert np.all(np.isnan(position('tracking_leds'))) and 'does not move' in found['x'].describe(session, 'tracking_leds')
+        session.scene.set_transformation(None, 'anat')
+        assert np.allclose(position('camera_system'), result.t, equal_nan=True)  # a model without struts
+        # Three struts through a point
+        hub, ends = np.array([1.0, -2, 0.5]), np.array([[3, 0, 1], [-1, 2, 1], [-1, -2, 1.5]])
+        result.model.space_coords = hub + np.concatenate([ends, ends / 2, ends[1:] / 3])
+        result.model.struts = [[0, 3], [1, 4, 6], [2, 5, 7]]
+        assert np.allclose(result.model.hub(), hub)
+        assert np.allclose(position('camera_system'), result.R @ hub + result.t, equal_nan=True)
+        assert found['z'].describe(session, 'camera_system') == 'where the struts meet, in camera_system'
+
+
 def test_status_strip():
     if not HAVE_GUI:
         return
@@ -304,7 +332,13 @@ def test_main_window(screenshots=None):
         assert f'pitch {pitch:.1f}°' in angles.label.text() and f'yaw {yaw:.1f}°' in angles.label.text()
         x, y = angles.curves['pitch'].getData()
         assert len(x) == 120 and np.isclose(y[x == 40][0], pitch)
+        for name in 'xyz':
+            timeline.boxes[name].setChecked(True)
+        assert 'between the eyes, in world' in timeline.curve_plots['position'].label.text()
+        app.processEvents()
         shot('1_timeline')
+        for name in 'xyz':
+            timeline.boxes[name].setChecked(False)
         timeline.boxes['yaw'].setChecked(False)
         assert list(angles.curves) == ['pitch', 'roll'] and 'yaw' not in angles.label.text()
         timeline.boxes['yaw'].setChecked(True)
