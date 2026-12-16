@@ -372,7 +372,7 @@ def test_main_window(screenshots=None):
             one.setWindowFlags(QtCore.Qt.Tool | QtCore.Qt.FramelessWindowHint)
             one.setGeometry(50, 60, 500, 400)
             one.show()
-            wait(150)
+            wait(350)
             assert one.isFloating() and one.isVisible() and one.geometry() == QtCore.QRect(50, 60, 500, 400)
             assert not one.windowFlags() & QtCore.Qt.FramelessWindowHint and one.windowFlags() & QtCore.Qt.WindowTitleHint
         window.timeline_dock.setFloating(False)
@@ -1508,49 +1508,51 @@ def test_locating_files_in_the_window(screenshots=None):
 
 
 def test_dragging_a_dock_out():
-    """A dock gets no new window while it is dragged. On Wayland, Qt waits for the end of the drag while it handles a
-    mouse event, and reports no pressed button."""
+    """A dock gets its frame when the drag has ended. On Wayland, Qt waits for that while it handles a mouse event, and
+    then misses the release of the button."""
     if not HAVE_GUI:
         return
     from PySide6 import QtTest
     from multitrackpy.gui.docks import ViewRegion
     app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
-    region = ViewRegion()
-    region.resize(800, 600)
-    for name in 'abc':
-        region.add_view(QtWidgets.QLabel(name), name)
-    region.tile()
-    region.show()
-    wait(50)
-    dock, frameless = region.docks[2], []
+    for by_desktop in (True, False):
+        region = ViewRegion()
+        region.resize(800, 600)
+        for name in 'abc':
+            region.add_view(QtWidgets.QLabel(name), name)
+        region.tile()
+        region.show()
+        wait(50)
+        dock, during = region.docks[2], []
 
-    def drag(floating):
-        dock.setWindowFlags(QtCore.Qt.Tool | QtCore.Qt.FramelessWindowHint)  # as some desktops do
-        dock.show()
-        wait(300)
-        frameless.append(bool(dock.windowFlags() & QtCore.Qt.FramelessWindowHint))
+        def has_frame():
+            return not dock.windowFlags() & QtCore.Qt.FramelessWindowHint
 
-    dock.topLevelChanged.connect(drag, QtCore.Qt.SingleShotConnection)
-    original = QtWidgets.QApplication.mouseButtons
-    QtWidgets.QApplication.mouseButtons = staticmethod(lambda: QtCore.Qt.NoButton)
-    try:
+        def drag(floating):
+            dock.setWindowFlags(QtCore.Qt.Tool | QtCore.Qt.FramelessWindowHint)  # as some desktops do
+            dock.show()
+            if by_desktop:
+                wait(400)
+            during.append(has_frame())
+
+        dock.topLevelChanged.connect(drag, QtCore.Qt.SingleShotConnection)
         start = dock.mapTo(region, QtCore.QPoint(40, 8))
         QtTest.QTest.mousePress(region.windowHandle(), QtCore.Qt.LeftButton, QtCore.Qt.NoModifier, start)
-        for k in (5, 20, 40):
+        for k in (5, 3000):  # not above the region, where it would be docked again
             QtTest.QTest.mouseMove(region.windowHandle(), start + QtCore.QPoint(k, k))
-            app.processEvents()
-        assert frameless == [True] and dock.isFloating() and QtWidgets.QWidget.mouseGrabber() is dock
-        wait(300)
-        assert dock.windowFlags() & QtCore.Qt.FramelessWindowHint  # still dragged
-        dock.releaseMouse()
-        wait(300)
-        assert dock.isFloating() and dock.isVisible() and not dock.windowFlags() & QtCore.Qt.FramelessWindowHint
-    finally:
-        QtWidgets.QApplication.mouseButtons = original
-        QtTest.QTest.mouseRelease(region.windowHandle(), QtCore.Qt.LeftButton)
-    region.close_all()
-    region.close()
-    app.processEvents()
+        assert during == [False] and dock.isFloating(), (during, dock.isFloating())
+        wait(400)
+        if by_desktop:  # it has ended, without a release
+            assert QtWidgets.QWidget.mouseGrabber() is None and has_frame()
+        else:
+            assert QtWidgets.QWidget.mouseGrabber() is dock and not has_frame()
+        QtTest.QTest.mouseRelease(region.windowHandle(), QtCore.Qt.LeftButton, QtCore.Qt.NoModifier,
+                                  start + QtCore.QPoint(3000, 3000))
+        wait(400)
+        assert QtWidgets.QWidget.mouseGrabber() is None and has_frame() and dock.isFloating() and dock.isVisible()
+        region.close_all()
+        region.close()
+        app.processEvents()
 
 
 def test_a_result_that_is_not_there():

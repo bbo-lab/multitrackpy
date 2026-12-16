@@ -2,7 +2,7 @@
 dragged to other places, next to each other or out of the window and back, and have no frames inside the main window."""
 from math import ceil, sqrt
 
-from PySide6 import QtCore, QtWidgets
+from PySide6 import QtCore, QtGui, QtWidgets
 
 LEFT = QtCore.Qt.LeftDockWidgetArea
 # A tool window: it stays above the main window, and the keys of the main window work in it
@@ -12,45 +12,63 @@ FRAME = (QtCore.Qt.Tool | QtCore.Qt.CustomizeWindowHint | QtCore.Qt.WindowTitleH
 
 class Dock(QtWidgets.QDockWidget):
     """A dock that gets the usual window frame when it is taken out of the window. On some desktops (Linux) Qt shows it
-    without one, and then it cannot be resized."""
+    without one, and then it cannot be resized.
+
+    On Wayland, the desktop moves a dock that is dragged out. Qt waits for the end of that while it handles the mouse
+    event that started it. The dock must not get a new window meanwhile. Afterwards, Qt does not notice that the button
+    was released: all clicks in the program go to the dock, until it gets a release."""
 
     def __init__(self, title, parent=None):
         super().__init__(title, parent)
         self._mouse_events = 0  # that are being handled
+        self._moved_by_desktop = False
         self.topLevelChanged.connect(lambda floating: self._check_frame())
+
+    def _check_drag(self):
+        if self._mouse_events:  # timers only run while an event is handled if Qt waits in there
+            self._moved_by_desktop = True
 
     def showEvent(self, event):
         super().showEvent(event)
         self._check_frame()
 
     def event(self, event):
-        if event.type() != QtCore.QEvent.MouseMove:
+        if event.type() not in (QtCore.QEvent.MouseMove, QtCore.QEvent.MouseButtonRelease):
             return super().event(event)
         self._mouse_events += 1
+        QtCore.QTimer.singleShot(0, self, self._check_drag)
         try:
             return super().event(event)
         finally:
             self._mouse_events -= 1
+            if self._moved_by_desktop and not self._mouse_events:
+                self._moved_by_desktop = False
+                QtCore.QTimer.singleShot(0, self, self._release)
+            elif event.type() == QtCore.QEvent.MouseButtonRelease:
+                self._check_frame()
 
-    def _dragged(self):
-        """Whether the dock is being dragged. On Wayland, the desktop moves the window, and Qt waits for the end of that
-        while it handles the mouse event that started it, without knowing whether the button is pressed. With a new
-        window meanwhile, it would wait forever and ignore the mouse in the whole program."""
-        return (self._mouse_events > 0 or QtWidgets.QWidget.mouseGrabber() is self
-                or QtWidgets.QApplication.mouseButtons() != QtCore.Qt.NoButton)
+    def _release(self):
+        """The release of the mouse button that Qt missed."""
+        if QtWidgets.QWidget.mouseGrabber() is self:
+            cursor = QtCore.QPointF(QtGui.QCursor.pos())
+            QtWidgets.QApplication.sendEvent(self, QtGui.QMouseEvent(
+                QtCore.QEvent.MouseButtonRelease, self.mapFromGlobal(cursor), cursor, QtCore.Qt.LeftButton,
+                QtCore.Qt.NoButton, QtCore.Qt.NoModifier))
+            if QtWidgets.QWidget.mouseGrabber() is self:
+                self.releaseMouse()
+        self._check_frame()
 
     def _check_frame(self):
         if self._needs_frame():
-            QtCore.QTimer.singleShot(50, self, self._give_frame)
+            QtCore.QTimer.singleShot(200, self, self._give_frame)  # after the release of a double click
 
     def _needs_frame(self):
-        return self.isFloating() and self.isVisible() and bool(self.windowFlags() & QtCore.Qt.FramelessWindowHint)
+        """Not while it is dragged: the frame follows with the release."""
+        return (self.isFloating() and self.isVisible() and bool(self.windowFlags() & QtCore.Qt.FramelessWindowHint)
+                and not self._mouse_events and QtWidgets.QWidget.mouseGrabber() is not self)
 
     def _give_frame(self):
         if not self._needs_frame():
-            return
-        if self._dragged():
-            QtCore.QTimer.singleShot(100, self, self._give_frame)
             return
         geometry = self.geometry()
         self.setWindowFlags(FRAME)
