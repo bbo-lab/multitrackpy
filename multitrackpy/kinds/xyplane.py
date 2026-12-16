@@ -1,4 +1,4 @@
-"""Points on a horizontal plane, counterclockwise around an area: they define world, with z up along gravity."""
+"""Points around an area on a horizontal plane: they define world. The normal (z) is determined using the right-hand rule."""
 import numpy as np
 
 from multitrackpy import frames
@@ -34,8 +34,10 @@ class XYPlane(Kind):
             return ''  # then there is no world, and system() says why
         if (rig.centers.mean(axis=0) - plane.point) @ plane.normal > 0:
             return ''
-        return ("Marked clockwise as seen from the cameras, so z points away from them. If the cameras are above the plane, "
-                "mark the points counterclockwise")
+        return "z points away from the cameras"
+
+    def describe(self, points, unit):
+        return "The normal is determined using the right-hand rule"
 
 
 def plane_outline(points):

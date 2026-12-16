@@ -152,10 +152,9 @@ sets the selected point there, dragging moves a click, and a right click removes
 different frames. The dashed lines show where the selected point has to be according to its other clicks. Two
 kinds of objects define a coordinate system:
 
-- an **xy plane** (three or more points on the floor, one after the other around an area and **counterclockwise as seen
-  from above**): `world`, with the origin at the first point and x towards the second. The order of the points gives the
-  direction of z, by the right-hand rule; the dock warns if z points away from the cameras. If the outline crosses
-  itself, there is no `world`. The area between the points is drawn, e.g. the arena if its corners are marked; with
+- an **xy plane** (three or more points on the floor, one after the other around an area): `world`, with the origin at
+  the first point and x towards the second. The normal (z) is determined using the right-hand rule; the dock warns if it
+  points away from the cameras. If the outline crosses itself, there is no `world`. The area between the points is drawn, e.g. the arena if its corners are marked; with
   three points, the fourth corner is that of a parallelogram;
 - an **anatomy** (`eye_left`, `eye_right`, `nose`): `anat`, with x forward, y left, z up, the origin between the
   eyes, and forward pitched up from the eyes–nose line by the pitch offset (none 0°, rat 30°, mouse 40°, or

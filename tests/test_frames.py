@@ -210,7 +210,7 @@ def test_marked_objects_and_their_files():
         'method': 'plane_fit', 'normal': 'right_hand', 'origin': 'p0', 'up': 'normal', 'east': ['p0', 'p1'],
         'north': 'orthogonal', 'steps': ['up', 'east', 'north']}
     assert kinds.of('xyplane').warning(plane.solution['points'], rig) == ''
-    assert 'away from them' in kinds.of('xyplane').warning(plane.solution['points'][::-1], rig)
+    assert 'away from the cameras' in kinds.of('xyplane').warning(plane.solution['points'][::-1], rig)
     # Three points define a plane, two do not: the points are solved, but there is no transformation
     plane.remove_click('p2'), plane.remove_click('p3'), plane.remove_click('p4', camera=0)
     assert plane.solve(rig)['n_views'].tolist() == [3, 3, 0, 0, 2] and tf.from_object(plane, rig) is not None
