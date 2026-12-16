@@ -70,11 +70,11 @@ every frame the transformation from there into `camera_system`, the coordinate s
 |---|---|
 | `fridx` | frame index, **0-based** |
 | `time` | frame time (only with `--time_files`) |
-| `status` | 0: failed, 1: ok, 2: decided by its neighbors, 3: ambiguous and undecided, 4: set by hand |
-| `flags` | bit 1: frame was ambiguous, bit 2: pose jumps relative to both neighboring frames |
+| `status` | 0 `failed`, 1 `ok`, 2 `resolved`: ambiguous, decided by its neighbors, 3 `ambiguous`: undecided, 4 `manual`: set by hand |
+| `flags` | sum of 1 `ambiguous`: frame was ambiguous, and 2 `jump`: pose jumps relative to both neighboring frames |
 | `n_cams` | cameras with a usable frame |
 | `x`, `y`, `z` | position `t` of the origin of `tracking_leds` in `camera_system`. **`nan` for failed frames** |
-| `rx`, `ry`, `rz` | rotation vector (axis × angle in rad, as `cv2.Rodrigues`) of `R`. Pose: `x_camera_system = R @ x_tracking_leds + t` |
+| `rx`, `ry`, `rz`, `rw` | `R` as quaternion, with the scalar part last (as in `bbo.geometry` and scipy) and `rw` ≥ 0 |
 | `score` | number of LED views (LED × camera) explained by the pose, weighted by their fit |
 | `n_obs`, `n_single` | LED views matched; of these with a blob of their own |
 | `n_leds`, `n_leds_multi` | different LEDs matched; matched in at least two cameras |
@@ -85,11 +85,16 @@ every frame the transformation from there into `camera_system`, the coordinate s
  * `PREFIX_transformation_tracking_leds_to_camera_system_candidates.csv`: all candidate poses of ambiguous frames
    (`fridx`, `candidate`, `selected`, pose, `score`).
 
+For all transformations, `convention: x_to = R @ x_from + t` with the coordinate systems in `from` and `to`. The entry
+`pose` of the main file names the columns of `t` and `R`: `{t: [x, y, z], quat: [rx, ry, rz, rw]}`. Older results have
+rotation vectors (axis × angle in rad), `{t: [x, y, z], rotvec: [rx, ry, rz]}`, and no such entry; they can be read, and
+are converted when they are saved again. `unit` is that of the calibration, cm if it does not name one.
+
 Files of versions before 3.0 (`PREFIX_model.yml`, `PREFIX_poses.*`) are not read.
 
-Positions are written with 4 and rotation vectors with 5 decimal digits (1 µm for a calibration in cm); change this
+Positions are written with 4 and quaternions with 5 decimal digits (1 µm for a calibration in cm); change this
 with `--out_decimals_position N` and `--out_decimals_rotation N`. A recording of 700,000 frames gives a table of
-about 60 MB.
+about 65 MB.
 
 ```python
 from multitrackpy.results import TrackingResult

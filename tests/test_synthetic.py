@@ -6,7 +6,7 @@ import numpy as np
 import calibcamlib
 from scipy.spatial.transform import Rotation
 
-from multitrackpy import detection, modelbuilder, objectmodel, results, timing, tracker
+from multitrackpy import detection, modelbuilder, objectmodel, results, textio, timing, tracker
 from multitrackpy.cameras import CameraRig
 from multitrackpy.observations import ObservationSource
 
@@ -267,6 +267,30 @@ def test_result_file_roundtrip(tmp_path=None):
             raise AssertionError("misspelled option was not noticed")
         except KeyError:
             pass
+        # A result written before there were quaternions: rotation vectors, and no entry that says so
+        info = textio.read_yaml(Path(tmp) / 'fine.yml')
+        assert info['pose'] == {'t': ['x', 'y', 'z'], 'quat': ['rx', 'ry', 'rz', 'rw']}
+        assert info['convention'] == 'x_to = R @ x_from + t' and info['columns']['flags'] == {'bits': {'ambiguous': 1, 'jump': 2}}
+        assert info['columns']['status']['values']['manual'] == results.STATUS_MANUAL
+        for name in ('fine.csv', 'fine_candidates.csv'):
+            tab = textio.read_table(Path(tmp) / name, text_columns=('match',))
+            quat = np.stack([tab[k] for k in ('rx', 'ry', 'rz', 'rw')], axis=1)
+            ok = np.isfinite(quat[:, 0])
+            assert np.all(quat[ok, 3] >= 0) and np.allclose(np.linalg.norm(quat[ok], axis=1), 1)
+            rvec = np.full((len(ok), 3), np.nan)
+            rvec[ok] = Rotation.from_quat(quat[ok]).as_rotvec()
+            tab.pop('rw'), tab.update(zip(('rx', 'ry', 'rz'), rvec.T))
+            textio.write_table(Path(tmp) / name.replace('fine', 'old'), [
+                (k, v if k == 'match' else textio.format_float(v, 8)) for k, v in tab.items()])
+        info.pop('pose')
+        textio.write_yaml(Path(tmp) / 'old.yml', info)
+        old = results.TrackingResult.load(Path(tmp) / 'old.yml')
+        textio.write_yaml(Path(tmp) / 'old.yml', {**info, 'pose': {'t': ['x', 'y', 'z'], 'euler': ['rx', 'ry', 'rz']}})
+        try:
+            results.TrackingResult.load(Path(tmp) / 'old.yml')
+            raise AssertionError("a representation that is not known was not noticed")
+        except ValueError:
+            pass
         det.save(Path(tmp) / 'det.h5')
         det2 = detection.Detections.load(Path(tmp) / 'det.h5')
 
@@ -278,7 +302,8 @@ def test_result_file_roundtrip(tmp_path=None):
     assert len(row['x'].split('.')[1]) == 4 and len(row['rx'].split('.')[1]) == 5  # default decimal digits
     assert dict(zip(header, lines[8].split('\t')))['x'] == 'nan'  # failed frame
 
-    for res, tol in ((loaded, 1e-4), (fine, 1e-7)):
+    for res, tol in ((loaded, 1e-4), (fine, 1e-7), (old, 1e-7)):
+        assert 'rw' not in res.quality
         assert np.array_equal(res.fridx, result.fridx) and res.fridx[0] == 0
         assert np.array_equal(res.status, result.status) and np.array_equal(res.flags, result.flags)
         assert np.array_equal(res.n_cams, result.n_cams)

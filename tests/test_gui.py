@@ -79,6 +79,7 @@ def test_session_opens_a_result():
         for file in (main, main.with_suffix('.csv'), naming.object_file(main.parent / 'a', 'anatomy')):
             session = Session(file)  # any file of the result
             assert session.tracking_file == main and session.prefix == main.parent / 'a'
+        assert session.rig.unit == session.result.model.unit == 'cm'  # the calibration does not name one
         assert session.n_cams == 4 and session.video_found == [False] * 4 and len(session.notes) == 1
         assert sorted(session.marking.objects) == ['anatomy', 'xyplane']
         assert session.scene.systems() == ['camera_system', 'world', 'tracking_leds', 'anat']

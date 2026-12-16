@@ -27,8 +27,15 @@ STATUS_NAMES = {STATUS_FAILED: 'failed', STATUS_OK: 'ok', STATUS_RESOLVED: 'reso
 FLAG_AMBIGUOUS = 1  # Several clearly different poses explained the frame about equally well
 FLAG_JUMP = 2  # Pose is far from the poses of both neighboring frames
 
+CONVENTION = 'x_to = R @ x_from + t'  # of all transformation files, with the names in their entries 'from' and 'to'
+
 POSITION_COLUMNS = ('x', 'y', 'z')
-ROTATION_COLUMNS = ('rx', 'ry', 'rz')
+ROTATION_COLUMNS = ('rx', 'ry', 'rz', 'rw')  # quaternion, as in bbo.geometry.RigidTransform.as_map
+# Entry 'pose' of the main file: the columns of t, and those of R under the name of the representation. Files without
+# this entry hold rotation vectors
+ROTATIONS = {'quat': geometry.matrices_from_quaternions, 'rotvec': geometry.matrices_from_rotation_vectors}
+POSE_ENTRY = {'t': POSITION_COLUMNS, 'quat': ROTATION_COLUMNS}
+POSE_ENTRY_BEFORE = {'t': POSITION_COLUMNS, 'rotvec': ('rx', 'ry', 'rz')}
 
 
 class QualityColumn(NamedTuple):
@@ -73,12 +80,11 @@ def column_descriptions():
     return {
         'fridx': 'frame index, 0-based',
         'time': 'frame time (only if frame times were given)',
-        'status': '0: failed, 1: ok, 2: ambiguous frame decided by its neighbors, 3: ambiguous and undecided, '
-                  '4: set by hand',
-        'flags': 'bit mask, 1: frame was ambiguous, 2: pose jumps relative to both neighboring frames',
+        'status': {'values': {name: value for value, name in STATUS_NAMES.items()}},
+        'flags': {'bits': {'ambiguous': FLAG_AMBIGUOUS, 'jump': FLAG_JUMP}},
         'n_cams': 'cameras with a usable frame',
-        'x, y, z': 'position of the origin of tracking_leds in camera_system (calibration units)',
-        'rx, ry, rz': 'rotation vector tracking_leds -> camera_system (rad)',
+        **{name: 'translation, nan without pose' for name in POSITION_COLUMNS},
+        **{name: 'rotation, nan without pose' for name in ROTATION_COLUMNS},
         **{name: column.description for name, column in QUALITY_COLUMNS.items()},
         'match': 'optional; per camera (separated by |) one digit per LED, 0: not found, 1: found, 2: found in a '
                  'blob shared with other LEDs',
@@ -88,7 +94,7 @@ def column_descriptions():
 def get_default_output_opts():
     return {
         'decimals_position': 4,  # Decimal digits of x, y, z (calibration units; 4: 1 um for a calibration in cm)
-        'decimals_rotation': 5,  # Decimal digits of the rotation vector (rad; 5: < 1 um at 5 cm from the origin)
+        'decimals_rotation': 5,  # Decimal digits of the quaternion (5: < 1 um at 5 cm from the origin)
         'decimals_time': 6,  # Decimal digits of the frame times
         'match': False,  # Write which LED was found in which camera (larger files; can be recomputed)
     }
@@ -207,9 +213,9 @@ class TrackingResult:
         fmt_int, fmt_float = textio.format_int, textio.format_float
 
         def pose_columns(R, t):
-            rvec = geometry.rotation_vectors(R)
+            quat = geometry.quaternions(R)
             return ([(name, fmt_float(t[:, k], dp)) for k, name in enumerate(POSITION_COLUMNS)] +
-                    [(name, fmt_float(rvec[:, k], dr)) for k, name in enumerate(ROTATION_COLUMNS)])
+                    [(name, fmt_float(quat[:, k], dr)) for k, name in enumerate(ROTATION_COLUMNS)])
 
         columns = [('fridx', fmt_int(self.fridx))]
         if self.times is not None:
@@ -246,15 +252,9 @@ class TrackingResult:
             'time': 'dynamic',
             'unit': self.model.unit,
             'files': {'table': csv_file.name, 'candidates': cand_file.name},
-            'convention': f'x_{naming.CAMERA_SYSTEM} = R @ x_{naming.TRACKING_LEDS} + t, per row of the table, with '
-                          f't = (x, y, z) and R = rotation matrix of the rotation vector (rx, ry, rz) (axis * angle '
-                          f'in rad, as in cv2.Rodrigues or scipy.spatial.transform.Rotation.from_rotvec). '
-                          f'{naming.TRACKING_LEDS}: coordinate system of the LEDs (object {naming.LEDS}), '
-                          f'{naming.CAMERA_SYSTEM}: that of the calibration, in its units. fridx is 0-based. Frames '
-                          f'without pose are nan.',
+            'convention': CONVENTION,
+            'pose': POSE_ENTRY,
             'columns': column_descriptions(),
-            'status': dict(STATUS_NAMES),
-            'flag_bits': {'ambiguous': FLAG_AMBIGUOUS, 'jump': FLAG_JUMP},
             'output_opts': o,
             'meta': self.meta,
         }
@@ -275,13 +275,16 @@ class TrackingResult:
         model = ObjectModel.load(provenance.find(info_file, leds, file_header.get('dep-hash_leds')))
         tab = textio.read_table(csv_file, text_columns=('match',))
         n = len(tab['fridx'])
-        known = set(('fridx', 'time', 'status', 'flags', 'n_cams', 'match') + POSITION_COLUMNS + ROTATION_COLUMNS +
-                    STANDARD_QUALITY)
+        pose = info.get('pose') or POSE_ENTRY_BEFORE
+        rotation = next((name for name in ROTATIONS if name in pose), None)
+        if rotation is None:
+            raise ValueError(f"{info_file}: pose needs the columns of one of {', '.join(ROTATIONS)}, it has {list(pose)}")
+        known = {'fridx', 'time', 'status', 'flags', 'n_cams', 'match', *pose['t'], *pose[rotation], *STANDARD_QUALITY}
         match = _parse_match(tab['match'], model.n_leds) if 'match' in tab else None
 
         def poses(table):
-            return (geometry.rotation_matrices(np.stack([table[k] for k in ROTATION_COLUMNS], axis=1)),
-                    np.stack([table[k] for k in POSITION_COLUMNS], axis=1))
+            return (ROTATIONS[rotation](np.stack([table[k] for k in pose[rotation]], axis=1)),
+                    np.stack([table[k] for k in pose['t']], axis=1))
 
         cand = textio.read_table(cand_file) if cand_file.is_file() else {'fridx': np.zeros(0)}
         fridx = tab['fridx'].astype(np.int64)

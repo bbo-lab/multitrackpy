@@ -12,9 +12,13 @@ import numpy as np
 import calibcamlib
 
 
+DEFAULT_UNIT = 'cm'  # of calibrations that do not name theirs
+
+
 class CameraRig:
     def __init__(self, camerasystem: calibcamlib.Camerasystem, offsets=None):
         self.camerasystem = camerasystem
+        self.unit = camerasystem.unit or DEFAULT_UNIT
         self.n_cams = len(camerasystem.cameras)
         if offsets is None:
             offsets = np.zeros((self.n_cams, 2))

@@ -109,9 +109,14 @@ def test_corrections_file():
         read = corr.load(file)
         assert list(read) == [5, 9, 20] and [c.action for c in read.values()] == [corr.POSE, corr.LED, corr.REJECT]
         assert read[9].marks == made[9].marks and displacement(read[5].R, read[5].t, R[3], t[3]) < 1e-4
+        # Files written before there were quaternions hold a rotation vector, here 90 degrees around z
+        names = ['fridx', 'action', 'camera', 'led', 'x', 'y'] + [f'pose_{k}' for k in ('x', 'y', 'z', 'rx', 'ry', 'rz')]
+        file.write_text('\t'.join(names) + '\n4\tpose\t-1\t-\tnan\tnan\t1\t2\t3\t0\t0\t1.5707963\n')
+        old = corr.load(file)[4]
+        assert np.allclose(old.R, [[0, -1, 0], [1, 0, 0], [0, 0, 1]], atol=1e-6) and np.allclose(old.t, [1, 2, 3])
         corr.save(file, {})
         assert corr.load(file) == {}
-        file.write_text(file.read_text() + '1\tother\t-1\t-' + '\tnan' * 8 + '\n')
+        file.write_text(file.read_text() + '1\tother\t-1\t-' + '\tnan' * 9 + '\n')
         raises(corr.load, file, text='unknown action')
 
 

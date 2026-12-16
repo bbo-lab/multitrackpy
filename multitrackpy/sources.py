@@ -40,6 +40,8 @@ class Sources:
         if offsets is None and self.detections is not None:
             offsets = self.detections.sensor_offsets
         self.rig = CameraRig.load(self.calibration, None if offsets is None else np.asarray(offsets, dtype=float))
+        if result.model.unit is None:  # older results
+            result.model.unit = self.rig.unit
 
     def _path(self, entry):
         """The recorded path of a file that the result names."""

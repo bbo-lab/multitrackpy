@@ -19,7 +19,7 @@ from pathlib import Path
 import numpy as np
 
 from multitrackpy import frames, kinds, naming, plugins, provenance, textio
-from multitrackpy.results import TRANSFORMATION_FORMAT as FORMAT, TrackingResult
+from multitrackpy.results import CONVENTION, TRANSFORMATION_FORMAT as FORMAT, TrackingResult
 
 
 @dataclass
@@ -118,7 +118,7 @@ def save(transformation, tracking_file):
         'to': tr.target,
         **({} if tr.axes is None else {'axes': tr.axes}),
         'time': 'fixed',
-        'convention': f'x_{tr.target} = R @ x_{tr.source} + t',
+        'convention': CONVENTION,
         'R': np.round(tr.R, 10),
         't': np.round(tr.t, 6),
         'made_from': None if tr.made_from is None else f'./{naming.object_file(prefix, tr.made_from).name}',

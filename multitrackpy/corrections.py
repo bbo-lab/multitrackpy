@@ -12,7 +12,7 @@ The file is source data: apply() puts the corrections into a result, also into o
 rejected ones `failed`.
 
 Columns: fridx, action, camera (0-based, -1: none), led (-: none), x, y (led: pixels of the video, 0-based),
-pose_x ... pose_rz (pose: as in the pose table).
+pose_x ... pose_rw (pose: as in the pose table). Older files have no pose_rw: pose_rx, pose_ry, pose_rz are a rotation vector.
 """
 import logging
 from dataclasses import dataclass, field
@@ -29,7 +29,7 @@ from multitrackpy.pose import (MATCH_MERGED, PoseCandidate, PoseSolver, get_defa
 
 logger = logging.getLogger(__name__)
 LED, POSE, REJECT = 'led', 'pose', 'reject'
-_POSE_COLUMNS = ('pose_x', 'pose_y', 'pose_z', 'pose_rx', 'pose_ry', 'pose_rz')
+_POSE_COLUMNS = ('pose_x', 'pose_y', 'pose_z', 'pose_rx', 'pose_ry', 'pose_rz', 'pose_rw')
 MIN_LEDS, MIN_CAMERAS, MIN_VIEWS = 3, 2, 4
 
 
@@ -53,15 +53,15 @@ def corrections_file(prefix):
 def save(filename, corrections, header=None):
     """corrections: dict fridx -> Correction."""
     rows = []
-    nan2, nan6 = (np.nan,) * 2, (np.nan,) * 6
+    nan2, no_pose = (np.nan,) * 2, (np.nan,) * len(_POSE_COLUMNS)
     for fridx in sorted(corrections):
         c = corrections[fridx]
         if c.action == LED:
-            rows += [(fridx, LED, cam, led, *xy, *nan6) for (cam, led), xy in sorted(c.marks.items())]
+            rows += [(fridx, LED, cam, led, *xy, *no_pose) for (cam, led), xy in sorted(c.marks.items())]
         elif c.action == POSE:
-            rows.append((fridx, POSE, -1, '-', *nan2, *c.t, *geometry.rotation_vectors(c.R[None])[0]))
+            rows.append((fridx, POSE, -1, '-', *nan2, *c.t, *geometry.quaternions(c.R[None])[0]))
         else:
-            rows.append((fridx, REJECT, -1, '-', *nan2, *nan6))
+            rows.append((fridx, REJECT, -1, '-', *nan2, *no_pose))
     names = ('fridx', 'action', 'camera', 'led', 'x', 'y') + _POSE_COLUMNS
     decimals = {'x': 2, 'y': 2, **{name: 5 for name in _POSE_COLUMNS}}
     table = []
@@ -87,8 +87,9 @@ def load(filename):
             c = out.setdefault(fridx, Correction(LED))
             c.marks[(int(tab['camera'][i]), str(tab['led'][i]))] = (float(tab['x'][i]), float(tab['y'][i]))
         elif action == POSE:
-            values = np.array([tab[name][i] for name in _POSE_COLUMNS], dtype=float)
-            out[fridx] = Correction(POSE, R=geometry.rotation_matrices(values[None, 3:])[0], t=values[:3])
+            values = np.array([tab[name][i] for name in _POSE_COLUMNS if name in tab], dtype=float)
+            matrices = geometry.matrices_from_quaternions if 'pose_rw' in tab else geometry.matrices_from_rotation_vectors
+            out[fridx] = Correction(POSE, R=matrices(values[None, 3:])[0], t=values[:3])
         elif action == REJECT:
             out[fridx] = Correction(REJECT)
         else:

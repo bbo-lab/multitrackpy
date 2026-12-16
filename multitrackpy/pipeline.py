@@ -127,12 +127,13 @@ def run(calibration, videos, out, model=None, frame_offsets=None, time_files=Non
     model_source = None
     if model is None:
         model_obj = modelbuilder.build_model(recording.source, model_fridxs, model_opts, pose_opts,
-                                             unit=rig.camerasystem.unit, n_cpu=n_cpu)
+                                             unit=rig.unit, n_cpu=n_cpu)
     elif isinstance(model, ObjectModel):
         model_obj = model
     else:
         model_source = decode_path(model)
         model_obj = ObjectModel.load(model_source)
+    model_obj.unit = model_obj.unit or rig.unit
     corrected = _carry_corrections(files.poses, files.poses, model_obj)
     video_deps = {f'video{i}': v for i, v in enumerate(videos)}
     _save_model(model_obj, files.model, calibration, model_source, sized=video_deps)
@@ -207,6 +208,7 @@ def replace_model(poses, model, out=None, use_old_poses=True, detections=None, c
     old_folder, here = poses.parent, files.poses.parent
     made_from = Sources(old, poses, calibration=calibration, detections=detections, strict=True)
     calibration, rig = made_from.calibration, made_from.rig
+    model_obj.unit = model_obj.unit or rig.unit
     for key in ('videos', 'time_files'):
         if meta.get(key):
             meta[key] = [move_path(v, old_folder, here) for v in meta[key]]

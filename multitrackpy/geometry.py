@@ -5,7 +5,7 @@ them per frame in stacked arrays. `rigid_transforms` converts to bbo.geometry.Ri
 with those.
 
 Relation to bbo.geometry:
- * rotation_vectors, rotation_matrices and lines_meeting_point use bbo.geometry (rot_from_nanmatrix,
+ * quaternions, matrices_from_rotation_vectors and lines_meeting_point use bbo.geometry (rot_from_nanmatrix,
    from_rotvec_rot, intersect, point_line_distance).
  * kabsch is bbo.geometry.align_points for stacks of point sets, with arrays as result.
  * closest_points_between_line_pairs is the function of this name of bbo.geometry for unit directions, line_fit
@@ -18,6 +18,7 @@ import numpy as np
 from bbo import geometry as bbo_geometry
 from scipy.sparse import csr_matrix
 from scipy.sparse.csgraph import connected_components
+from scipy.spatial.transform import Rotation
 
 
 # ---------------------------------------------------------------------------------------------------------------------
@@ -33,12 +34,22 @@ def rotvec_to_matrix(w):
     return np.eye(3) + np.sin(theta) / theta * K + (1 - np.cos(theta)) / theta ** 2 * (K @ K)
 
 
-def rotation_vectors(R):
-    """Rotation matrices (n, 3, 3) -> rotation vectors (n, 3). NaN stays NaN."""
-    return bbo_geometry.rot_from_nanmatrix(np.asarray(R, dtype=float).reshape(-1, 3, 3)).as_rotvec()
+def quaternions(R):
+    """Rotation matrices (n, 3, 3) -> quaternions (n, 4) as x, y, z, w with w >= 0. NaN stays NaN."""
+    q = bbo_geometry.rot_from_nanmatrix(np.asarray(R, dtype=float).reshape(-1, 3, 3)).as_quat()
+    return np.where(q[:, 3:] < 0, -q, q)
 
 
-def rotation_matrices(rvec):
+def matrices_from_quaternions(q):
+    """Quaternions (n, 4) as x, y, z, w, of any length and sign -> rotation matrices (n, 3, 3). NaN stays NaN."""
+    q = np.asarray(q, dtype=float).reshape(-1, 4)
+    R, ok = np.full((len(q), 3, 3), np.nan), np.all(np.isfinite(q), axis=1)
+    if np.any(ok):
+        R[ok] = Rotation.from_quat(q[ok]).as_matrix()
+    return R
+
+
+def matrices_from_rotation_vectors(rvec):
     """Rotation vectors (n, 3) -> rotation matrices (n, 3, 3). NaN stays NaN."""
     return bbo_geometry.from_rotvec_rot(np.asarray(rvec, dtype=float).reshape(-1, 3)).as_matrix()
 
