@@ -9,7 +9,8 @@ The object holds the points (the measurement), the transformation file holds the
 the pitch offset, ...) and its result, and names the object it was made from. So a rule can be changed without touching the
 object.
 
-    PREFIX_transformation_FROM_to_TO.yml:   from, to, axes, time: fixed, R, t (x_to = R @ x_from + t), rule, made_from
+    PREFIX_transformation_FROM_to_TO.yml:   from, to, axes, time: fixed, unit, R, t (x_to = R @ x_from + t), rule,
+                                           made_from
 
 read() gives any transformation of a result; chain() connects them, e.g. anat -> world per frame.
 """
@@ -35,6 +36,7 @@ class Transformation:
     made_from: str = None  # name of that object
     quality: dict = field(default_factory=dict)
     axes: str = None  # what x, y and z of the target are: 'enu' (east, north, up), 'flu' (forward, left, up)
+    unit: str = None  # of t, None: not known
 
     @property
     def dynamic(self):
@@ -95,7 +97,7 @@ def from_object(obj, rig, *option):
         steps = {key: rule[key] for key in rule if key == 'steps'}  # stay last
         rule = {**{key: rule[key] for key in rule if key != 'steps'}, **kind.OPTION.to_rule(value), **steps}
     return Transformation(kind.LIVES_IN, kind.DEFINES, frame.R, frame.t, axes=kind.AXES, rule=rule, made_from=name,
-                          quality=quality)
+                          quality=quality, unit=data.get('unit') or rig.unit)
 
 
 def save(transformation, tracking_file):
@@ -118,6 +120,7 @@ def save(transformation, tracking_file):
         'to': tr.target,
         **({} if tr.axes is None else {'axes': tr.axes}),
         'time': 'fixed',
+        'unit': tr.unit,
         'convention': CONVENTION,
         'R': np.round(tr.R, 10),
         't': np.round(tr.t, 6),
@@ -143,7 +146,8 @@ def read(filename):
         made_from = naming.object_name(made_from)
     return Transformation(info['from'], info['to'], np.asarray(info['R'], dtype=float).reshape(3, 3),
                           np.asarray(info['t'], dtype=float).reshape(3), rule=info.get('rule') or {},
-                          made_from=made_from, quality=info.get('quality') or {}, axes=info.get('axes'))
+                          made_from=made_from, quality=info.get('quality') or {}, axes=info.get('axes'),
+                          unit=info.get('unit'))
 
 
 def chain(transformations, source, target):

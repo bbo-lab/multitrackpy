@@ -76,19 +76,21 @@ def describe_quality_column(name, decimals, description, high_is_bad=False):
     QUALITY_COLUMNS[name] = QualityColumn(int(decimals), description, high_is_bad)
 
 
-def column_descriptions():
-    return {
+def column_descriptions(names):
+    """What the columns of these names in the pose table are: name -> text, or a dict for those that hold codes."""
+    known = {
         'fridx': 'frame index, 0-based',
-        'time': 'frame time (only if frame times were given)',
+        'time': 'frame time',
         'status': {'values': {name: value for value, name in STATUS_NAMES.items()}},
         'flags': {'bits': {'ambiguous': FLAG_AMBIGUOUS, 'jump': FLAG_JUMP}},
         'n_cams': 'cameras with a usable frame',
         **{name: 'translation, nan without pose' for name in POSITION_COLUMNS},
         **{name: 'rotation, nan without pose' for name in ROTATION_COLUMNS},
         **{name: column.description for name, column in QUALITY_COLUMNS.items()},
-        'match': 'optional; per camera (separated by |) one digit per LED, 0: not found, 1: found, 2: found in a '
-                 'blob shared with other LEDs',
+        'match': 'per camera (separated by |) one digit per LED, 0: not found, 1: found, 2: found in a blob shared with '
+                 'other LEDs',
     }
+    return {name: known.get(name, '') for name in names}
 
 
 def get_default_output_opts():
@@ -231,6 +233,7 @@ class TrackingResult:
         if o['match'] and self.match is not None:
             columns.append(('match', _format_match(self.match)))
         textio.write_table(csv_file, columns, header)
+        descriptions = column_descriptions([name for name, _ in columns])
 
         c = self.candidates
         if c is not None and len(c):
@@ -254,7 +257,7 @@ class TrackingResult:
             'files': {'table': csv_file.name, 'candidates': cand_file.name},
             'convention': CONVENTION,
             'pose': POSE_ENTRY,
-            'columns': column_descriptions(),
+            'columns': descriptions,
             'output_opts': o,
             'meta': self.meta,
         }

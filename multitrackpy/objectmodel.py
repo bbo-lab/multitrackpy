@@ -82,7 +82,7 @@ class ObjectModel:
             'time': 'fixed',
             'unit': self.unit,
             'point_names': names,
-            'points': {name: {'coords': [float(v) for v in row]} for name, row in zip(names, self.space_coords)},
+            'points': {name: {'coords': [round(float(v), 6) for v in row]} for name, row in zip(names, self.space_coords)},
             'struts': None if self.struts is None else [[int(i) for i in s] for s in self.struts],
             'info': textio.to_builtin(self.info),
         }

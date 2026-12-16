@@ -318,6 +318,18 @@ def test_marked_objects_and_their_files():
             for file in sorted(repo.iterdir()):
                 assert bbo_header.check_header(file, recursive=True), file
 
+        # Their files describe the columns of their tables
+        from multitrackpy import textio
+        for name, tables in (('xyplane', ['marks']), ('target', ['marks', 'points'])):
+            info = yaml_of(repo / f'a_object_{name}.yml')
+            assert list(info['columns']) == list(info['files']) == tables
+            for table in tables:
+                tab = textio.read_table(repo / info['files'][table], text_columns=('point',))
+                assert set(tab) == set(info['columns'][table])
+        # What the packages say themselves, not what was installed some time
+        import calibcamlib
+        assert provenance.versions()['bbo-calibcamlib'] == calibcamlib.__version__
+
         # Objects hold points, transformations hold the rule and what they were made from
         info = yaml_of(repo / 'a_object_anatomy.yml')
         assert (info['format'], info['coordinate_system'], info['time'], info['unit']) == (
@@ -330,8 +342,8 @@ def test_marked_objects_and_their_files():
         assert info['rule']['pitch_offset'] == 'rat' and info['rule']['pitch_offset_deg'] == 30.0
         for tr in (to_world, to_anat):
             stored = tf.read(naming.transformation_file(repo / 'a', tr.source, tr.target))
-            assert (stored.source, stored.target, stored.axes, stored.made_from, stored.rule) == (
-                tr.source, tr.target, tr.axes, tr.made_from, tr.rule)
+            assert (stored.source, stored.target, stored.axes, stored.unit, stored.made_from, stored.rule) == (
+                tr.source, tr.target, tr.axes, 'cm', tr.made_from, tr.rule)
             assert np.allclose(stored.R, tr.R, atol=1e-9) and np.allclose(stored.t, tr.t, atol=1e-5)
         stored = tf.read(naming.tracking_file(repo / 'a'))
         assert stored.dynamic and (stored.source, stored.target) == ('tracking_leds', 'camera_system')

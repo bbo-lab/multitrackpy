@@ -272,6 +272,10 @@ def test_result_file_roundtrip(tmp_path=None):
         assert info['pose'] == {'t': ['x', 'y', 'z'], 'quat': ['rx', 'ry', 'rz', 'rw']}
         assert info['convention'] == 'x_to = R @ x_from + t' and info['columns']['flags'] == {'bits': {'ambiguous': 1, 'jump': 2}}
         assert info['columns']['status']['values']['manual'] == results.STATUS_MANUAL
+        for name in ('poses', 'fine'):  # with and without the column match
+            described = textio.read_yaml(Path(tmp) / f'{name}.yml')['columns']
+            assert set(described) == set(textio.read_table(Path(tmp) / f'{name}.csv', text_columns=('match',)))
+            assert all(described.values()) and ('match' in described) == (name == 'fine')
         for name in ('fine.csv', 'fine_candidates.csv'):
             tab = textio.read_table(Path(tmp) / name, text_columns=('match',))
             quat = np.stack([tab[k] for k in ('rx', 'ry', 'rz', 'rw')], axis=1)

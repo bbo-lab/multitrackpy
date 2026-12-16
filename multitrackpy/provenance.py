@@ -15,12 +15,14 @@ that model and poses can be moved together (keep their names). bbo.header.check_
 are still the ones it was made from, and warns if it was written by another version of multitrackpy than the one
 installed. The header holds no date, so that running the same again gives the same files.
 """
+import importlib
 from importlib import metadata
 from pathlib import Path
 
 from bbo import header as bbo_header
 
-PACKAGES = ('bbo-calibcamlib', 'bbo-svidreader', 'bbo-ccvtools', 'bbo-bbo', 'numpy', 'scipy')
+PACKAGES = {'bbo-calibcamlib': 'calibcamlib', 'bbo-svidreader': 'svidreader', 'bbo-ccvtools': 'ccvtools', 'bbo-bbo': 'bbo',
+            'numpy': 'numpy', 'scipy': 'scipy'}  # name -> module
 
 
 def versions():
@@ -29,11 +31,15 @@ def versions():
     result = {'multitrackpy': info.get(bbo_header.GENERATOR_VERSION)}
     if bbo_header.GENERATOR_COMMIT in info:
         result['multitrackpy_commit'] = info[bbo_header.GENERATOR_COMMIT]
-    for package in PACKAGES:
+    for package, module in PACKAGES.items():
+        # What the package says itself: for editable installs, the metadata keep the version of the day of the installation
         try:
-            result[package] = metadata.version(package)
-        except metadata.PackageNotFoundError:
-            pass
+            result[package] = str(importlib.import_module(module).__version__)
+        except (ImportError, AttributeError):
+            try:
+                result[package] = metadata.version(package)
+            except metadata.PackageNotFoundError:
+                pass
     return result
 
 

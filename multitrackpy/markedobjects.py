@@ -210,15 +210,26 @@ class MarkedObject:
             'point_names': list(self.point_names),
             'files': {'marks': marks_file.name},
             'columns': {
-                'marks': 'one click per row: point, fridx (0-based), camera (0-based), x and y (pixels of the video, '
-                         '0-based), used (0: not in the solution, e.g. no pose at this frame), pixel_error '
-                         '(distance of the reprojected point from the click)',
+                'marks': {  # one click per row
+                    'point': 'name of the point',
+                    'fridx': 'frame index, 0-based',
+                    'camera': 'camera index, 0-based',
+                    'x': 'pixel of the video, 0-based',
+                    'y': 'pixel of the video, 0-based',
+                    'used': {'values': {'no': 0, 'yes': 1}},  # no: not in the solution, e.g. no pose at this frame
+                    'pixel_error': 'distance of the reprojected point from the click (px)',
+                },
             },
         }
         if self.dynamic:
             info['files']['points'] = points_file.name
-            info['columns']['points'] = (f'one point per row, in {self.coordinate_system}: fridx, point, x, y, z, '
-                                         f'n_views (clicks used), pixel_error (rms over the clicks)')
+            info['columns']['points'] = {  # one point per row
+                'fridx': 'frame index, 0-based',
+                'point': 'name of the point',
+                **{c: f'position in {self.coordinate_system}, nan if not solved' for c in 'xyz'},
+                'n_views': 'clicks used',
+                'pixel_error': 'rms distance of the reprojected point from the clicks (px)',
+            }
             i_frame, i_point = np.nonzero(sol['n_views'] > 0)
             textio.write_table(points_file, [
                 ('fridx', fmt_int(sol['fridx'][i_frame])), ('point', names[i_point] if len(i_point) else []),
