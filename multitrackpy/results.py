@@ -82,8 +82,8 @@ def column_descriptions(names):
     known = {
         'fridx': 'frame index, 0-based',
         'time': 'frame time',
-        'status': {'values': {name: value for value, name in STATUS_NAMES.items()}},
-        'flags': {'bits': {'ambiguous': FLAG_AMBIGUOUS, 'jump': FLAG_JUMP}},
+        'status': {'values': dict(STATUS_NAMES)},
+        'flags': {'bits': {FLAG_AMBIGUOUS: 'ambiguous', FLAG_JUMP: 'jump'}},
         'n_cams': 'cameras with a usable frame',
         **{name: 'translation, nan without pose' for name in POSITION_COLUMNS},
         **{name: 'rotation, nan without pose' for name in ROTATION_COLUMNS},

@@ -234,7 +234,7 @@ class MarkedObject:
                 'camera': 'camera index, 0-based',
                 'x': 'pixel of the video, 0-based',
                 'y': 'pixel of the video, 0-based',
-                'used': {'values': {'no': 0, 'yes': 1}},  # no: not in the solution, e.g. no pose at this frame
+                'used': {'values': {0: 'unused', 1: 'used'}},  # unused: not in the solution, e.g. no pose at this frame
                 'pixel_error': 'distance of the reprojected point from the click (px)',
             }
         if self.dynamic:

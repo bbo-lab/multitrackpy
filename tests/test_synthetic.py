@@ -270,8 +270,8 @@ def test_result_file_roundtrip(tmp_path=None):
         # A result written before there were quaternions: rotation vectors, and no entry that says so
         info = textio.read_yaml(Path(tmp) / 'fine.yml')
         assert info['pose'] == {'t': ['x', 'y', 'z'], 'quat': ['rx', 'ry', 'rz', 'rw']}
-        assert info['convention'] == 'x_to = R @ x_from + t' and info['columns']['flags'] == {'bits': {'ambiguous': 1, 'jump': 2}}
-        assert info['columns']['status']['values']['manual'] == results.STATUS_MANUAL
+        assert info['convention'] == 'x_to = R @ x_from + t' and info['columns']['flags'] == {'bits': {1: 'ambiguous', 2: 'jump'}}
+        assert info['columns']['status']['values'] == results.STATUS_NAMES
         for name in ('poses', 'fine'):  # with and without the column match
             described = textio.read_yaml(Path(tmp) / f'{name}.yml')['columns']
             assert set(described) == set(textio.read_table(Path(tmp) / f'{name}.csv', text_columns=('match',)))

@@ -6,9 +6,9 @@ import yaml
 
 
 def to_builtin(obj):
-    """Replaces numpy types, tuples and paths in nested data by what yaml (and json) can write."""
+    """Replaces numpy types, tuples and paths in nested data by what yaml (and json) can write. Keys are texts or integers."""
     if isinstance(obj, dict):
-        return {str(k): to_builtin(v) for k, v in obj.items()}
+        return {int(k) if isinstance(k, (int, np.integer)) else str(k): to_builtin(v) for k, v in obj.items()}
     if isinstance(obj, (list, tuple)):
         return [to_builtin(v) for v in obj]
     if isinstance(obj, np.ndarray):
