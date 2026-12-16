@@ -1,13 +1,47 @@
-"""The area with the views: Qt docks in a main window of its own, as in bob2. Views can be dragged to other places, next
-to each other or out of the window and back, and have no window frames inside the main window."""
+"""The docks of the window, and the area with the views: Qt docks in a main window of its own, as in bob2. Views can be
+dragged to other places, next to each other or out of the window and back, and have no frames inside the main window."""
 from math import ceil, sqrt
 
 from PySide6 import QtCore, QtWidgets
 
 LEFT = QtCore.Qt.LeftDockWidgetArea
+# A tool window: it stays above the main window, and the keys of the main window work in it
+FRAME = (QtCore.Qt.Tool | QtCore.Qt.CustomizeWindowHint | QtCore.Qt.WindowTitleHint | QtCore.Qt.WindowSystemMenuHint
+         | QtCore.Qt.WindowMaximizeButtonHint | QtCore.Qt.WindowCloseButtonHint)
 
 
-class ViewDock(QtWidgets.QDockWidget):
+class Dock(QtWidgets.QDockWidget):
+    """A dock that gets the usual window frame when it is taken out of the window. On some desktops (Linux) Qt shows it
+    without one, and then it cannot be resized."""
+
+    def __init__(self, title, parent=None):
+        super().__init__(title, parent)
+        self.topLevelChanged.connect(lambda floating: self._check_frame())
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        self._check_frame()
+
+    def _check_frame(self):
+        if self._needs_frame():
+            QtCore.QTimer.singleShot(50, self, self._give_frame)
+
+    def _needs_frame(self):
+        return self.isFloating() and self.isVisible() and bool(self.windowFlags() & QtCore.Qt.FramelessWindowHint)
+
+    def _give_frame(self):
+        if not self._needs_frame():
+            return
+        if QtWidgets.QApplication.mouseButtons() != QtCore.Qt.NoButton:  # it is still being dragged
+            QtCore.QTimer.singleShot(100, self, self._give_frame)
+            return
+        geometry = self.geometry()
+        self.setWindowFlags(FRAME)
+        self.setGeometry(geometry)
+        self.show()
+
+
+class ViewDock(Dock):
     """The dock of a view. Closing it closes the view for good (a new one comes from the menu)."""
 
     def closeEvent(self, event):
@@ -48,15 +82,17 @@ class ViewRegion(QtWidgets.QMainWindow):
         for dock in list(self.docks):
             dock.close()
 
-    def tile(self):
-        """All views in a grid, in the order in which they were opened; those outside of the window come back."""
-        if not self.docks:
+    def tile(self, redock=False):
+        """The views in a grid, in the order in which they were opened. redock: those outside of the window come back;
+        else, they stay where they are."""
+        docks = [dock for dock in self.docks if redock or not dock.isFloating()]
+        if not docks:
             return
-        for dock in self.docks:
+        for dock in docks:
             dock.setFloating(False)
             self.removeDockWidget(dock)
-        columns = ceil(sqrt(len(self.docks)))
-        rows = [self.docks[i:i + columns] for i in range(0, len(self.docks), columns)]
+        columns = ceil(sqrt(len(docks)))
+        rows = [docks[i:i + columns] for i in range(0, len(docks), columns)]
         for above, row in zip([None] + rows, rows):  # first the rows, so that each has the whole width
             self.addDockWidget(LEFT, row[0])
             if above is not None:

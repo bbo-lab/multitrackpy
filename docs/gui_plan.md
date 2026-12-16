@@ -9,7 +9,7 @@ Status: plan with the decisions of 2026-12-15. Implemented:
   blobs and projections, scene list with display icons, timeline with the angles of the head, navigation. The views are
   docks in an area of their own (`gui/docks.py`), as in bob2, instead of the MDI subwindows described below. What the
   3d view (`gui/view3d.py`) draws is tested off-screen; it works on a real display, but **dragging it out of the window
-  and back is still to be checked there**;
+  and back, and the frames that docks get outside of it, are still to be checked there**;
 - marking (`gui/marking.py`, logic in `gui/session.py`): new objects (points, xy plane, anatomy with the pitch
   offset), marking tool (left click sets the selected point, right click removes a click), rays of the other
   clicks of a point in all views (for points on the tracked object also from other frames, through the poses),
@@ -364,8 +364,10 @@ multitrackpy/
 
 Parts that need care:
 
-- **Video reading is slow** (network share, about 100 frames/s in total, ccv files of 1 TB): one reader thread per
-  video, a cache around the current frame, outdated requests are dropped, overlays update while frames arrive.
+- **Video reading is slow** (network share, about 100 frames/s in total, ccv files of 1 TB), but this is
+  mostly waiting: several reader threads per video, which read ahead while playing, a cache around the current frame,
+  outdated requests are dropped. Drawing runs in a single thread, so what is drawn is moved from frame to frame, not
+  made anew (`gui/overlay.py`, `View3D._draw`).
 - **Blobs for display** are read per frame, in video pixels, directly from the detections; undistorting all blobs
   (minutes) only starts when something is tracked again.
 - **Long recordings**: the pose table (700 000 rows) is in memory as arrays; plots and the 3d trajectory are

@@ -108,13 +108,15 @@ multitrackpy-gui PREFIX_transformation_tracking_leds_to_camera_system.yml
 ```
 
 (or `python -m multitrackpy.gui RESULT`; any file of the result can be given) opens the result with one view per
-video and a 3d view. Views can be dragged to another place or out of the window, by their title; "Views > Tile and
-redock all views" brings them back. The scene list on the left says what is shown in the 3d views and projected into the
-videos: objects (the LEDs, marked objects), their trajectories, coordinate systems and the cameras. The timeline shows
-pitch, roll and yaw of `anat` (of `tracking_leds` as long as there is no anatomy) in the base coordinate system of the 3d
-view (pitch: nose up, roll: right side down, yaw: to the left is positive), a quality measure, and the status of all
-frames; `N` / `P` jump to the next / previous frame that is failed, undecided or flagged as jump,
-the arrow keys step by 1 (with Shift 10, with Ctrl 100) frames. In the 3d view, a click on a trajectory goes to its
+video and a 3d view. Views can be dragged to another place or out of the window, by their title. "Views > Tile docked
+views" arranges those inside the window in a grid, "Redock and tile all views" also brings the others back. The scene
+list on the left says what is shown in the 3d views and projected into the videos: objects (the LEDs, marked objects),
+their trajectories, coordinate systems and the cameras.
+
+The timeline shows the status of all frames, and above it what is chosen with "Show": quality measures, and pitch, roll
+and yaw of `anat` (of `tracking_leds` as long as there is no anatomy) in the base coordinate system of the 3d view
+(pitch: nose up, roll: right side down, yaw: to the left is positive). There is more space for it outside of the window.
+`N` / `P` jump to the next / previous frame that is failed, undecided or flagged as jump, the arrow keys step by 1 (with Shift 10, with Ctrl 100) frames. In the 3d view, a click on a trajectory goes to its
 frame, and a click on a point selects it; "View" looks at the scene from one of the cameras, as in its video (without
 lens distortion), until the view is turned or zoomed. `Z` switches a lens on that enlarges the video around the cursor.
 

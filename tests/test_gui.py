@@ -257,49 +257,76 @@ def test_main_window(screenshots=None):
         # Groups of frames without any value in a long recording: a gap, no warning
         import warnings
         from multitrackpy.gui import timeline as tl
-        kept, tl.MAX_COLUMNS = tl.MAX_COLUMNS, 5
+        timeline = window.timeline
+        assert list(timeline.plots) == timeline.shown() == timeline.measures[:1]  # the default: one plot
+        for name in timeline.measures:
+            timeline.boxes[name].setChecked(name == 'rms')
+        assert list(timeline.plots) == ['rms']
+        kept, tl.MAX_POINTS = tl.MAX_POINTS, 20
         rms = window.session.result.quality['rms']
         original, rms[:12] = rms.copy(), np.nan
         with warnings.catch_warnings():
             warnings.simplefilter('error')
-            window.timeline._plot_measure('rms')
-        shown = window.timeline.curve.getData()[1]
+            timeline.refresh()
+        shown = timeline.plots['rms'].curves['rms'].getData()[1]
         assert len(shown) == 20 and np.all(np.isnan(shown[:2])) and np.isclose(shown[2], np.nanmax(original[12:18]))
-        rms[:], tl.MAX_COLUMNS = original, kept
+        rms[:], tl.MAX_POINTS = original, kept
+        timeline.refresh()
 
         window.set_frame(40)
         app.processEvents()
         view = window.video_views[1]
         assert view.fridx == 40 and view.frame == 40 and 'frame 40' in window.frame_text.text()
         assert len(view.blob_item.getData()[0]) == len(window.session.blobs(40, 1))
-        n_default = len(view._overlay)
+        n_default = len(view.overlay.items())
         assert n_default > 0  # LEDs and the marked objects are projected
+        # They are moved from frame to frame, not made anew
+        items = set(map(id, view.overlay.items()))
+        window.set_frame(41)
+        assert set(map(id, view.overlay.items())) == items
+        leds = rig.project_pixels(MODEL @ result.R[41].T + result.t[41])[1]
+        crosses = [np.stack(i.getData(), axis=1) for i in view.overlay.items() if type(i).__name__ == 'ScatterPlotItem']
+        assert any(xy.shape == leds.shape and np.allclose(xy, leds, atol=1e-3) for xy in crosses)
+        window.set_frame(40)
         shot('1_default')
-        # Angles of the head in the coordinate system of the 3d view
-        timeline, scene = window.timeline, window.session.scene
+        # Angles of the head in the coordinate system of the 3d view, in one plot above the measures
+        scene = window.session.scene
+        for name in ('pitch', 'roll', 'yaw'):
+            timeline.boxes[name].setChecked(True)
+        assert list(timeline.plots) == ['angles', 'rms']
+        angles = timeline.plots['angles']
         base = window.views_3d[0].base if window.views_3d else None
-        assert timeline.base == 'world' and timeline.angle_info.text() == 'anat in world'
+        assert timeline.base == 'world' and '(anat in world)' in angles.label.text()
         forward = np.diff(scene.geometry((sc.SYSTEM, 'anat'), 'world', 40, axis_length=1.0)[0]['xyz'][0], axis=0)[0]
         pitch, yaw = np.rad2deg(np.arcsin(forward[2])), np.rad2deg(np.arctan2(forward[1], forward[0]))
-        assert timeline.angle_boxes['pitch'].text() == f'pitch {pitch:.1f}°'
-        assert timeline.angle_boxes['yaw'].text() == f'yaw {yaw:.1f}°'
-        x, y = timeline.angle_curves['pitch'].getData()
+        assert f'pitch {pitch:.1f}°' in angles.label.text() and f'yaw {yaw:.1f}°' in angles.label.text()
+        x, y = angles.curves['pitch'].getData()
         assert len(x) == 120 and np.isclose(y[x == 40][0], pitch)
-        timeline.angle_boxes['yaw'].setChecked(False)
-        assert timeline.angle_curves['yaw'].getData()[0] is None or len(timeline.angle_curves['yaw'].getData()[0]) == 0
-        timeline.angle_boxes['yaw'].setChecked(True)
+        shot('1_timeline')
+        timeline.boxes['yaw'].setChecked(False)
+        x = angles.curves['yaw'].getData()[0]
+        assert (x is None or len(x) == 0) and 'yaw' not in angles.label.text()
+        timeline.boxes['yaw'].setChecked(True)
         if base is not None:
             base.setCurrentText('camera_system')
-            assert timeline.angle_info.text() == 'anat in camera_system'
+            assert '(anat in camera_system)' in angles.label.text()
             base.setCurrentText('tracking_leds')
-            assert 'does not move' in timeline.angle_info.text() and timeline.angle_boxes['yaw'].text() == 'yaw'
+            assert 'does not move' in angles.label.text() and '°' not in angles.label.text()
             base.setCurrentText('world')
+        assert angles.cursor_line.value() == timeline.strip_plot.cursor_line.value() == 40
+        angles.cursor_line.setValue(43.2)  # dragged
+        assert window.fridx == 43 and timeline.plots['rms'].cursor_line.value() == 43
+        window.set_frame(40)
+        for name in timeline.shown():
+            timeline.boxes[name].setChecked(False)
+        assert not timeline.plots and timeline.strip_plot.isVisible()  # the status is always there
+        timeline.boxes['rms'].setChecked(True)
         # Scene list: switch things on for the videos, here and through the list
         display = window.display
         for key in ((sc.SYSTEM, 'anat'), (sc.SYSTEM, 'world'), (sc.OBJECT_TRAJECTORY, 'leds'), (sc.SYSTEM_TRAJECTORY, 'anat')):
             display.set_shown(key, 'video', True)
             display.set_shown(key, '3d', True)
-        assert len(view._overlay) > n_default
+        assert len(view.overlay.items()) > n_default
         rows = window.scene_list._rows
         row = rows[(sc.OBJECT, 'xyplane')]
         assert not row.isDisabled() and rows[(sc.OBJECT_TRAJECTORY, 'leds')].parent() is rows[(sc.OBJECT, 'leds')]
@@ -339,7 +366,22 @@ def test_main_window(screenshots=None):
         dock.setFloating(True)
         app.processEvents()
         assert dock.isFloating() and window.video_views[1].isVisible()
-        window.views.tile()
+        # It gets a window frame if the desktop shows it without one, here and for the docks at the sides
+        for one in (dock, window.timeline_dock):
+            one.setFloating(True)
+            one.setWindowFlags(QtCore.Qt.Tool | QtCore.Qt.FramelessWindowHint)
+            one.setGeometry(50, 60, 500, 400)
+            one.show()
+            wait(150)
+            assert one.isFloating() and one.isVisible() and one.geometry() == QtCore.QRect(50, 60, 500, 400)
+            assert not one.windowFlags() & QtCore.Qt.FramelessWindowHint and one.windowFlags() & QtCore.Qt.WindowTitleHint
+        window.timeline_dock.setFloating(False)
+        window.views.tile()  # leaves it where it is
+        app.processEvents()
+        assert [d for d in window.views.docks if d.isFloating()] == [dock]
+        inside = [d.geometry() for d in window.views.docks if d is not dock]
+        assert inside[0].y() == inside[2].y() < inside[3].y() and abs(inside[0].width() - inside[2].width()) < 10
+        window.views.tile(redock=True)
         app.processEvents()
         assert not any(dock.isFloating() for dock in window.views.docks) and len(window.views.docks) == 6
         shot('3_follow')
@@ -385,7 +427,7 @@ def test_3d_view_drawing(screenshots=None):
         view = view3d.View3D(session, display)
         view.plotter.close()
         view.plotter = pv.Plotter(off_screen=True, window_size=(900, 700))
-        view._drawn, view._first = {}, True
+        view._drawn, view._meshes, view._first = {}, {}, True
         assert view.base.currentText() == 'world'  # the default, if it is defined
         view.set_frame(40)
 
@@ -406,7 +448,11 @@ def test_3d_view_drawing(screenshots=None):
         if screenshots is not None:
             view.plotter.screenshot(str(Path(screenshots) / "5_3d.png"))
         distance = view.plotter.camera.distance
+        actor = view.plotter.actors['object/leds/0']
         view.set_frame(60)
+        assert view.plotter.actors['object/leds/0'] is actor  # moved, not drawn anew
+        in_60 = session.scene.geometry(leds, 'world', 60)[0]['xyz']
+        assert np.allclose(center(leds), (in_60.min(axis=0) + in_60.max(axis=0)) / 2, atol=1e-3)
         assert view.plotter.camera.distance == distance and not np.allclose(center(leds), in_world.mean(axis=0), atol=0.1)
         view.set_frame(7)  # no pose: the head disappears, trajectory and plane stay
         assert not drawn(leds) and not drawn((sc.SYSTEM, 'anat')) and drawn(trajectory) and drawn((sc.OBJECT, 'xyplane'))
@@ -527,7 +573,7 @@ def test_marking_in_the_window(screenshots=None):
         assert 'world is defined' in panel.info.text() and not window.scene_list._rows[(sc.SYSTEM, 'world')].isDisabled()
         assert window.display.is_shown((sc.SYSTEM, 'world'), 'video')
         view = window.video_views[3]  # no click of p3 in camera 4: the rays of the three others cross there
-        n_lines = sum(1 for item in view._overlay if type(item).__name__ == 'PlotCurveItem')
+        n_lines = sum(1 for item in view.overlay.items() if type(item).__name__ == 'PlotCurveItem')
         assert n_lines >= 3
         # A click in a camera replaces the one of another frame there (the plane does not move)
         window.set_frame(30)
@@ -736,9 +782,9 @@ def test_correcting_in_the_window(screenshots=None):
         # Candidates: the selected one is shown, then taken
         window.set_frame(100)
         assert panel.candidates.topLevelItemCount() == 2 and panel.preview() is None
-        n = len(window.video_views[0]._overlay)
+        n = len(window.video_views[0].overlay.items())
         panel.candidates.setCurrentItem(panel.candidates.topLevelItem(1))
-        assert panel.preview() is not None and len(window.video_views[0]._overlay) == n + 1
+        assert panel.preview() is not None and len(window.video_views[0].overlay.items()) == n + 1
         panel.use.click()
         assert center(100) < 0.1 and panel.candidates.topLevelItem(1).text(2) == 'pose' and panel.preview() is None
         panel.remove.click()
@@ -1081,27 +1127,44 @@ def test_player():
     from multitrackpy.gui.player import Player
     app = QtCore.QCoreApplication.instance() or QtWidgets.QApplication([])
 
-    def play(rate, reading, last=100, seconds=1.0, jump=None):
-        """reading: seconds per frame. Returns [(time, frame)] of what was shown."""
-        now, shown, asked = [0.0], [], []
+    def play(rate, reading, last=100, seconds=1.0, jump=None, readers=1, drawing=0.0):
+        """reading, drawing: seconds per frame. Returns [(time, frame)] of what was shown."""
+        now, shown, asked, due = [0.0], [], [], [None]
+        free = [0.0] * readers  # when each reader has finished
+
+        def ask(fridx):
+            k = int(np.argmin(free))
+            free[k] = max(free[k], now[0]) + reading
+            asked.append((free[k], fridx))
+
+        def show(fridx):
+            shown.append((now[0], fridx))
+            now[0] += drawing
+
         player = Player(clock=lambda: now[0])
         player.rate = rate
-        player.load.connect(asked.append)
-        player.show.connect(lambda fridx: shown.append((now[0], fridx)))
+        player.load.connect(ask)
+        player.show.connect(show)
         player.start(0, last)
         while player.playing and now[0] < seconds:
-            if asked:
-                fridx = asked.pop(0)
-                now[0] += reading
-                player.loaded(fridx)
-            elif player._timer.isActive():
-                now[0] += player._timer.interval() / 1000
+            assert len(player.planned) <= 6
+            if not player._timer.isActive():
+                due[0] = None
+            elif due[0] is None:
+                due[0] = now[0] + player._timer.interval() / 1000
+            read = min(asked, default=(np.inf, -1))
+            if due[0] is not None and due[0] <= read[0]:
+                now[0], due[0] = max(now[0], due[0]), None
                 player._timer.stop()
                 player._show()
+            else:
+                asked.remove(read)
+                now[0] = max(now[0], read[0])
+                player.loaded(read[1])
             if jump is not None and now[0] > 0.5:
                 asked.clear()
                 player.moved(jump)
-                jump = None
+                jump, due[0] = None, None
         assert player.playing == (now[0] >= seconds)
         player.stop()
         return shown
@@ -1110,12 +1173,18 @@ def test_player():
     shown = play(25, 0.01)
     assert [f for _, f in shown] == list(range(1, len(shown) + 1)) and len(shown) in (24, 25)
     assert max(abs(t - 0.01 - f / 25) for t, f in shown) < 0.003
-    # It is not: frames are left out, and the speed is right nevertheless
-    shown = play(100, 0.05, last=1000)
-    assert len(shown) >= 15 and all(abs(t - 0.05 - f / 100) < 0.02 for t, f in shown[5:]), shown
+    # It is not: frames are left out, and the speed is right nevertheless, after a moment to find out how many
+    shown = play(100, 0.05, last=1000, seconds=3.0)
+    late = [t - 0.05 - f / 100 for t, f in shown]
+    assert len(shown) >= 50 and max(map(abs, late)) < 0.2 and max(map(abs, late[15:])) < 0.04, late
     # Every frame, whatever it takes
     shown = play(None, 0.05)
     assert [f for _, f in shown] == list(range(1, len(shown) + 1)) and len(shown) >= 18
+    # Reading goes on while a frame is drawn, and several readers wait at the same time
+    shown = play(None, 0.05, drawing=0.02, readers=3)
+    assert [f for _, f in shown] == list(range(1, len(shown) + 1)) and len(shown) >= 40, len(shown)
+    shown = [f for _, f in play(25, 0.08, readers=3)]  # one reader could not do that
+    assert shown[3:] == list(range(shown[3], shown[3] + len(shown) - 3)) and len(shown) >= 21 and shown[3] <= 6, shown
     # It ends with the last frame
     assert [f for _, f in play(25, 0.01, last=3)] == [1, 2, 3] and play(1000, 0.05, last=70)[-1][1] == 70
     # Another place is chosen meanwhile: goes on from there
@@ -1182,13 +1251,13 @@ def test_playing_and_rectangles_in_the_window(screenshots=None):
             window.play_action.trigger()
             assert window.player.playing and window.play_action.text() == "&Stop"
             start = time.perf_counter()
-            wait(1500)
+            wait(1000)
             assert 'images/s' in window.rate_label.text()
             window.play_action.trigger()
             print(f"  playing every frame: {len(shown) / (time.perf_counter() - start):.0f} images/s in 4 views")
             assert not window.player.playing and window.fridx == 20 + len(shown) and len(shown) > 5
             assert [f for f, _ in shown] == list(range(21, 21 + len(shown)))
-            assert all(values == [fridx] * 4 for fridx, values in shown)  # images and overlays change together
+            assert all(values == [fridx % 250] * 4 for fridx, values in shown)  # images and overlays change together
             assert max(read.count(frame) for frame in set(read)) <= 4  # once per camera: no image is read twice
             wait(100)
             assert window.fridx == shown[-1][0]

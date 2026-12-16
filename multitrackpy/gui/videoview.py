@@ -7,6 +7,7 @@ from multitrackpy import scene as sc
 from multitrackpy.gui.average import AverageControl
 from multitrackpy.gui.display import AXIS_COLORS, VIEW_VIDEO
 from multitrackpy.gui.docks import tool_bar
+from multitrackpy.gui.overlay import Overlay
 from multitrackpy.gui.tone import Tone, ToneControl
 from multitrackpy.naming import CAMERA_SYSTEM, LEDS
 
@@ -77,13 +78,14 @@ class VideoView(QtWidgets.QWidget):
         self.fridx, self.frame = 0, -1
         self._image = None
         self._fitted = False
-        self._overlay = []
+        self._center = None  # of the LEDs in the image
         self.marking, self.correcting = None, None
 
         self.graphics = pg.GraphicsLayoutWidget()
         self.box = _Box(lockAspect=True, invertY=True, enableMenu=False)
         self.box.view = self
         self.graphics.addItem(self.box)
+        self.overlay = Overlay(self.box)
         self._dragged = None  # (panel, what it grabbed, marker that is shown, frame)
         self.lens = Lens(self.graphics)
         self.lens_on = False
@@ -214,27 +216,35 @@ class VideoView(QtWidgets.QWidget):
 
     # -----------------------------------------------------------------------------------------------------------------
     def update_overlays(self):
-        for item in self._overlay:
-            self.box.removeItem(item)
-        self._overlay = []
         blobs = self.session.blobs(self.fridx, self.i_cam) if self.blobs_button.isChecked() else None
         self.blob_item.setData(pos=np.zeros((0, 2)) if blobs is None else blobs)
-        rig, center = self.session.rig, None
+        rig, shown, names = self.session.rig, {'marking', 'correction'}, self.names_button.isChecked()
         for item in self.session.scene.items():
             if not item.in_videos or not self.display.is_shown(item.key, VIEW_VIDEO):
                 continue
+            shown.add(item.key)
             color = self.display.color(item.key)
-            primitives, _ = self.display.geometry(item.key, CAMERA_SYSTEM, self.fridx)
-            for prim in primitives:
-                xy = sc.project(rig, self.i_cam, prim['xyz'])
-                self._draw(prim, xy, color)
-                if item.key == (sc.OBJECT, LEDS) and prim['kind'] == 'points' and np.any(np.isfinite(xy[:, 0])):
-                    center = np.nanmean(xy, axis=0)
-        if self.marking is not None and self.marking.current_object() is not None:
-            self._draw_marking()
-        if self.correcting is not None:
-            self._draw_correction()
-        if self.follow.isChecked() and center is not None:
+            primitives, stamp = self.display.geometry(item.key, CAMERA_SYSTEM, self.fridx)
+            if self.overlay.is_drawn(item.key, (stamp, color, names)):
+                continue  # it does not move
+            center = None
+            with self.overlay.layer(item.key, (stamp, color, names)):
+                for prim in primitives:
+                    xy = sc.project(rig, self.i_cam, prim['xyz'])
+                    self._draw(prim, xy, color)
+                    if prim['kind'] == 'points' and np.any(np.isfinite(xy[:, 0])):
+                        center = np.nanmean(xy, axis=0)
+            if item.key == (sc.OBJECT, LEDS):
+                self._center = center
+        self.overlay.keep(shown)
+        with self.overlay.layer('marking'):
+            if self.marking is not None and self.marking.current_object() is not None:
+                self._draw_marking()
+        with self.overlay.layer('correction'):
+            if self.correcting is not None:
+                self._draw_correction()
+        if self.follow.isChecked() and (sc.OBJECT, LEDS) in shown and self._center is not None:
+            center = self._center
             (x0, x1), (y0, y1) = self.box.viewRange()
             w, h = x1 - x0, y1 - y0
             self.box.setRange(xRange=(center[0] - w / 2, center[0] + w / 2),
@@ -251,18 +261,13 @@ class VideoView(QtWidgets.QWidget):
         marks = self.session.led_marks(self.fridx, self.i_cam)
         if marks:
             xy = np.array([p for _, p in marks])
-            self._add(pg.ScatterPlotItem(pos=xy, symbol='s', size=16, pen=pg.mkPen(MARK_COLOR, width=2), brush=None,
-                                         pxMode=True), 14)
+            self.overlay.points(xy, MARK_COLOR, 's', size=16, width=2, z=14)
             for led, p in marks:
-                text = pg.TextItem(led, color=MARK_COLOR, anchor=(1.15, 0.0))
-                text.setPos(*p)
-                self._add(text, 15)
+                self.overlay.text(p, led, MARK_COLOR, (1.15, 0.0), z=15)
         pose = self.correcting.preview() if self.correcting.fridx == self.fridx else None
         if pose is not None:
             xy = sc.project(self.session.rig, self.i_cam, self.session.result.model.space_coords @ pose[0].T + pose[1])
-            xy = xy[np.isfinite(xy[:, 0])]
-            self._add(pg.ScatterPlotItem(pos=xy, symbol='d', size=13, pen=pg.mkPen(PREVIEW_COLOR, width=1.5), brush=None,
-                                         pxMode=True), 13)
+            self.overlay.points(xy[np.isfinite(xy[:, 0])], PREVIEW_COLOR, 'd', size=13, width=1.5, z=13)
 
     def update_marking(self):
         active = any(panel is not None and panel.active() for panel in (self.marking, self.correcting))
@@ -280,37 +285,26 @@ class VideoView(QtWidgets.QWidget):
         color = self.display.color((sc.OBJECT, name))
         index, xy, _ = session.clicks_in_view(name, self.fridx, self.i_cam)
         if len(xy):
-            self._add(pg.ScatterPlotItem(pos=xy, symbol='x', size=12, pen=pg.mkPen(color, width=2), brush=None,
-                                         pxMode=True), 14)
+            self.overlay.points(xy, color, 'x', size=12, width=2, z=14)
             selected = index == (obj.point_names.index(point) if point in obj.point_names else -1)
             if np.any(selected):
-                self._add(pg.ScatterPlotItem(pos=xy[selected], symbol='o', size=20,
-                                             pen=pg.mkPen((255, 255, 255), width=1.5), brush=None, pxMode=True), 15)
+                self.overlay.points(xy[selected], (255, 255, 255), 'o', size=20, width=1.5, z=15)
         if not self.marking.active() or point is None:
             return
         for _, ray in session.epipolar_lines(name, point, self.fridx):
             line = sc.project(session.rig, self.i_cam, ray)
             ok = np.isfinite(line[:, 0])
             if np.count_nonzero(ok) > 1 and np.linalg.norm(np.ptp(line[ok], axis=0)) > 3:  # not the click's own view
-                self._add(pg.PlotCurveItem(x=line[:, 0], y=line[:, 1], connect='finite',
-                                           pen=pg.mkPen(color + (200,), width=1, style=QtCore.Qt.DashLine)), 9)
-
-    def _add(self, item, z=10):
-        item.setZValue(z)
-        self.box.addItem(item, ignoreBounds=True)
-        self._overlay.append(item)
+                self.overlay.curve(line, color + (200,), width=1, z=9, style=QtCore.Qt.DashLine)
 
     def _draw(self, prim, xy, color):
         kind = prim['kind']
         if kind == 'points':
             ok = np.isfinite(xy[:, 0])
-            self._add(pg.ScatterPlotItem(pos=xy[ok], symbol='+', size=11, pen=pg.mkPen(color, width=1.5),
-                                         brush=None, pxMode=True), 12)
+            self.overlay.points(xy[ok], color, '+', size=11, width=1.5, z=12)
             if self.names_button.isChecked() and np.count_nonzero(ok) <= MAX_LABELS:
                 for p, label in zip(xy[ok], np.asarray(prim['labels'], dtype=object)[ok]):
-                    text = pg.TextItem(str(label), color=color, anchor=(-0.15, 1.0))
-                    text.setPos(p[0], p[1])
-                    self._add(text, 13)
+                    self.overlay.text(p, str(label), color, (-0.15, 1.0), z=13)
         elif kind == 'segments':
             groups = {None: np.ones(len(xy), dtype=bool)} if prim['colors'] is None else {
                 c: np.array([k == c for k in prim['colors']]) for c in dict.fromkeys(prim['colors'])}
@@ -318,17 +312,12 @@ class VideoView(QtWidgets.QWidget):
                 pairs = xy[sel]
                 pairs = pairs[np.all(np.isfinite(pairs), axis=(1, 2))].reshape(-1, 2)
                 if len(pairs):
-                    pen = pg.mkPen(AXIS_COLORS.get(name, color), width=2 if name else 1)
-                    self._add(pg.PlotCurveItem(x=pairs[:, 0], y=pairs[:, 1], connect='pairs', pen=pen))
+                    self.overlay.curve(pairs, AXIS_COLORS.get(name, color), width=2 if name else 1, z=10, connect='pairs')
         elif kind == 'polyline':
             if np.any(np.isfinite(xy[:, 0])):
-                self._add(pg.PlotCurveItem(x=xy[:, 0], y=xy[:, 1], connect='finite',
-                                           pen=pg.mkPen(color + (150,), width=1)), 8)
+                self.overlay.curve(xy, color + (150,), width=1, z=8)
         elif kind == 'polygon' and np.all(np.isfinite(xy)):
-            polygon = QtWidgets.QGraphicsPolygonItem(QtGui.QPolygonF([QtCore.QPointF(x, y) for x, y in xy]))
-            polygon.setPen(pg.mkPen(color, width=1))
-            polygon.setBrush(pg.mkBrush(color + (45,)))
-            self._add(polygon, 7)
+            self.overlay.polygon(xy, color, color + (45,), z=7)
 
     # -----------------------------------------------------------------------------------------------------------------
     def _pixel(self, scene_pos):

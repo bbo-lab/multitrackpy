@@ -10,7 +10,7 @@ from multitrackpy.gui import locations, view3d
 from multitrackpy.gui.average import frames_to_average
 from multitrackpy.gui.correcting import CorrectionPanel
 from multitrackpy.gui.display import Display
-from multitrackpy.gui.docks import ViewRegion
+from multitrackpy.gui.docks import Dock, ViewRegion
 from multitrackpy.gui.marking import MarkingPanel
 from multitrackpy.gui.player import Player
 from multitrackpy.gui.scenelist import SceneList
@@ -95,8 +95,8 @@ class MainWindow(QtWidgets.QMainWindow):
         self.player.load.connect(self._load_frame)
         self.player.show.connect(self._show_playing)
         self.player.playingChanged.connect(self._on_playing)
-        self._awaited = {}  # camera -> frame of its video that is being read for the player
-        self._loading, self._showing = -1, False  # the frame index of these; whether the player changes the frame
+        self._awaited = {}  # frame index -> {camera: frame of its video}, what is being read for the player
+        self._showing = False  # whether the player changes the frame
         self.rate_box = QtWidgets.QComboBox()
         for rate in PLAY_RATES:
             self.rate_box.addItem("every frame" if rate is None else f"{rate} frames/s", rate)
@@ -168,10 +168,19 @@ class MainWindow(QtWidgets.QMainWindow):
             tones = [self.display.tone(i) for i in range(self.session.n_cams)]
             self.settings.setValue(f'ranges_{self.session.n_cams}', json.dumps([[t.low, t.high, t.gamma] for t in tones]))
 
+    def _stored_timeline(self):
+        """What the timeline plots, None: nothing is remembered."""
+        try:
+            return [str(name) for name in json.loads(self.settings.value('timeline'))]
+        except (AttributeError, TypeError, ValueError):
+            return None
+
     def _save_arrangement(self):
-        """Remembers which views are open and where, for results with this number of cameras."""
+        """Remembers which views are open and where, for results with this number of cameras, and what the timeline
+        plots."""
         if self.settings is None or self.session is None:
             return
+        self.settings.setValue('timeline', json.dumps(self.timeline.shown()))
         views = [[dock.widget().i_cam if isinstance(dock.widget(), VideoView) else '3d', dock.objectName()]
                  for dock in self.views.docks]
         state = bytes(self.views.saveState().toBase64().data()).decode()
@@ -191,14 +200,14 @@ class MainWindow(QtWidgets.QMainWindow):
             self.add_3d_view(name) if what == '3d' else self.add_video_view(what, name)
         if not self._docks_arranged:  # the first time only: after that, they are as the user wants them
             self._docks_arranged = True
-            self.resizeDocks([self.timeline_dock], [280], QtCore.Qt.Vertical)
+            self.resizeDocks([self.timeline_dock], [190], QtCore.Qt.Vertical)
             self.resizeDocks([self.scene_dock, self.frame_dock], [260, 220], QtCore.Qt.Horizontal)
         QtWidgets.QApplication.processEvents()  # the area gets its size before the views are arranged in it
         if not views or not self.views.restoreState(QtCore.QByteArray.fromBase64(state.encode())):
             self.views.tile()
 
     def _dock(self, title, area):
-        dock = QtWidgets.QDockWidget(title, self)
+        dock = Dock(title, self)
         dock.setObjectName(title)
         dock.setFeatures(QtWidgets.QDockWidget.DockWidgetMovable | QtWidgets.QDockWidget.DockWidgetFloatable)
         self.addDockWidget(area, dock)
@@ -261,8 +270,10 @@ class MainWindow(QtWidgets.QMainWindow):
         self.views_menu.addAction(self._action("New &3d view", self.add_3d_view))
         self.camera_menu = self.views_menu.addMenu("New &video view")
         self.views_menu.addSeparator()
-        self.views_menu.addAction(self._action("&Tile and redock all views", self.views.tile, tip="All views in a grid, "
-                                               "also those that were taken out of the window"))
+        self.views_menu.addAction(self._action("&Tile docked views", lambda: self.views.tile(), tip="The views inside the window in "
+                                               "a grid; those that were taken out stay where they are"))
+        self.views_menu.addAction(self._action("&Redock and tile all views", lambda: self.views.tile(redock=True),
+                                               tip="All views in a grid, also those that were taken out of the window"))
         self.lens_action = QtGui.QAction("&Lens in the videos", self, checkable=True, shortcut="Z")
         self.lens_action.setStatusTip("Show the image around the cursor enlarged (always shown while a click is dragged)")
         self.lens_action.toggled.connect(lambda on: [view.set_lens(on) for view in self.video_views])
@@ -405,7 +416,7 @@ class MainWindow(QtWidgets.QMainWindow):
 
         self.scene_list = SceneList(session, self.display)
         self.scene_dock.setWidget(self.scene_list)
-        self.timeline = Timeline(session)
+        self.timeline = Timeline(session, self._stored_timeline())
         self.timeline.frameChosen.connect(self.set_frame)
         self.timeline_dock.setWidget(self.timeline)
         self.marking = MarkingPanel(session, self.display)
@@ -580,7 +591,6 @@ class MainWindow(QtWidgets.QMainWindow):
             if not self.source.average(i, frames):
                 self.statusBar().showMessage(f"Camera {i + 1}: no frames to average", 5000)
                 continue
-            self._awaited.pop(i, None)
             what = f"around frame {self.fridx}" if around else "of the recording"
             self.averages[i] = {'n': len(frames), 'what': what, 'shown': None}
             self._show_average(i, f"averaging {len(frames)} frames {what} ...")
@@ -683,7 +693,7 @@ class MainWindow(QtWidgets.QMainWindow):
         for view in self.video_views:
             view.set_frame(fridx)
         for i_cam in self._cameras_to_read():
-            self.source.request(i_cam, self.session.camera_frame(fridx, i_cam))
+            self.source.request(i_cam, self.session.camera_frame(fridx, i_cam), ahead=self._showing)
         for view in self.views_3d:
             view.set_frame(fridx)
         if not self._showing:
@@ -693,10 +703,11 @@ class MainWindow(QtWidgets.QMainWindow):
         for view in self.video_views:
             if view.i_cam == i_cam:
                 view.set_image(frame, image)
-        if self._awaited.get(i_cam) == frame:
-            del self._awaited[i_cam]
-            if not self._awaited:
-                self.player.loaded(self._loading)
+        for fridx, cameras in list(self._awaited.items()):
+            if cameras.get(i_cam) == frame:
+                del cameras[i_cam]
+                if not cameras and self._awaited.pop(fridx, None) is not None:
+                    self.player.loaded(fridx)
 
     # -----------------------------------------------------------------------------------------------------------------
     # Playing: the player says what to read and what to show (player.py)
@@ -712,13 +723,14 @@ class MainWindow(QtWidgets.QMainWindow):
 
     def _load_frame(self, fridx):
         """Reads the images of a frame that is not shown yet; they wait in the cache of the source."""
-        self._loading = fridx
         wanted = {i_cam: self.session.camera_frame(fridx, i_cam) for i_cam in self._cameras_to_read()}
-        self._awaited = dict(wanted)
+        self._awaited = {f: cameras for f, cameras in self._awaited.items() if f in self.player.planned}
         if not wanted:
             self.player.loaded(fridx)
+            return
+        self._awaited[fridx] = dict(wanted)
         for i_cam, frame in wanted.items():
-            self.source.request(i_cam, frame)
+            self.source.request(i_cam, frame, ahead=len(self.player.planned) > 1)  # the first one: drops what is waiting
 
     def _show_playing(self, fridx):
         self._showing = True

@@ -45,6 +45,7 @@ class View3D(QtWidgets.QWidget):
         self.session, self.display = session, display
         self.fridx = 0
         self._drawn = {}  # actor name -> stamp of what it shows
+        self._meshes = {}  # name -> (what it looks like, [(actor name, mesh, its part of the primitive)]), see _draw
         self._first = True
 
         self.base = QtWidgets.QComboBox()
@@ -259,21 +260,37 @@ class View3D(QtWidgets.QWidget):
         import pyvista as pv
         kind, xyz = prim['kind'], np.asarray(prim['xyz'], dtype=float)
         rgb = [c / 255 for c in color]
+        # The same thing at another place: its points are moved, which is much faster than drawing it anew
+        looks = (kind, color, xyz.shape, tuple(prim.get('labels') or ()), tuple(prim.get('colors') or ()))
+        looked, meshes = self._meshes.get(name, (None, []))
+        if name in self._drawn and looks == looked:
+            for part, mesh, sel in meshes:
+                mesh.points = xyz[sel].reshape(-1, 3)
+                self._drawn[part] = stamp
+            self._drawn[name] = stamp
+            return
+        self._meshes.pop(name, None)
         if kind == 'points':
-            self._mesh(name, pv.PolyData(xyz), stamp, color=rgb, point_size=9, render_points_as_spheres=True)
-            self.plotter.add_point_labels(xyz, [str(v) for v in prim['labels']], name=name + '#labels',
+            mesh = pv.PolyData(xyz)
+            mesh.point_data['labels'] = [str(v) for v in prim['labels']]
+            self._mesh(name, mesh, stamp, color=rgb, point_size=9, render_points_as_spheres=True)
+            self.plotter.add_point_labels(mesh, 'labels', name=name + '#labels',
                                           font_size=11, text_color=rgb, shape=None, show_points=False,
                                           always_visible=True, reset_camera=False, render=False)
             self._drawn[name + '#labels'] = stamp
+            self._meshes[name] = looks, [(name + '#labels', mesh, slice(None))]
         elif kind == 'segments':
             if prim['colors'] is None:
-                self._mesh(name, _segments_mesh(xyz), stamp, color=rgb, line_width=1.5)
+                parts = [(name, _segments_mesh(xyz), slice(None))]
+                self._mesh(name, parts[0][1], stamp, color=rgb, line_width=1.5)
             else:
+                parts = []
                 for axis in dict.fromkeys(prim['colors']):
                     sel = np.array([c == axis for c in prim['colors']])
-                    self._mesh(f"{name}#{axis}", _segments_mesh(xyz[sel]), stamp,
-                               color=[c / 255 for c in AXIS_COLORS[axis]], line_width=3)
+                    parts.append((f"{name}#{axis}", _segments_mesh(xyz[sel]), sel))
+                    self._mesh(*parts[-1][:2], stamp, color=[c / 255 for c in AXIS_COLORS[axis]], line_width=3)
                 self._drawn[name] = stamp
+            self._meshes[name] = looks, parts
         elif kind == 'polyline':
             pairs = _polyline_segments(xyz)
             if len(pairs):

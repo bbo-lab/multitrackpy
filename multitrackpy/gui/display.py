@@ -23,7 +23,7 @@ class Display(QtCore.QObject):
         self.tones = {}  # camera -> tone.Tone (range and gamma of its video), if it is not the default
         self.shown = {VIEW_3D: set(), VIEW_VIDEO: set()}
         self.window = None  # trajectories: frames before and after the current one (None: the whole recording)
-        self._cache = {}
+        self._cache, self._version = {}, 0  # geometry that does not depend on the frame; counts the changes of the scene
         for key in ((sc.OBJECT, LEDS), (sc.SYSTEM, CAMERA_SYSTEM), (sc.CAMERAS, sc.POSITIONS)):
             self.shown[VIEW_3D].add(key)
         self.shown[VIEW_VIDEO].add((sc.OBJECT, LEDS))
@@ -54,7 +54,7 @@ class Display(QtCore.QObject):
 
     def scene_changed(self):
         """To call when objects or transformations of the scene changed."""
-        self._cache = {}
+        self._cache, self._version = {}, self._version + 1
         self.changed.emit()
 
     def color(self, key):
@@ -65,12 +65,24 @@ class Display(QtCore.QObject):
             return _PALETTE[(3 + sc.SYSTEMS.index(name)) % len(_PALETTE)]
         return _GREY
 
+    def _moves(self, key, base):
+        """Whether an object, coordinate system or the cameras may look different at another frame."""
+        what, name = key
+        if what == sc.OBJECT:
+            data = self.scene.objects.get(name)
+            return data is not None and (data['dynamic'] or self.scene.moves(data['coordinate_system'], base))
+        return self.scene.moves(name if what == sc.SYSTEM else CAMERA_SYSTEM, base)
+
     def geometry(self, key, base, fridx):
-        """(primitives, stamp): scene.geometry with the settings of the display. Whole trajectories do not depend
-        on the frame and are kept; the stamp changes when the primitives may have changed."""
-        whole = key[0] in (sc.OBJECT_TRAJECTORY, sc.SYSTEM_TRAJECTORY) and self.window is None
-        if not whole:
-            return self.scene.geometry(key, base, fridx, window=self.window), (id(self._cache), fridx)
+        """(primitives, stamp): scene.geometry with the settings of the display. Whole trajectories and what does
+        not move in `base` do not depend on the frame and are kept; the stamp changes when the primitives may have
+        changed."""
+        if key[0] in (sc.OBJECT_TRAJECTORY, sc.SYSTEM_TRAJECTORY):
+            still = self.window is None
+        else:
+            still = not self._moves(key, base)
+        if not still:
+            return self.scene.geometry(key, base, fridx, window=self.window), (self._version, fridx)
         if (key, base) not in self._cache:
             self._cache[(key, base)] = self.scene.geometry(key, base, fridx, window=None)
-        return self._cache[(key, base)], (id(self._cache), None)
+        return self._cache[(key, base)], (self._version, None)
