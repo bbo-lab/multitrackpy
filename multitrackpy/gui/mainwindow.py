@@ -32,8 +32,8 @@ PLAY_RATES = (1, 5, 10, 25, 50, 100, 200, 500, 1000, None)  # frames per second,
 
 class MainWindow(QtWidgets.QMainWindow):
     def __init__(self, settings=None):
-        """settings: QtCore.QSettings that remembers the window, the arrangement of the views and the last results on
-        this computer. None: nothing is remembered."""
+        """settings: QtCore.QSettings that remembers the last results, range and gamma, and (if chosen in the menu
+        "Views") the arrangement of the window on this computer. None: nothing is remembered."""
         super().__init__()
         self.settings = settings
         self.setWindowTitle("multitrackpy")
@@ -113,12 +113,18 @@ class MainWindow(QtWidgets.QMainWindow):
         self._make_actions()
         self.statusBar().showMessage("Open a result: File > Open")
         self._docks_arranged = False
+        self._arrangement = {}  # of the views and the timeline, for the next result that is opened: key -> JSON
         self.moves = self._stored_moves()  # where files are that are not at their recorded place (gui/locations.py)
         if settings is not None:
-            if isinstance(settings.value('geometry'), QtCore.QByteArray):
-                self.restoreGeometry(settings.value('geometry'))
-            if isinstance(settings.value('state'), QtCore.QByteArray):
-                self._docks_arranged = self.restoreState(settings.value('state'))
+            if settings.value('remember_arrangement', False, type=bool):
+                self.remember_action.setChecked(True)
+                if isinstance(settings.value('geometry'), QtCore.QByteArray):
+                    self.restoreGeometry(settings.value('geometry'))
+                if isinstance(settings.value('state'), QtCore.QByteArray):
+                    self._docks_arranged = self.restoreState(settings.value('state'))
+                self._arrangement = {key: settings.value(key) for key in self._arrangement_keys()}
+            self.remember_action.toggled.connect(lambda on: self.settings is not None and
+                                                 self.settings.setValue('remember_arrangement', on))
             self.lens_action.setChecked(settings.value('lens', False, type=bool))
             self.rate_box.setCurrentIndex(max(0, self.rate_box.findText(
                 str(settings.value('play_rate', self.rate_box.currentText())))))
@@ -172,33 +178,47 @@ class MainWindow(QtWidgets.QMainWindow):
             self.settings.setValue(f'ranges_{self.session.n_cams}', json.dumps([[t.low, t.high, t.gamma] for t in tones]))
 
     def _stored_timeline(self):
-        """What the timeline plots, None: nothing is remembered."""
+        """What the timeline plots, None: the default."""
         try:
-            return [str(name) for name in json.loads(self.settings.value('timeline'))]
-        except (AttributeError, TypeError, ValueError):
+            return [str(name) for name in json.loads(self._arrangement['timeline'])]
+        except (KeyError, TypeError, ValueError):
             return None
 
-    def _save_arrangement(self):
-        """Remembers which views are open and where, for results with this number of cameras, and what the timeline
-        plots."""
-        if self.settings is None or self.session is None:
+    def _arrangement_keys(self):
+        """The settings with the arrangement of the views (per number of cameras) and the timeline."""
+        return [key for key in self.settings.allKeys() if key == 'timeline' or key.startswith('docks_')]
+
+    def _keep_arrangement(self):
+        """Which views are open and where, for results with this number of cameras, and what the timeline plots: the
+        next result that is opened looks the same."""
+        if self.session is None:
             return
-        self.settings.setValue('timeline', json.dumps(self.timeline.shown()))
+        self._arrangement['timeline'] = json.dumps(self.timeline.shown())
         views = [[dock.widget().i_cam if isinstance(dock.widget(), VideoView) else '3d', dock.objectName()]
                  for dock in self.views.docks]
         state = bytes(self.views.saveState().toBase64().data()).decode()
-        self.settings.setValue(f'docks_{self.session.n_cams}', json.dumps({'views': views, 'state': state}))
+        self._arrangement[f'docks_{self.session.n_cams}'] = json.dumps({'views': views, 'state': state})
+
+    def _save_arrangement(self):
+        """When the program ends: remembers the arrangement for the next time, or forgets it, as chosen."""
+        for key in ['geometry', 'state'] + self._arrangement_keys():
+            self.settings.remove(key)
+        if self.remember_action.isChecked():
+            self.settings.setValue('geometry', self.saveGeometry())
+            self.settings.setValue('state', self.saveState())
+            self._keep_arrangement()
+            for key, value in self._arrangement.items():
+                self.settings.setValue(key, value)
 
     def _open_views(self):
-        """The views as they were arranged the last time, or one per camera and a 3d view."""
+        """The views as they are arranged in self._arrangement, or one per camera and a 3d view."""
         n_cams, views, state = self.session.n_cams, [], ''
-        if self.settings is not None:
-            try:
-                stored = json.loads(self.settings.value(f'docks_{n_cams}', '{}'))
-                views = [(what, str(name)) for what, name in stored['views'] if what == '3d' or what in range(n_cams)]
-                state = str(stored['state'])
-            except (TypeError, ValueError, KeyError):
-                views = []  # nothing stored, or by another version
+        try:
+            stored = json.loads(self._arrangement.get(f'docks_{n_cams}', '{}'))
+            views = [(what, str(name)) for what, name in stored['views'] if what == '3d' or what in range(n_cams)]
+            state = str(stored['state'])
+        except (TypeError, ValueError, KeyError):
+            views = []  # nothing stored, or by another version
         for what, name in views or [(what, None) for what in (*range(n_cams), '3d')]:
             self.add_3d_view(name) if what == '3d' else self.add_video_view(what, name)
         if not self._docks_arranged:  # the first time only: after that, they are as the user wants them
@@ -284,6 +304,11 @@ class MainWindow(QtWidgets.QMainWindow):
         self.views_menu.addSeparator()
         for dock in (self.scene_dock, self.marking_dock, self.correction_dock, self.frame_dock, self.timeline_dock):
             self.views_menu.addAction(dock.toggleViewAction())
+        self.views_menu.addSeparator()
+        self.remember_action = QtGui.QAction("Re&member window arrangement", self, checkable=True)
+        self.remember_action.setStatusTip("Start the next time with the window, docks, views and timeline plots as they "
+                                          "are when the program is closed, instead of the standard arrangement")
+        self.views_menu.addAction(self.remember_action)
 
         go = self.menuBar().addMenu("&Go")
         steps = [("Next frame", 1, "Right"), ("Previous frame", -1, "Left"), ("10 frames forward", 10, "Shift+Right"),
@@ -465,7 +490,7 @@ class MainWindow(QtWidgets.QMainWindow):
         self.player.stop()
         if self.correcting is not None:
             self.correcting.stop()
-        self._save_arrangement()
+        self._keep_arrangement()
         self._save_tones()
         self.views.close_all()
         self.video_views, self.views_3d, self.averages = [], [], {}
@@ -490,8 +515,7 @@ class MainWindow(QtWidgets.QMainWindow):
             event.ignore()
             return
         if self.settings is not None:
-            self.settings.setValue('geometry', self.saveGeometry())
-            self.settings.setValue('state', self.saveState())
+            self._save_arrangement()
             self.settings.setValue('lens', self.lens_action.isChecked())
             self.settings.setValue('play_rate', self.rate_box.currentText())
         self.close_session()

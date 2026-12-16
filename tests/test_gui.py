@@ -1044,7 +1044,9 @@ def test_tools_in_the_window(screenshots=None):
             view_3d.framePicked.emit(55)
             assert window.fridx == 55
 
-        # Settings: the arrangement of the views is there again
+        # Settings: the arrangement of the views is there again, if that is chosen
+        assert not window.remember_action.isChecked()
+        window.remember_action.setChecked(True)
         window.views.dock_of(window.video_views[3]).close()
         app.processEvents()
         docks = window.views.docks
@@ -1070,12 +1072,28 @@ def test_tools_in_the_window(screenshots=None):
         assert [v.i_cam for v in window.video_views] == [0, 1, 2] and len(window.views.docks) == n_views == 4
         assert arrangement(window) == (True, [False, True, False, False])
         assert window.video_views[0].lens_on
+        # Not chosen: kept for the next result, but the program starts with the standard arrangement
+        window.remember_action.setChecked(False)
+        assert window.open(main)
+        app.processEvents()
+        assert arrangement(window) == (True, [False, True, False, False])
+        window.close()
+        app.processEvents()
+        window.settings.sync()
+        window = MainWindow(QtCore.QSettings(str(Path(tmp) / 'settings.ini'), QtCore.QSettings.IniFormat))
+        stored = window.settings.allKeys()
+        assert 'recent' in stored and not {'geometry', 'state', 'timeline', 'docks_4'} & set(stored)
+        window.show()
+        assert not window.remember_action.isChecked() and window.open(main) and len(window.video_views) == 4
+        assert not any(dock.isFloating() for dock in window.views.docks)
         # Settings that cannot be read do not keep a result from opening
+        window.remember_action.setChecked(True)
+        window.close()
+        app.processEvents()
         window.settings.setValue('docks_4', 'nonsense'), window.settings.setValue('recent', '3')
-        window.session.modified.clear()
-        window.settings, kept = None, window.settings
-        window.close_session()
-        window.settings = kept
+        window.settings.sync()
+        window = MainWindow(QtCore.QSettings(str(Path(tmp) / 'settings.ini'), QtCore.QSettings.IniFormat))
+        assert window.remember_action.isChecked() and window._arrangement['docks_4'] == 'nonsense'
         assert window._recent() == [] and window.open(main) and len(window.video_views) == 4
         window.close()
         app.processEvents()

@@ -109,8 +109,8 @@ multitrackpy-gui PREFIX_transformation_tracking_leds_to_camera_system.yml
 
 (or `python -m multitrackpy.gui RESULT`; any file of the result can be given) opens the result with one view per
 video and a 3d view. Views can be dragged to another place or out of the window, by their title. "Views > Tile docked
-views" arranges those inside the window in a grid, "Redock and tile all views" also brings the others back. The scene
-list on the left says what is shown in the 3d views and projected into the videos: objects (the LEDs, marked objects),
+views" arranges those inside the window in a grid, "Redock and tile all views" also brings the others back. The program
+starts with the standard arrangement, unless "Views > Remember window arrangement" is checked. The scene list on the left says what is shown in the 3d views and projected into the videos: objects (the LEDs, marked objects),
 their trajectories, coordinate systems and the cameras.
 
 The timeline shows the status of all frames, and above it what is chosen with "Show": quality measures, and pitch, roll
@@ -134,8 +134,8 @@ Videos or detections that are not found are just not shown. If they are at anoth
 missing files..." (below the note about them, or in the menu "File") asks for their folder, or one further up; without
 the calibration nothing can be shown, so it is asked for when opening. Files are only accepted if they are the same as
 when the tracking ran (videos: size, others: hash). The place is remembered, also for other recordings that were moved
-in the same way. The result itself is not changed. This, the arrangement of the window and the last results are
-remembered per computer, not in the files of the result.
+in the same way. The result itself is not changed. This and the last results are remembered per computer, not in the
+files of the result.
 
 **Marking** (dock "Marking"): "New..." creates an object, i.e. named points that are either fixed in the room
 (`camera_system`) or move with the LEDs (`tracking_leds`). With the tool "Mark" (`M`), a left click in a video

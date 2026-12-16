@@ -132,7 +132,7 @@ moved. What is not found is asked for once and remembered per computer (not in t
 ```
 
 - **MDI area** (`QMdiArea`): one subwindow per camera video and one (or more) 3d views. Tile, cascade, maximize,
-  close and reopen from a "Views" menu; the arrangement is remembered. A second subwindow of the same camera is
+  close and reopen from a "Views" menu; the arrangement is remembered if that is chosen there. A second subwindow of the same camera is
   allowed (overview and zoom on the head).
 - **Docks**: scene list with properties (left), frame information (right), timeline (bottom).
 - One **current frame index** (`fridx`) for all views. Each camera view shows the frame of its video that belongs
@@ -373,7 +373,7 @@ Parts that need care:
 - **Long recordings**: the pose table (700 000 rows) is in memory as arrays; plots and the 3d trajectory are
   downsampled.
 - **Undo/redo** for every change; files are written on "save" only; closing with unsaved changes asks.
-- **Settings per computer** (window arrangement, levels, last files) in `QSettings`, never in result files.
+- **Settings per computer** (levels, last files, window arrangement as an option) in `QSettings`, never in result files.
 
 ## Tests
 
