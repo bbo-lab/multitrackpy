@@ -214,9 +214,7 @@ def replace_model(poses, model, out=None, use_old_poses=True, detections=None, c
         meta.pop(key, None)
     # Comment headers. The videos are not read here: their entries are taken over from the existing result.
     if old.header:
-        video_entries = provenance.move_entries(
-            {k: v for k, v in old.header.items() if k.startswith('dep-') and k.split('_', 1)[-1].startswith('video')},
-            old_folder, here)
+        video_entries = provenance.move_entries(provenance.entries(old.header, 'video'), old_folder, here)
     else:
         video_entries = {f'dep-file_video{i}': v for i, v in enumerate(meta.get('videos') or [])}
     _save_model(model_obj, files.model, calibration, model_source, carry=video_entries)

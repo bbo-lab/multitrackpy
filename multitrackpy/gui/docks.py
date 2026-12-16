@@ -167,21 +167,3 @@ class OneUpdate(QtCore.QObject):
         for window in self._waiting:  # Qt takes its own request as sent, and makes no further one
             QtCore.QCoreApplication.postEvent(window, QtCore.QEvent(QtCore.QEvent.UpdateRequest),
                                               QtCore.Qt.LowEventPriority.value)
-
-
-def fix_size(label, longest):
-    """Gives a label the size that the text `longest` needs. For labels that change with every frame: without it, all
-    that surrounds them is arranged and painted again each time."""
-    text = label.text()
-    label.setText(longest)
-    label.setFixedSize(label.sizeHint())
-    label.setText(text)
-
-
-def tool_bar(*widgets):
-    """A row of controls for a view. What does not fit is behind an arrow at its end, so that views can be narrow."""
-    bar = QtWidgets.QToolBar()
-    bar.setMovable(False)
-    for widget in widgets:
-        bar.addWidget(widget)
-    return bar

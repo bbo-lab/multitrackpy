@@ -56,6 +56,13 @@ def make_header(hashed=None, sized=None, carry=None, relative_to=None):
     return header
 
 
+def entries(header, *names):
+    """The dependency entries of a header for these names, to take them over into another file. 'video': of all
+    videos."""
+    return {k: v for k, v in (header or {}).items()
+            if k.startswith('dep-') and k.split('_', 1)[-1].rstrip('0123456789') in names}
+
+
 def move_entries(entries, old_folder, new_folder):
     """Dependency entries of a header in old_folder, as they have to be written into a file in new_folder: "./name"
     entries refer to the folder of the file they are in."""

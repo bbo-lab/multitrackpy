@@ -78,6 +78,13 @@ def max_displacement(points, R1, t1, R2, t2):
 # ---------------------------------------------------------------------------------------------------------------------
 # Points
 # ---------------------------------------------------------------------------------------------------------------------
+def rms(values):
+    """Root mean square of the values that are not NaN, NaN if there are none."""
+    values = np.asarray(values, dtype=float)
+    values = values[np.isfinite(values)]
+    return float(np.sqrt(np.mean(values ** 2))) if len(values) else np.nan
+
+
 def pairwise_dist(A, B=None):
     """Distances between all points of A (n, d) and B (m, d) (default: A), (n, m)."""
     B = A if B is None else B

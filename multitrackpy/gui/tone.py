@@ -4,6 +4,8 @@ from dataclasses import dataclass
 import numpy as np
 from PySide6 import QtCore, QtWidgets
 
+from multitrackpy.gui.widgets import set_popup
+
 GAMMA_RANGE = (0.25, 4.0)
 AUTO_PERCENTILES = (1.0, 99.0)  # what is brighter (LEDs, reflections) becomes white
 MIN_PART = 1 / 2550  # smallest distance of the limits, as part of the full range: 0.1 for 8 bit (averages have decimals)
@@ -59,7 +61,6 @@ class ToneControl(QtWidgets.QToolButton):
         super().__init__(parent)
         self.tone, self.full = Tone(), 255.0
         self.setToolTip("Range of values of this video that is stretched from black to white, and gamma")
-        self.setPopupMode(QtWidgets.QToolButton.InstantPopup)
         panel = QtWidgets.QWidget()
         grid = QtWidgets.QGridLayout(panel)
         self.sliders, self.boxes = {}, {}
@@ -91,10 +92,7 @@ class ToneControl(QtWidgets.QToolButton):
             button.clicked.connect(lambda checked=False, slot=slot: slot())
             buttons.addWidget(button)
         grid.addLayout(buttons, 3, 0, 1, 3)
-        menu, action = QtWidgets.QMenu(self), QtWidgets.QWidgetAction(self)
-        action.setDefaultWidget(panel)
-        menu.addAction(action)
-        self.setMenu(menu)
+        set_popup(self, panel)
         self.set_tone(self.tone)
 
     # Sliders: finer steps for dark values (by the square), equal factors for gamma
@@ -116,14 +114,11 @@ class ToneControl(QtWidgets.QToolButton):
         low, high = tone.limits(self.full)
         for name, value in (('low', low), ('high', high), ('gamma', tone.gamma)):
             slider, box = self.sliders[name], self.boxes[name]
-            for widget in (slider, box):
-                widget.blockSignals(True)
-            if name != 'gamma':
-                box.setRange(0, max(self.full, high))
-            slider.setValue(self._step(name, value))
-            box.setValue(value)
-            for widget in (slider, box):
-                widget.blockSignals(False)
+            with QtCore.QSignalBlocker(slider), QtCore.QSignalBlocker(box):
+                if name != 'gamma':
+                    box.setRange(0, max(self.full, high))
+                slider.setValue(self._step(name, value))
+                box.setValue(value)
         text = "Range" if tone.low == 0 and tone.high is None else f"Range {low:.4g} - {high:.4g}"
         self.setText(text if tone.gamma == 1 else f"{text}, gamma {tone.gamma:.1f}")
 

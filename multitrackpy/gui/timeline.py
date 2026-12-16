@@ -6,6 +6,7 @@ from PySide6 import QtCore, QtGui, QtWidgets
 
 from multitrackpy import results
 from multitrackpy.geometry import yaw_pitch_roll
+from multitrackpy.gui.widgets import set_popup
 from multitrackpy.naming import ANAT, CAMERA_SYSTEM, TRACKING_LEDS
 
 MAX_COLUMNS = 4000  # of the strip
@@ -113,9 +114,8 @@ class _Plot(pg.PlotWidget):
             timeline.choose(self.getPlotItem().vb.mapSceneToView(event.scenePos()).x())
 
     def set_frame(self, fridx):
-        self.cursor_line.blockSignals(True)
-        self.cursor_line.setValue(fridx)
-        self.cursor_line.blockSignals(False)
+        with QtCore.QSignalBlocker(self.cursor_line):
+            self.cursor_line.setValue(fridx)
 
     def write(self, text):
         self.label.setText(text)
@@ -164,7 +164,7 @@ class Timeline(QtWidgets.QWidget):
         self._scroll.setFrameShape(QtWidgets.QFrame.NoFrame)
         self._scroll.setHorizontalScrollBarPolicy(QtCore.Qt.ScrollBarAlwaysOff)
 
-        choose = QtWidgets.QToolButton(text="Show", popupMode=QtWidgets.QToolButton.InstantPopup)
+        choose = QtWidgets.QToolButton(text="Show")
         choose.setToolTip("Choose what is plotted. There is more space if the timeline is taken out of the window")
         panel = QtWidgets.QWidget()
         boxes = QtWidgets.QVBoxLayout(panel)
@@ -178,10 +178,7 @@ class Timeline(QtWidgets.QWidget):
                 if name in _ANGLE:
                     box.setStyleSheet(f"color: rgb{_ANGLE[name][1]}; font-weight: bold;")
                 boxes.addWidget(box)
-        menu, action = QtWidgets.QMenu(choose), QtWidgets.QWidgetAction(choose)  # stays open while boxes are switched
-        action.setDefaultWidget(panel)
-        menu.addAction(action)
-        choose.setMenu(menu)
+        set_popup(choose, panel)
         for name in self.measures[:1] if shown is None else shown:
             if name in self.boxes:
                 self.boxes[name].setChecked(True)

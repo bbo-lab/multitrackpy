@@ -2,6 +2,8 @@
 import numpy as np
 from PySide6 import QtCore, QtWidgets
 
+from multitrackpy.gui.widgets import set_popup
+
 
 def frames_to_average(session, i_cam, n, around=None):
     """Frames (sorted) of the video of camera i_cam: n of them, spread over the recording, or those next to the frame
@@ -24,7 +26,6 @@ class AverageControl(QtWidgets.QToolButton):
         super().__init__(parent)
         self.setText("Average")
         self.setToolTip("Average many frames, to see dark things that do not move (e.g. for marking the xy plane)")
-        self.setPopupMode(QtWidgets.QToolButton.InstantPopup)
         panel = QtWidgets.QWidget()
         grid = QtWidgets.QGridLayout(panel)
         self.number = QtWidgets.QSpinBox()
@@ -42,10 +43,7 @@ class AverageControl(QtWidgets.QToolButton):
                 button = QtWidgets.QPushButton(f"{label}: {which}")
                 button.clicked.connect(lambda checked=False, signal=signal, every=every: signal(every))
                 grid.addWidget(button, row, column)
-        menu, action = QtWidgets.QMenu(self), QtWidgets.QWidgetAction(self)
-        action.setDefaultWidget(panel)
-        menu.addAction(action)
-        self.setMenu(menu)
+        set_popup(self, panel)
 
     def _start(self, every):
         self.menu().close()

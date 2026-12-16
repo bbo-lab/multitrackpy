@@ -192,9 +192,6 @@ class PoseSolver:
         self.noncollinear = noncollinear_triples(self.model)
         self.model_radius = float(np.linalg.norm(self.model - self.model.mean(axis=0), axis=1).max())
 
-    def make_observations(self, uv_list, radius_list):
-        return FrameObservations(self.rig, uv_list, radius_list)
-
     # -- matching projected LEDs to blobs
     def _match(self, R, t, obs, gate):
         """Assigns projected LEDs to blobs.

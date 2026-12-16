@@ -130,9 +130,6 @@ class FrameSource(QtCore.QObject):
                 self._threads.append(thread)
             self._readers.append(readers)
 
-    def has_video(self, i_cam):
-        return bool(self._readers[i_cam])
-
     def request(self, i_cam, frame, ahead=False):
         """ahead: in addition to what was asked for before. Else, earlier requests are dropped that are still waiting."""
         if not self._readers[i_cam] or frame < 0:

@@ -186,13 +186,12 @@ def pose_from_marks(rig, model, marks, initial=()):
         seen = np.array([geometry.lines_meeting_point(rig.centers[cams[leds == led]], rays[leds == led])[0]
                          for led in multi])
         starts.append(geometry.kabsch(points[multi], seen))
-    rms = lambda fitted: float(np.sqrt(np.mean(fitted[2] ** 2)))  # noqa: E731
     fits = [fit(*start) for start in starts]
-    if not fits or min(map(rms, fits)) > 3.0:  # no start was close: try orientations all around
+    if not fits or min(geometry.rms(error) for _, _, error in fits) > 3.0:  # no start was close: try all around
         center = geometry.lines_meeting_point(rig.centers[cams], rays)[0]
         for R0 in Rotation.random(40, random_state=0).as_matrix():
             fits.append(fit(R0, center - R0 @ points[leds].mean(axis=0)))
-    return min(fits, key=rms)
+    return min(fits, key=lambda fitted: geometry.rms(fitted[2]))
 
 
 def solve(correction, solver, model, obs=None, initial=()):
@@ -233,7 +232,7 @@ def solve(correction, solver, model, obs=None, initial=()):
         if correction.action == POSE and not cand.valid:
             raise ValueError("the chosen pose does not explain the blobs of this frame")
     if error is not None and refined is None:
-        cand.rms = float(np.sqrt(np.mean(error ** 2)))  # of the marks
+        cand.rms = geometry.rms(error)  # of the marks
     return cand
 
 
@@ -256,10 +255,8 @@ def set_frame(result, i, cand, status):
         values[i] = np.nan if cand is None else getattr(cand, name, np.nan)
     if result.match is not None:
         result.match[i] = 0 if cand is None or cand.match is None else cand.match
-    c = result.candidates
-    k = np.flatnonzero(c.index == i) if c is not None and len(c) else []
-    if len(k):  # which of the candidates this is, if it is one
-        k = k[0]
+    c, k = result.candidates, result.candidates_row(i)
+    if k is not None:  # which of the candidates this is, if it is one
         c.selected[k] = -1
         if cand is not None:
             distance = [geometry.max_displacement(result.model.space_coords, cand.R, cand.t, R, t)
@@ -297,10 +294,11 @@ def solver_of(result, rig):
 
 
 def position(result, fridx):
-    pos = np.flatnonzero(np.asarray(result.fridx) == fridx)
-    if len(pos) == 0:
+    """Position of a frame in a result. Raises ValueError if the result does not have it."""
+    i = result.index(fridx)
+    if i is None:
         raise ValueError("the result does not have this frame")
-    return int(pos[0])
+    return i
 
 
 def apply_frame(result, fridx, correction, solver, source=None):
@@ -418,8 +416,7 @@ def save_next_to(prefix, corrections, result):
     """Writes the corrections file of a result, and names it in the header of the result (which is to be saved after
     this). Returns the file name."""
     filename = corrections_file(prefix)
-    carry = {k: v for k, v in (result.header or {}).items()
-             if k in ('dep-file_calibration', 'dep-hash_calibration', 'dep-file_leds', 'dep-hash_leds')}
-    save(filename, corrections, provenance.make_header(carry=carry, relative_to=filename.parent))
+    save(filename, corrections, provenance.make_header(
+        carry=provenance.entries(result.header, 'calibration', 'leds'), relative_to=filename.parent))
     result.header = add_to_header(result.header, filename)
     return filename

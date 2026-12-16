@@ -24,6 +24,7 @@ import numpy as np
 from multitrackpy import transformations as tf
 from multitrackpy.frames import fit_rectangle
 from multitrackpy.naming import ANAT, CAMERA_SYSTEM, LEDS, TRACKING_LEDS, WORLD
+from multitrackpy.timing import find_frames
 
 SYSTEMS = (CAMERA_SYSTEM, WORLD, TRACKING_LEDS, ANAT)
 OBJECT, OBJECT_TRAJECTORY, SYSTEM, SYSTEM_TRAJECTORY, CAMERAS = (
@@ -130,35 +131,26 @@ class Scene:
         tr = self.transformation(system, base)
         return tr is not None and tr.dynamic
 
-    def _index(self, fridx):
-        """Positions of frames in the result, -1 where it has none."""
-        frames = np.asarray(self.result.fridx)
-        fridx = np.atleast_1d(np.asarray(fridx, dtype=np.int64))
-        pos = np.clip(np.searchsorted(frames, fridx), 0, max(len(frames) - 1, 0))
-        return np.where(frames[pos] == fridx, pos, -1) if len(frames) else np.full(len(fridx), -1)
-
     def _at(self, tr, fridx):
         """(R (k, 3, 3), t (k, 3)) of a transformation at frames (k,), NaN where it has none."""
         fridx = np.atleast_1d(fridx)
-        if not tr.dynamic:
-            return np.broadcast_to(tr.R, (len(fridx), 3, 3)), np.broadcast_to(tr.t, (len(fridx), 3))
-        pos = self._index(fridx)
-        R, t = tr.R[np.maximum(pos, 0)].copy(), tr.t[np.maximum(pos, 0)].copy()
-        R[pos < 0], t[pos < 0] = np.nan, np.nan
+        R, t = np.full((len(fridx), 3, 3), np.nan), np.full((len(fridx), 3), np.nan)
+        if tr.dynamic:
+            pos = find_frames(tr.fridx, fridx)
+            R[pos >= 0], t[pos >= 0] = tr.R[pos[pos >= 0]], tr.t[pos[pos >= 0]]
+        else:
+            R[:], t[:] = tr.R, tr.t
         return R, t
 
     def _object_points(self, data, fridx):
         """Points (k, n_points, 3) of an object at frames (k,), in its own coordinate system."""
         fridx = np.atleast_1d(fridx)
-        n = len(data['point_names'])
-        if not data['dynamic']:
-            return np.broadcast_to(np.asarray(data['points'], dtype=float).reshape(n, 3), (len(fridx), n, 3))
-        out = np.full((len(fridx), n, 3), np.nan)
-        frames = np.asarray(data.get('fridx', []), dtype=np.int64)
-        if len(frames):
-            pos = np.clip(np.searchsorted(frames, fridx), 0, len(frames) - 1)
-            has = frames[pos] == fridx
-            out[has] = np.asarray(data['points'])[pos[has]]
+        out = np.full((len(fridx), len(data['point_names']), 3), np.nan)
+        if data['dynamic']:
+            pos = find_frames(data.get('fridx', []), fridx)
+            out[pos >= 0] = np.asarray(data['points'])[pos[pos >= 0]]
+        else:
+            out[:] = np.asarray(data['points'], dtype=float).reshape(-1, 3)
         return out
 
     def points_in(self, name, base, fridx):
@@ -230,7 +222,7 @@ class Scene:
         window: trajectories only: frames before and after fridx (None: the whole recording).
         max_points: trajectories are decimated to this number of positions.
         axis_length: length of the axes of coordinate systems (default: size()).
-        fov_distance: length of the viewing pyramids (default: to the mean position of what was tracked).
+        fov_distance: length of the viewing pyramids (default: a bit further than what was tracked).
         Returns [] if there is nothing to show (not defined, or no pose at this frame).
         """
         if not self.available(key, base):
@@ -304,7 +296,7 @@ class Scene:
         if self.image_sizes is None:
             return []
         if fov_distance is None:
-            fov_distance = self._default_fov_distance()
+            fov_distance = 1.2 * self.camera_distance()
         segments = []
         for i_cam, (width, height) in enumerate(self.image_sizes):
             corners = np.array([[0, 0], [width - 1, 0], [width - 1, height - 1], [0, height - 1]], dtype=float)
@@ -334,17 +326,17 @@ class Scene:
         half_height = max(height / 2, width / 2 / aspect)  # of the view, in pixels of the video
         shift = axis_px - (np.array([width, height]) - 1) / 2
         position = rig.centers[i_cam]
-        focal_point = position + rig.R[i_cam, 2] * self._default_fov_distance() / 1.2
+        focal_point = position + rig.R[i_cam, 2] * self.camera_distance()
         return {'position': R[0] @ position + t[0], 'focal_point': R[0] @ focal_point + t[0],
                 'up': -R[0] @ rig.R[i_cam, 1],  # y of images goes down
                 'view_angle': float(np.rad2deg(2 * np.arctan(half_height / rig.f[i_cam]))),
                 'window_center': (float(-shift[0] / (half_height * aspect)), float(shift[1] / half_height))}
 
-    def _default_fov_distance(self):
+    def camera_distance(self):
+        """Mean distance of the cameras from what was tracked, or from each other if nothing was."""
         centers = self.rig.centers
         if self.result is not None and np.any(np.isfinite(self.result.t[:, 0])):
-            target = np.nanmedian(self.result.t, axis=0)
-            return float(1.2 * np.mean(np.linalg.norm(centers - target, axis=1)))
+            return float(np.mean(np.linalg.norm(centers - np.nanmedian(self.result.t, axis=0), axis=1)))
         return float(np.linalg.norm(np.ptp(centers, axis=0))) or 1.0
 
 

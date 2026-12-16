@@ -10,6 +10,7 @@ import numpy as np
 
 from multitrackpy import geometry, naming, options, provenance, textio
 from multitrackpy.objectmodel import ObjectModel
+from multitrackpy.timing import find_frames
 
 TRANSFORMATION_FORMAT = 'multitrackpy-transformation'  # shared with transformations.py
 
@@ -33,6 +34,7 @@ ROTATION_COLUMNS = ('rx', 'ry', 'rz')
 class QualityColumn(NamedTuple):
     decimals: int  # Decimal digits in the pose table
     description: str
+    high_is_bad: bool = False
 
 
 # Quality measures of a pose, one column of the pose table each. Which of them a result has depends on the tracking
@@ -44,22 +46,27 @@ QUALITY_COLUMNS = {
     'n_single': QualityColumn(0, 'LED views matched with a blob of their own'),
     'n_leds': QualityColumn(0, 'different LEDs matched'),
     'n_leds_multi': QualityColumn(0, 'LEDs matched in at least two cameras'),
-    'rms': QualityColumn(2, 'rms reprojection error (px)'),
-    'n_unexplained': QualityColumn(0, 'blobs near the object that the pose does not explain'),
+    'rms': QualityColumn(2, 'rms reprojection error (px)', high_is_bad=True),
+    'n_unexplained': QualityColumn(0, 'blobs near the object that the pose does not explain', high_is_bad=True),
+}
+# The measures of a pose.PoseCandidate (its attributes). Every table read from a file has these columns, NaN if the
+# file did not have them
+STANDARD_QUALITY = tuple(QUALITY_COLUMNS)
+# Those of the legacy method are here and not in its module: its results can be read without it
+QUALITY_COLUMNS.update({
     'detection_type': QualityColumn(
         0, 'legacy mode only, as in MTT files; 0: image fit from the previous frame, 1: triangulation and '
            'distance matching (python detection v1), 2: image fit from the following frame'),
     'legacy_error': QualityColumn(
-        1, 'legacy mode only; mean image error of the fit (types 0, 2; not in pixels)'),
+        1, 'legacy mode only; mean image error of the fit (types 0, 2; not in pixels)', high_is_bad=True),
     'legacy_error3d': QualityColumn(
-        4, 'legacy mode only; largest 3d distance of a matched LED to its triangulated point (type 1)'),
-}
-# Columns that every table read from a file has (NaN if the file did not have them)
-STANDARD_QUALITY = ('score', 'n_obs', 'n_single', 'n_leds', 'n_leds_multi', 'rms', 'n_unexplained')
+        4, 'legacy mode only; largest 3d distance of a matched LED to its triangulated point (type 1)',
+        high_is_bad=True),
+})
 
 
-def describe_quality_column(name, decimals, description):
-    QUALITY_COLUMNS[name] = QualityColumn(int(decimals), description)
+def describe_quality_column(name, decimals, description, high_is_bad=False):
+    QUALITY_COLUMNS[name] = QualityColumn(int(decimals), description, high_is_bad)
 
 
 def column_descriptions():
@@ -96,12 +103,10 @@ class KnownPoses:
 
     def lookup(self, fridxs):
         """For each of fridxs: (index into the known poses, whether there is a pose)."""
-        fridxs = np.asarray(fridxs)
-        if len(self.fridx) == 0:
-            return np.zeros(len(fridxs), dtype=int), np.zeros(len(fridxs), dtype=bool)
-        pos = np.searchsorted(self.fridx, fridxs)
-        pos[pos >= len(self.fridx)] = 0
-        return pos, (self.fridx[pos] == fridxs) & np.isfinite(self.t[pos, 0])
+        pos = find_frames(self.fridx, fridxs)
+        known = pos >= 0
+        known[known] = np.isfinite(self.t[pos[known], 0])
+        return pos, known
 
 
 @dataclass
@@ -138,6 +143,16 @@ class TrackingResult:
     output_opts: dict = None  # Options the file was written with (if loaded); defaults of save()
     header: dict = None  # Comment header of the files: version and the files the result was made from (provenance.py)
 
+    def index(self, fridx):
+        """Position of a frame in the result, None if the result does not have it."""
+        pos = int(find_frames(self.fridx, fridx)[0])
+        return pos if pos >= 0 else None
+
+    def candidates_row(self, i):
+        """Row of `candidates` for position i of the result, None if this frame has none."""
+        rows = [] if self.candidates is None else np.flatnonzero(self.candidates.index == i)
+        return int(rows[0]) if len(rows) else None
+
     def led_positions(self):
         """World positions of all LEDs, (n, n_leds, 3)."""
         return np.einsum('nij,lj->nli', self.R, self.model.space_coords) + self.t[:, None, :]
@@ -156,6 +171,14 @@ class TrackingResult:
         parts = [f"{STATUS_NAMES[s]}: {np.count_nonzero(self.status == s)}" for s in STATUS_NAMES]
         return f"{n} frames - " + ", ".join(parts) + f", jump flags: {np.count_nonzero(self.flags & FLAG_JUMP)}"
 
+    def name_leds(self, leds_file):
+        """Has the files of this result name leds_file (next to them) as the one with its LEDs."""
+        named = provenance.make_header({'leds': leds_file}, relative_to=leds_file.parent)
+        header = dict(self.header or named)
+        version = header.pop('header_version', named['header_version'])  # stays the last entry
+        self.header = {**header, **provenance.entries(named, 'leds'), 'header_version': version}
+        self.meta = {**self.meta, 'leds': f'./{leds_file.name}'}
+
     def save(self, filename, output_opts=None):
         """Writes the poses as text, such that results can be kept under version control.
 
@@ -173,12 +196,9 @@ class TrackingResult:
         csv_file, info_file, cand_file = result_files(filename)
         if not self.meta.get('leds'):
             leds_file = naming.object_file(naming.prefix_of(info_file), naming.LEDS)
-            folder, old = leds_file.parent, self.header or {}
-            calibration = {k: v for k, v in old.items() if k in ('dep-file_calibration', 'dep-hash_calibration')}
-            self.model.save(leds_file, provenance.make_header(carry=calibration, relative_to=folder))
-            named = provenance.make_header({'leds': leds_file}, relative_to=folder)
-            self.header = {**(old or named), **{k: v for k, v in named.items() if k.endswith('_leds')}}
-            self.meta = {**self.meta, 'leds': f'./{leds_file.name}'}
+            self.model.save(leds_file, provenance.make_header(carry=provenance.entries(self.header, 'calibration'),
+                                                              relative_to=leds_file.parent))
+            self.name_leds(leds_file)
         header = provenance.format_header(self.header)
         dp, dr = int(o['decimals_position']), int(o['decimals_rotation'])
         fmt_int, fmt_float = textio.format_int, textio.format_float

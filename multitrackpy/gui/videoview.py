@@ -6,9 +6,9 @@ from PySide6 import QtCore, QtGui, QtWidgets
 from multitrackpy import scene as sc
 from multitrackpy.gui.average import AverageControl
 from multitrackpy.gui.display import AXIS_COLORS, VIEW_VIDEO
-from multitrackpy.gui.docks import fix_size, tool_bar
 from multitrackpy.gui.overlay import Overlay
 from multitrackpy.gui.tone import Tone, ToneControl
+from multitrackpy.gui.widgets import fix_size, tool_bar
 from multitrackpy.naming import CAMERA_SYSTEM, LEDS
 
 MAX_LABELS = 60
@@ -22,7 +22,7 @@ class _Box(pg.ViewBox):
 
     def mouseDragEvent(self, event, axis=None):
         if event.button() == QtCore.Qt.LeftButton and self.view.drag(
-                self.view._pixel(event.buttonDownScenePos()), self.view._pixel(event.scenePos()), event.isStart(),
+                self.view.pixel_at(event.buttonDownScenePos()), self.view.pixel_at(event.scenePos()), event.isStart(),
                 event.isFinish()):
             event.accept()
         else:
@@ -326,7 +326,8 @@ class VideoView(QtWidgets.QWidget):
             self.overlay.polygon(xy, color, color + (45,), z=7)
 
     # -----------------------------------------------------------------------------------------------------------------
-    def _pixel(self, scene_pos):
+    def pixel_at(self, scene_pos):
+        """Pixel (x, y) of the video at a position in the graphics scene."""
         p = self.box.mapSceneToView(scene_pos)
         return p.x(), p.y()
 
@@ -379,7 +380,7 @@ class VideoView(QtWidgets.QWidget):
         if not self.box.sceneBoundingRect().contains(scene_pos):
             self.lens.hide()
             return
-        x, y = self._pixel(scene_pos)
+        x, y = self.pixel_at(scene_pos)
         self._update_lens(scene_pos, x, y)
         text = f"cam {self.i_cam + 1}:  x {x:.1f}  y {y:.1f}"
         if self._image is not None:
@@ -390,5 +391,5 @@ class VideoView(QtWidgets.QWidget):
 
     def _on_click(self, event):
         if self.box.sceneBoundingRect().contains(event.scenePos()):
-            x, y = self._pixel(event.scenePos())
+            x, y = self.pixel_at(event.scenePos())
             self.clicked.emit(self.i_cam, x, y, event)

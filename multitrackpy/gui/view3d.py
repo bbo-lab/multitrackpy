@@ -3,7 +3,7 @@ import numpy as np
 from PySide6 import QtCore, QtWidgets
 
 from multitrackpy.gui.display import AXIS_COLORS, VIEW_3D
-from multitrackpy.gui.docks import tool_bar
+from multitrackpy.gui.widgets import tool_bar
 from multitrackpy.naming import CAMERA_SYSTEM, WORLD
 from multitrackpy.scene import CAMERAS, OBJECT
 
@@ -131,9 +131,8 @@ class View3D(QtWidgets.QWidget):
     # Where the scene is seen from
     def set_free(self):
         """The view no longer follows a camera, but stays where it is."""
-        self.eye.blockSignals(True)
-        self.eye.setCurrentIndex(0)
-        self.eye.blockSignals(False)
+        with QtCore.QSignalBlocker(self.eye):
+            self.eye.setCurrentIndex(0)
 
     def _usual_lens(self):
         """Takes back what _look_from_camera() set apart from the position."""
@@ -208,11 +207,10 @@ class View3D(QtWidgets.QWidget):
     def _fill_base(self):
         systems = self.session.scene.systems()
         current = self.base.currentText() or (WORLD if WORLD in systems else CAMERA_SYSTEM)
-        self.base.blockSignals(True)
-        self.base.clear()
-        self.base.addItems(systems)
-        self.base.setCurrentText(current if current in systems else CAMERA_SYSTEM)
-        self.base.blockSignals(False)
+        with QtCore.QSignalBlocker(self.base):
+            self.base.clear()
+            self.base.addItems(systems)
+            self.base.setCurrentText(current if current in systems else CAMERA_SYSTEM)
         if self.base.currentText() != current:  # it is not defined any more
             self.baseChanged.emit(self.base.currentText())
 

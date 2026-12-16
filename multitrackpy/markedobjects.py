@@ -33,8 +33,10 @@ from pathlib import Path
 import numpy as np
 
 from multitrackpy import frames, naming, provenance, textio, triangulate
+from multitrackpy.geometry import rms
 from multitrackpy.naming import CAMERA_SYSTEM, TRACKING_LEDS
 from multitrackpy.objectmodel import KIND_LEDS, OBJECT_FORMAT as FORMAT
+from multitrackpy.timing import find_frames
 
 KIND_POINTS = 'points'
 KIND_XYPLANE = 'xyplane'
@@ -136,20 +138,13 @@ class MarkedObject:
             if result is None:
                 raise ValueError(f"Objects in {TRACKING_LEDS} need the poses")
             R, t = np.full((m, 3, 3), np.nan), np.full((m, 3), np.nan)
-            if m and len(result.fridx):
-                pos = np.searchsorted(result.fridx, self.click_fridx)
-                pos[pos >= len(result.fridx)] = 0
-                has_frame = result.fridx[pos] == self.click_fridx
-                R[has_frame], t[has_frame] = result.R[pos[has_frame]], result.t[pos[has_frame]]
+            pos = find_frames(result.fridx, self.click_fridx)
+            R[pos >= 0], t[pos >= 0] = result.R[pos[pos >= 0]], result.t[pos[pos >= 0]]
 
         def solve_point(sel):
             if self.coordinate_system == TRACKING_LEDS:
                 return triangulate.object_point(rig, self.click_camera[sel], self.click_xy[sel], R[sel], t[sel])
             return triangulate.world_point(rig, self.click_camera[sel], self.click_xy[sel])
-
-        def rms(values):
-            values = values[np.isfinite(values)]
-            return float(np.sqrt(np.mean(np.square(values)))) if len(values) else np.nan
 
         frame_ids = np.unique(self.click_fridx) if self.dynamic else np.array([-1])
         k = len(frame_ids)
@@ -209,7 +204,7 @@ class MarkedObject:
         poses_csv = naming.tracking_file(prefix).with_suffix('.csv')
         poses_header = (result.header if result is not None and result.header else
                         provenance.read_header(poses_csv) if poses_csv.is_file() else None) or {}
-        carry = {k: v for k, v in poses_header.items() if k in ('dep-file_calibration', 'dep-hash_calibration')}
+        carry = provenance.entries(poses_header, 'calibration')
         marks_header = provenance.format_header(provenance.make_header(carry=carry, relative_to=folder))
         hashed = {'marks': marks_file}
         if self.coordinate_system == TRACKING_LEDS:

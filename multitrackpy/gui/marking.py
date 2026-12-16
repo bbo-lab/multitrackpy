@@ -51,9 +51,8 @@ class PitchChoice(QtWidgets.QWidget):
         name = self.choice.currentData()
         self.degrees.setEnabled(name == PITCH_CUSTOM)
         if name != PITCH_CUSTOM:
-            self.degrees.blockSignals(True)
-            self.degrees.setValue(PITCH_OFFSETS[name])
-            self.degrees.blockSignals(False)
+            with QtCore.QSignalBlocker(self.degrees):
+                self.degrees.setValue(PITCH_OFFSETS[name])
         self.changed.emit()
 
     def value(self):
@@ -62,11 +61,10 @@ class PitchChoice(QtWidgets.QWidget):
         return name, (float(self.degrees.value()) if name == PITCH_CUSTOM else None)
 
     def set_value(self, name, degrees):
-        self.blockSignals(True)
-        self.choice.setCurrentIndex(max(0, self.choice.findData(name)))
-        if name == PITCH_CUSTOM:
-            self.degrees.setValue(degrees)
-        self.blockSignals(False)
+        with QtCore.QSignalBlocker(self):
+            self.choice.setCurrentIndex(max(0, self.choice.findData(name)))
+            if name == PITCH_CUSTOM:
+                self.degrees.setValue(degrees)
 
 
 class NewObjectDialog(QtWidgets.QDialog):
@@ -229,12 +227,11 @@ class MarkingPanel(QtWidgets.QWidget):
         """Shows the objects and points of the session as they are now."""
         name = select_object or self.current_object()
         point = select_point or self.current_point()
-        self.objects.blockSignals(True)
-        self.objects.clear()
-        self.objects.addItems(list(self.session.objects))
-        if name in self.session.objects:
-            self.objects.setCurrentText(name)
-        self.objects.blockSignals(False)
+        with QtCore.QSignalBlocker(self.objects):
+            self.objects.clear()
+            self.objects.addItems(list(self.session.objects))
+            if name in self.session.objects:
+                self.objects.setCurrentText(name)
         self._fill_points(point)
 
     def _fill_points(self, select=None):

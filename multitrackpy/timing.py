@@ -13,6 +13,16 @@ from pathlib import Path
 import numpy as np
 
 
+def find_frames(frames, wanted):
+    """Positions (k,) of the frame indices `wanted` (one or several) in `frames` (increasing), -1 for those that are not
+    in there."""
+    frames, wanted = np.asarray(frames), np.atleast_1d(np.asarray(wanted))
+    if len(frames) == 0:
+        return np.full(len(wanted), -1)
+    pos = np.minimum(np.searchsorted(frames, wanted), len(frames) - 1)
+    return np.where(frames[pos] == wanted, pos, -1)
+
+
 def load_times(filename):
     """Loads a list of frame times from a .npy file or a text file (one time per line, or comma separated)."""
     filename = Path(filename)

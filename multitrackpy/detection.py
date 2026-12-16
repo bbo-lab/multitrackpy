@@ -253,18 +253,6 @@ class Detections:
             det._start = [np.asarray(f[f'cam{i}/start']) for i in range(n_cams)]
         return det
 
-    def merge_missing_from(self, other):
-        """Takes over all frames from `other` that are not processed here."""
-        self._unpack()
-        other._finalize()
-        for i_cam in range(self.n_cams):
-            take = np.flatnonzero((self.status[i_cam] == FRAME_MISSING) & (other.status[i_cam] != FRAME_MISSING))
-            for fr in take:
-                self._frame_blobs[i_cam][int(fr)] = other._blobs[i_cam][other._start[i_cam][fr]:
-                                                                        other._start[i_cam][fr + 1]]
-            self.status[i_cam][take] = other.status[i_cam][take]
-        self._blobs = None
-
     def _unpack(self):
         if self._blobs is None:
             return

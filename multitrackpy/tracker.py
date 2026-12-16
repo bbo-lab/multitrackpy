@@ -8,13 +8,10 @@ from multitrackpy import options, parallel
 from multitrackpy.geometry import max_displacement
 from multitrackpy.pose import PoseSolver, get_default_pose_opts, register_points
 from multitrackpy.progress import Progress
-from multitrackpy.results import (FLAG_AMBIGUOUS, FLAG_JUMP, STATUS_AMBIGUOUS, STATUS_FAILED, STATUS_OK,
-                                  STATUS_RESOLVED, KnownPoses, PoseCandidates, TrackingResult)
+from multitrackpy.results import (FLAG_AMBIGUOUS, FLAG_JUMP, STANDARD_QUALITY, STATUS_AMBIGUOUS, STATUS_FAILED,
+                                  STATUS_OK, STATUS_RESOLVED, KnownPoses, PoseCandidates, TrackingResult)
 
 logger = logging.getLogger(__name__)
-
-# Quality measures of a pose candidate (attributes of pose.PoseCandidate) that go into the result
-QUALITY_KEYS = ('score', 'n_obs', 'n_single', 'n_leds', 'n_leds_multi', 'rms', 'n_unexplained')
 
 
 def get_default_tracking_opts():
@@ -45,7 +42,7 @@ class FrameSolutions:
     ambiguous: np.ndarray  # (n,) bool: several candidates explain the frame about equally well
     n_cams: np.ndarray = None  # (n,) cameras with a usable frame
     match: np.ndarray = None  # (n, K, n_cams, n_leds) pose.MATCH_*
-    quality: dict = None  # QUALITY_KEYS -> (n, K)
+    quality: dict = None  # STANDARD_QUALITY -> (n, K)
 
     @staticmethod
     def empty(n, K, n_cams, n_leds):
@@ -53,14 +50,14 @@ class FrameSolutions:
             R=np.full((n, K, 3, 3), np.nan), t=np.full((n, K, 3), np.nan), n_cand=np.zeros(n, dtype=np.int8),
             ambiguous=np.zeros(n, dtype=bool), n_cams=np.zeros(n, dtype=np.int8),
             match=np.zeros((n, K, n_cams, n_leds), dtype=np.int8),
-            quality={key: np.full((n, K), np.nan, dtype=np.float32) for key in QUALITY_KEYS})
+            quality={key: np.full((n, K), np.nan, dtype=np.float32) for key in STANDARD_QUALITY})
 
     @staticmethod
     def concatenate(parts):
         out = {f.name: np.concatenate([getattr(p, f.name) for p in parts]) for f in fields(FrameSolutions)
                if f.name != 'quality'}
-        return FrameSolutions(quality={key: np.concatenate([p.quality[key] for p in parts]) for key in QUALITY_KEYS},
-                              **out)
+        return FrameSolutions(quality={key: np.concatenate([p.quality[key] for p in parts])
+                                       for key in STANDARD_QUALITY}, **out)
 
     def __len__(self):
         return len(self.n_cand)
@@ -106,7 +103,7 @@ class _ChunkSolver:
             out.ambiguous[i] = res.ambiguous
             for k, cand in enumerate(res.candidates):
                 out.R[i, k], out.t[i, k], out.match[i, k] = cand.R, cand.t, cand.match
-                for key in QUALITY_KEYS:
+                for key in STANDARD_QUALITY:
                     out.quality[key][i, k] = getattr(cand, key)
             if res.best is not None and not res.ambiguous:
                 prior, prior_fridx = (res.best.R, res.best.t), fridx
@@ -228,7 +225,7 @@ def track(source, model, fridxs=None, pose_opts=None, tracking_opts=None, n_cpu=
     ok = selected >= 0
     R = np.where(ok[:, None, None], sol.R[idx, sel], np.nan)
     t = np.where(ok[:, None], sol.t[idx, sel], np.nan)
-    quality = {key: np.where(ok, sol.quality[key][idx, sel], np.nan).astype(np.float32) for key in QUALITY_KEYS}
+    quality = {key: np.where(ok, sol.quality[key][idx, sel], np.nan).astype(np.float32) for key in STANDARD_QUALITY}
     match = np.where(ok[:, None, None], sol.match[idx, sel], 0).astype(np.int8)
 
     # Keep all candidates of ambiguous frames, e.g. for manual decisions

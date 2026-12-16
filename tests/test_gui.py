@@ -109,7 +109,7 @@ def test_marking_in_a_session():
         main, rig, result = write_result(tmp, objects=False)
         session = Session(main)
         assert session.objects == {} and session.scene.systems() == ['camera_system', 'tracking_leds']
-        assert not session.can_undo() and session.undo() is None and session.save() == []
+        assert session.undo() is None and session.save() == []
         assert 'xyplane' in session.system_problem('world')
 
         def pixel(point, i_cam):

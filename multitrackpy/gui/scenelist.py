@@ -70,7 +70,7 @@ class SceneList(QtWidgets.QTreeWidget):
         self.rebuild()
 
     def rebuild(self):
-        """Builds the rows from the scene (after objects were added or removed)."""
+        """Builds the rows from the scene."""
         self.clear()
         self._rows, groups = {}, {}
         for item in self.session.scene.items():
@@ -91,6 +91,9 @@ class SceneList(QtWidgets.QTreeWidget):
 
     def refresh(self):
         scene = self.session.scene
+        if list(self._rows) != [item.key for item in scene.items()]:
+            self.rebuild()
+            return
         systems = scene.systems()
         for key, row in self._rows.items():
             item = row.data(0, _KEY)

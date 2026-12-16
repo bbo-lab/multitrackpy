@@ -10,7 +10,7 @@ from multitrackpy.gui import locations, view3d
 from multitrackpy.gui.average import frames_to_average
 from multitrackpy.gui.correcting import CorrectionPanel
 from multitrackpy.gui.display import Display
-from multitrackpy.gui.docks import Dock, OneUpdate, ViewRegion, fix_size
+from multitrackpy.gui.docks import Dock, OneUpdate, ViewRegion
 from multitrackpy.gui.marking import MarkingPanel
 from multitrackpy.gui.player import Player
 from multitrackpy.gui.scenelist import SceneList
@@ -19,6 +19,7 @@ from multitrackpy.gui.timeline import Timeline
 from multitrackpy.gui.tone import Tone
 from multitrackpy.gui.video import FrameSource
 from multitrackpy.gui.videoview import VideoView
+from multitrackpy.gui.widgets import fix_size
 from multitrackpy.naming import CAMERA_SYSTEM, WORLD
 
 logger = logging.getLogger(__name__)
@@ -477,9 +478,8 @@ class MainWindow(QtWidgets.QMainWindow):
             self._fill_recent(session.tracking_file)
 
         first, last = session.frame_range()
-        self.frame_box.blockSignals(True)
-        self.frame_box.setRange(first, last)
-        self.frame_box.blockSignals(False)
+        with QtCore.QSignalBlocker(self.frame_box):
+            self.frame_box.setRange(first, last)
         tracked = np.asarray(session.result.fridx)[np.isfinite(session.result.t[:, 0])]
         self.fridx = -1
         self.set_frame(int(tracked[0]) if len(tracked) else first)
@@ -579,8 +579,6 @@ class MainWindow(QtWidgets.QMainWindow):
 
     def _on_marked(self):
         """Objects, points or clicks changed."""
-        if [key[1] for key in self.scene_list._rows if key[0] == 'object'] != list(self.session.scene.objects):
-            self.scene_list.rebuild()
         self.display.scene_changed()  # all views draw again
         self.timeline.update_angles()
         self._update_title()
@@ -729,9 +727,8 @@ class MainWindow(QtWidgets.QMainWindow):
         if fridx == self.fridx:
             return
         self.fridx = fridx
-        self.frame_box.blockSignals(True)
-        self.frame_box.setValue(fridx)
-        self.frame_box.blockSignals(False)
+        with QtCore.QSignalBlocker(self.frame_box):
+            self.frame_box.setValue(fridx)
         self.timeline.set_frame(fridx)
         self.frame_text.setText('\n'.join(self.session.frame_text(fridx)))
         # While playing only if it can be seen (behind another tab, it counts as visible), else when playing ends

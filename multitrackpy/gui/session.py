@@ -9,6 +9,7 @@ from bbo import header as bbo_header
 from multitrackpy import (corrections as corr, detection, markedobjects, methods, naming, provenance, results, timing,
                           tracker, transformations)
 from multitrackpy.cameras import CameraRig
+from multitrackpy.geometry import rms
 from multitrackpy.gui import locations
 from multitrackpy.naming import ANAT, CAMERA_SYSTEM, TRACKING_LEDS, WORLD
 from multitrackpy.paths import decode_path
@@ -175,9 +176,7 @@ class Session:
 
     def index(self, fridx):
         """Position of a frame in the result, None if the result does not have it."""
-        frames = self.result.fridx
-        pos = int(np.searchsorted(frames, fridx))
-        return pos if pos < len(frames) and frames[pos] == fridx else None
+        return self.result.index(fridx)
 
     def camera_frame(self, fridx, i_cam):
         """The frame of the video of camera i_cam that belongs to a frame index, -1 if it has none."""
@@ -303,9 +302,6 @@ class Session:
         self._update_system(ANAT)
         self.modified.add(ANAT)
 
-    def can_undo(self):
-        return bool(self._undo)
-
     def undo(self):
         """Takes back the last change of an object or of the poses. Returns the name of the object, CORRECTED or
         RETRACKED for poses, None if there is nothing to take back."""
@@ -392,35 +388,32 @@ class Session:
             if self.made_from[system] == name:
                 self._update_system(system)
 
+    def _make_system(self, system):
+        """The transformation into world or anat, from its object. Raises ValueError if that is not possible (yet)."""
+        obj = self.objects.get(self.made_from.get(system))
+        if obj is None:
+            raise ValueError(f"{system} needs an object of kind {'xyplane' if system == WORLD else 'anatomy'}")
+        if system == WORLD:
+            return transformations.world_from_xyplane(obj, self.rig)
+        return transformations.anat_from_anatomy(obj, *self.pitch)
+
     def _update_system(self, system):
         """Makes world or anat again from its object; the system is not defined if that is not possible (yet)."""
-        obj = self.objects.get(self.made_from.get(system))
-        tr = None
-        if obj is not None:
-            try:
-                tr = (transformations.world_from_xyplane(obj, self.rig) if system == WORLD
-                      else transformations.anat_from_anatomy(obj, *self.pitch))
-            except ValueError:
-                pass
-        old = self.scene.fixed.get(system)
-        if tr is None and old is None:
-            return
-        self.scene.set_transformation(tr, system)
-        self.modified.add(system)
+        try:
+            tr = self._make_system(system)
+        except ValueError:
+            tr = None
+        if tr is not None or system in self.scene.fixed:
+            self.scene.set_transformation(tr, system)
+            self.modified.add(system)
 
     def system_problem(self, system):
         """Why world or anat is not defined, as text; None if it is."""
-        if system in self.scene.fixed:
-            return None
-        obj = self.objects.get(self.made_from.get(system))
-        if obj is None:
-            kind = 'xyplane' if system == WORLD else 'anatomy'
-            return f"{system} needs an object of kind {kind}"
-        try:
-            (transformations.world_from_xyplane(obj, self.rig) if system == WORLD
-             else transformations.anat_from_anatomy(obj, *self.pitch))
-        except ValueError as e:
-            return str(e)
+        if system not in self.scene.fixed:
+            try:
+                self._make_system(system)
+            except ValueError as e:
+                return str(e)
         return None
 
     def point_table(self, name):
@@ -429,31 +422,30 @@ class Session:
         sol = obj.solution
         rows = []
         for i, point in enumerate(obj.point_names):
-            n_clicks = int(np.count_nonzero(obj.click_point == i))
-            used = int(np.count_nonzero(sol['click_used'][obj.click_point == i]))
-            errors = sol['click_pixel_error'][obj.click_point == i]
-            errors = errors[np.isfinite(errors)]
-            rms = float(np.sqrt(np.mean(errors ** 2))) if len(errors) else np.nan
+            clicks = obj.click_point == i
             solved = bool(np.any(np.isfinite(np.asarray(sol['points'])[..., i, 0])))
-            rows.append((point, n_clicks, used, rms, solved))
+            rows.append((point, int(np.count_nonzero(clicks)), int(np.count_nonzero(sol['click_used'][clicks])),
+                         rms(sol['click_pixel_error'][clicks]), solved))
         return rows
+
+    def _clicks_in_view(self, obj, fridx, i_cam):
+        """Positions of the clicks of an object that belong into the view of a camera at a frame. Clicks on something
+        fixed in camera_system are valid in every frame; all others only in theirs."""
+        every_frame = not obj.dynamic and obj.coordinate_system == CAMERA_SYSTEM
+        return np.flatnonzero((obj.click_camera == i_cam) & (every_frame | (obj.click_fridx == fridx)))
 
     def clicks_in_view(self, name, fridx, i_cam):
         """The clicks of an object that belong into the view of a camera at a frame: (point index, xy, pixel
-        error). Clicks on something fixed in camera_system are valid in every frame; all others only in theirs."""
+        error)."""
         obj = self.objects[name]
-        sel = obj.click_camera == i_cam
-        if obj.dynamic or obj.coordinate_system != CAMERA_SYSTEM:
-            sel = sel & (obj.click_fridx == fridx)
+        sel = self._clicks_in_view(obj, fridx, i_cam)
         return obj.click_point[sel], obj.click_xy[sel], obj.solution['click_pixel_error'][sel]
 
     def click_at(self, name, fridx, i_cam, xy, max_distance):
         """(point name, frame) of the click of an object that is shown closest to a pixel position in a view, None
         if there is none within max_distance (pixels)."""
         obj = self.objects[name]
-        sel = np.flatnonzero(obj.click_camera == i_cam)
-        if obj.dynamic or obj.coordinate_system != CAMERA_SYSTEM:
-            sel = sel[obj.click_fridx[sel] == fridx]
+        sel = self._clicks_in_view(obj, fridx, i_cam)
         if len(sel) == 0:
             return None
         distance = np.linalg.norm(obj.click_xy[sel] - np.asarray(xy, dtype=float), axis=1)
@@ -473,7 +465,7 @@ class Session:
         sel = np.flatnonzero(obj.click_point == obj.point_names.index(point))
         if obj.dynamic:
             sel = sel[obj.click_fridx[sel] == fridx]
-        distance = self.scene._default_fov_distance() / 1.2
+        distance = self.scene.camera_distance()
         now = self.index(fridx)
         lines = []
         for k in sel[-max_lines:]:
@@ -572,9 +564,9 @@ class Session:
     def _row(self, i):
         """Everything that a correction changes at a position of the result."""
         r = self.result
-        k = np.flatnonzero(r.candidates.index == i) if r.candidates is not None and len(r.candidates) else []
+        k = r.candidates_row(i)
         return (r.R[i].copy(), r.t[i].copy(), r.status[i], {name: v[i] for name, v in r.quality.items()},
-                None if r.match is None else r.match[i].copy(), (k[0], r.candidates.selected[k[0]]) if len(k) else None)
+                None if r.match is None else r.match[i].copy(), None if k is None else (k, r.candidates.selected[k]))
 
     def _restore(self, rows, notify=True):
         r = self.result
@@ -600,11 +592,9 @@ class Session:
 
     def candidates(self, fridx):
         """The candidate poses of an ambiguous frame: [(R, t, score, whether it is the pose of the frame)]."""
-        c = self.result.candidates
-        k = np.flatnonzero(c.fridx == fridx) if c is not None and len(c) else []
-        if not len(k):
+        c, k = self.result.candidates, self.result.candidates_row(self.index(fridx))
+        if k is None:
             return []
-        k = k[0]
         return [(c.R[k, j], c.t[k, j], float(c.score[k, j]), j == c.selected[k]) for j in range(c.t.shape[1])
                 if np.isfinite(c.t[k, j, 0])]
 
@@ -642,10 +632,8 @@ class Session:
         rows = []
         for k, led in enumerate(model.led_names):
             cams = sorted(cam for cam, name in marks if name == led)
-            rms = np.nan
-            if cams and projected is not None:
-                rms = float(np.sqrt(np.mean([np.sum((projected[cam, k] - marks[(cam, led)]) ** 2) for cam in cams])))
-            rows.append((led, cams, rms))
+            rows.append((led, cams, np.nan if projected is None else rms(
+                [np.linalg.norm(projected[cam, k] - marks[(cam, led)]) for cam in cams])))
         return rows
 
     def snap(self, fridx, i_cam, xy, max_distance):
@@ -691,11 +679,11 @@ class Session:
         # The files that the result was made from are the same: named as before, not as seen from the folder
         names = ('calibration', 'detections', 'videos', 'time_files', 'time_base_file', 'leds')
         new.meta = {**new.meta, **{k: old.meta[k] for k in names if k in old.meta}}
-        new.header = {k: v for k, v in (old.header or {}).items() if not k.endswith(('_leds', '_corrections'))}
+        corrected = provenance.entries(old.header, 'corrections')
+        new.header = {k: v for k, v in (old.header or {}).items() if k not in corrected}
         new.output_opts = old.output_opts
-        sources = {k: v for k, v in new.header.items() if k.split('_', 1)[-1].startswith(('calibration', 'video'))}
-        leds_header = provenance.make_header({'leds_source': leds_file}, carry=sources,
-                                             relative_to=self.tracking_file.parent)
+        leds_header = provenance.make_header({'leds_source': leds_file}, relative_to=self.tracking_file.parent,
+                                             carry=provenance.entries(old.header, 'calibration', 'video'))
         given = {}
         for name, obj in self.objects.items():
             if obj.coordinate_system == TRACKING_LEDS:
@@ -732,10 +720,7 @@ class Session:
         if naming.LEDS in self.modified:  # before the poses: their header holds the hash of the LEDs
             file = naming.object_file(self.prefix, naming.LEDS)
             self.result.model.save(file, self._leds_header)
-            named = provenance.make_header({'leds': file}, relative_to=file.parent)
-            self.result.header = {**named, **(self.result.header or {}),
-                                  **{k: v for k, v in named.items() if k.endswith('_leds')}}
-            self.result.meta = {**self.result.meta, 'leds': f'./{file.name}'}
+            self.result.name_leds(file)
             written.append(file)
         if CORRECTED in self.modified:  # before the objects: their headers hold the hash of the poses
             if self.corrections or naming.LEDS not in self.modified or corr.corrections_file(self.prefix).is_file():
@@ -784,11 +769,8 @@ class Session:
                 lines.append(f"{name}: {values[i]:.{decimals}f}")
         if np.isfinite(r.t[i, 0]):
             lines.append("position: " + ", ".join(f"{v:.3f}" for v in r.t[i]))
-        if r.candidates is not None and len(r.candidates):
-            k = np.flatnonzero(r.candidates.fridx == fridx)
-            if len(k):
-                scores = r.candidates.score[k[0]]
-                lines.append("candidates: " + ", ".join(f"{s:.1f}" for s in scores[np.isfinite(scores)]))
+        if self.candidates(fridx):
+            lines.append("candidates: " + ", ".join(f"{score:.1f}" for _, _, score, _ in self.candidates(fridx)))
         if fridx in self.corrections:
             lines.append("correction: " + self.correction_text(fridx))
         return lines
