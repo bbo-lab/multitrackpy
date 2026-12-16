@@ -78,12 +78,17 @@ def describe_quality_column(name, decimals, description, high_is_bad=False):
 
 
 def column_descriptions(names):
-    """What the columns of these names in the pose table are: name -> text, or a dict for those that hold codes."""
+    """What the columns of these names in the tables are: name -> description. For those that hold codes, a dict with the
+    description and what the values or bits mean."""
     known = {
         'fridx': 'frame index, 0-based',
         'time': 'frame time',
-        'status': {'values': dict(STATUS_NAMES)},
-        'flags': {'bits': {FLAG_AMBIGUOUS: 'ambiguous', FLAG_JUMP: 'jump'}},
+        'status': {'description': 'whether there is a pose, and how it was found', 'values': dict(STATUS_NAMES)},
+        'flags': {'description': 'what is special about the frame, sum of the bits',
+                  'bits': {FLAG_AMBIGUOUS: 'ambiguous', FLAG_JUMP: 'jump'}},
+        'candidate': 'index of the candidate pose of the frame, 0-based',
+        'selected': {'description': 'whether this candidate is the pose of the frame',
+                     'values': {0: 'not selected', 1: 'selected'}},
         'n_cams': 'cameras with a usable frame',
         **{name: 'translation, nan without pose' for name in POSITION_COLUMNS},
         **{name: 'rotation, nan without pose' for name in ROTATION_COLUMNS},
@@ -234,7 +239,7 @@ class TrackingResult:
         if o['match'] and self.match is not None:
             columns.append(('match', _format_match(self.match)))
         textio.write_table(csv_file, columns, header)
-        descriptions = column_descriptions([name for name, _ in columns])
+        descriptions = {'table': column_descriptions([name for name, _ in columns])}
 
         c = self.candidates
         if c is not None and len(c):
@@ -247,6 +252,7 @@ class TrackingResult:
             columns = [(name, []) for name in ('fridx', 'candidate', 'selected') + POSITION_COLUMNS +
                        ROTATION_COLUMNS + ('score',)]
         textio.write_table(cand_file, columns, header)
+        descriptions['candidates'] = column_descriptions([name for name, _ in columns])
 
         info = {
             'format': TRANSFORMATION_FORMAT,

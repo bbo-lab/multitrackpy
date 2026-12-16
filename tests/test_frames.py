@@ -327,7 +327,8 @@ def test_marked_objects_and_their_files():
             for table in tables:
                 tab = textio.read_table(repo / info['files'][table], text_columns=('point',))
                 assert set(tab) == set(info['columns'][table])
-            assert info['columns']['marks']['used'] == {'values': {0: 'unused', 1: 'used'}}
+            used = info['columns']['marks']['used']
+            assert list(used) == ['description', 'values'] and used['values'] == {0: 'unused', 1: 'used'}
         # What the packages say themselves, not what was installed some time
         import calibcamlib
         assert provenance.versions()['bbo-calibcamlib'] == calibcamlib.__version__

@@ -270,12 +270,15 @@ def test_result_file_roundtrip(tmp_path=None):
         # A result written before there were quaternions: rotation vectors, and no entry that says so
         info = textio.read_yaml(Path(tmp) / 'fine.yml')
         assert info['pose'] == {'t': ['x', 'y', 'z'], 'quat': ['rx', 'ry', 'rz', 'rw']}
-        assert info['convention'] == 'x_to = R @ x_from + t' and info['columns']['flags'] == {'bits': {1: 'ambiguous', 2: 'jump'}}
-        assert info['columns']['status']['values'] == results.STATUS_NAMES
+        assert info['convention'] == 'x_to = R @ x_from + t' and info['columns']['table']['flags']['bits'] == {1: 'ambiguous', 2: 'jump'}
+        assert info['columns']['table']['status']['values'] == results.STATUS_NAMES
         for name in ('poses', 'fine'):  # with and without the column match
             described = textio.read_yaml(Path(tmp) / f'{name}.yml')['columns']
-            assert set(described) == set(textio.read_table(Path(tmp) / f'{name}.csv', text_columns=('match',)))
-            assert all(described.values()) and ('match' in described) == (name == 'fine')
+            assert list(described) == ['table', 'candidates'] and ('match' in described['table']) == (name == 'fine')
+            for table, file in (('table', f'{name}.csv'), ('candidates', f'{name}_candidates.csv')):
+                assert set(described[table]) == set(textio.read_table(Path(tmp) / file, text_columns=('match',)))
+                for entry in described[table].values():
+                    assert entry['description'] if isinstance(entry, dict) else entry
         for name in ('fine.csv', 'fine_candidates.csv'):
             tab = textio.read_table(Path(tmp) / name, text_columns=('match',))
             quat = np.stack([tab[k] for k in ('rx', 'ry', 'rz', 'rw')], axis=1)
