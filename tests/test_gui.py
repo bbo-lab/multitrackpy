@@ -1206,6 +1206,7 @@ def test_playing_and_rectangles_in_the_window(screenshots=None):
         print("GUI packages are not installed: skipped")
         return
     import time
+    from PySide6 import QtGui
     from multitrackpy import detection, scene as sc
     from multitrackpy.gui.mainwindow import MainWindow, PLAY_RATES
     from multitrackpy.gui.session import Session
@@ -1332,12 +1333,16 @@ def test_playing_and_rectangles_in_the_window(screenshots=None):
             assert window.averages == {} and all(view._image[0, 0] == 40 for view in views)
 
             # Range and gamma: per camera, in all of its views
+            def grey(view):
+                view.image_item.render()
+                return QtGui.QColor(view.image_item.qimage.pixel(0, 0)).red()
+
             views[1].tone.boxes['high'].setValue(80)
             assert views[1].tone.tone == Tone(0, 80) and views[4].i_cam == 1 and views[4].tone.tone == Tone(0, 80)
-            assert views[0].tone.tone == Tone() and views[4].image_item.image[0, 0] == 128
-            assert views[4].tone.text() == 'Range 0 - 80' and views[0].image_item.image[0, 0] == 40
+            assert views[0].tone.tone == Tone() and grey(views[4]) == 128
+            assert views[4].tone.text() == 'Range 0 - 80' and grey(views[0]) == 40
             views[4].tone.boxes['gamma'].setValue(2)
-            assert views[1].tone.tone == Tone(0, 80, 2) and views[1].image_item.image[0, 0] == 180
+            assert views[1].tone.tone == Tone(0, 80, 2) and grey(views[1]) == 180
             views[0].tone.autoWanted.emit()
             assert views[0].tone.tone.low == 40
             views[1].tone.forAll.emit()

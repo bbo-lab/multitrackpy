@@ -8,14 +8,38 @@ from multitrackpy.naming import CAMERA_SYSTEM, WORLD
 from multitrackpy.scene import CAMERAS, OBJECT
 
 
+switched_off = False  # see app.py: --no-3d
+
+
 def available():
     """None if the 3d view can be used, else the reason why not."""
+    if switched_off:
+        return "The 3d view is switched off (--no-3d)"
     try:
         import pyvista  # noqa: F401
         import pyvistaqt  # noqa: F401
     except ImportError as e:
         return f"The 3d view needs PyVista: pip install pyvista pyvistaqt ({e})"
     return None
+
+
+def surface_format():
+    """The OpenGL settings for the program, to be set before its QApplication is made: those that VTK needs, and
+    without waiting for the refresh of the screen. With a 3d view in it, the whole window is drawn through OpenGL, so
+    that each update would wait, up to 17 ms in which nothing else is done."""
+    from PySide6.QtGui import QSurfaceFormat
+    fmt = QSurfaceFormat()
+    fmt.setRenderableType(QSurfaceFormat.OpenGL)
+    fmt.setProfile(QSurfaceFormat.CoreProfile)
+    fmt.setVersion(3, 2)
+    fmt.setSwapBehavior(QSurfaceFormat.DoubleBuffer)
+    for set_size in (fmt.setRedBufferSize, fmt.setGreenBufferSize, fmt.setBlueBufferSize, fmt.setAlphaBufferSize,
+                     fmt.setDepthBufferSize):
+        set_size(8)
+    fmt.setStencilBufferSize(0)
+    fmt.setSamples(0)
+    fmt.setSwapInterval(0)
+    return fmt
 
 
 def _segments_mesh(pairs):

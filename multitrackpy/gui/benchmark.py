@@ -16,16 +16,22 @@ def _wait(seconds):
 
 
 class _Updates(QtCore.QObject):
-    """Counts how often the window is sent to the screen."""
+    """Counts how often the window is painted and sent to the screen, and how long that takes."""
 
     def __init__(self, window):
         super().__init__()
-        self.n = 0
+        self.n, self.seconds, self._inside = 0, 0.0, False
         window.installEventFilter(self)
 
     def eventFilter(self, window, event):
-        self.n += event.type() == QtCore.QEvent.UpdateRequest
-        return False
+        if event.type() != QtCore.QEvent.UpdateRequest or self._inside:
+            return False
+        self.n, self._inside = self.n + 1, True
+        start = time.perf_counter()
+        window.event(event)
+        self.seconds += time.perf_counter() - start
+        self._inside = False
+        return True
 
 
 class Benchmark:
@@ -61,7 +67,7 @@ class Benchmark:
         _wait(1)
         self.shown.clear()
         self.spent.clear()
-        self.updates.n = 0
+        self.updates.n, self.updates.seconds = 0, 0.0
         cpu = time.process_time()
         window.player.start(window.fridx, window.session.frame_range()[1])
         _wait(SECONDS)
@@ -71,6 +77,7 @@ class Benchmark:
             print(f"{what:34s} not played", flush=True)
             return
         speed = (n - 1) / (self.shown[-1] - self.shown[0])
+        self.spent['painting and sending'] = self.updates.seconds
         parts = ', '.join(f"{name} {1000 * t / n:.1f}" for name, t in self.spent.items())
         print(f"{what:34s} {speed:6.1f} images/s  {1000 / speed:6.1f} ms per image (of these: {parts})  "
               f"CPU {cpu:.2f} cores, {self.updates.n / n:.1f} updates of the window per image", flush=True)
@@ -108,6 +115,18 @@ class Benchmark:
         print(f"{'only reading':34s} {min(counts.values()) / seconds:6.1f} images/s", flush=True)
         _wait(1)
 
+    def paint(self):
+        """Only painting the videos and plots, into an image that is not sent to the screen."""
+        window = self.window
+        views = [view.graphics for view in window.video_views if view.can_be_seen()]
+        views += [window.timeline.strip_plot, *window.timeline.plots.values()]
+        start = time.perf_counter()
+        for _ in range(20):
+            for view in views:
+                view.viewport().grab()
+        print(f"{'only painting videos and plots':34s} {1000 * (time.perf_counter() - start) / 20:6.1f} ms per image",
+              flush=True)
+
     def run(self):
         window = self.window
         screen = window.screen()
@@ -115,6 +134,7 @@ class Benchmark:
               f"{window.devicePixelRatioF():.2f}, {screen.refreshRate():.0f} Hz, window {window.width()} x "
               f"{window.height()}, {len(window._cameras_to_read())} videos, {len(window.views_3d)} 3d views")
         self.read()
+        self.paint()
         self.play("everything, every frame")
         self.play("everything, 25 frames/s", 25)
         images = {view.i_cam: view._image for view in window.video_views}
@@ -122,6 +142,8 @@ class Benchmark:
         window.source.request = lambda i_cam, frame, ahead=False: window.source.frameReady.emit(
             i_cam, frame, images.get(i_cam))
         self.play("without reading")
+        if not window.views_3d:
+            return
         views_3d, window.views_3d = window.views_3d, []
         self.play("without reading, 3d view still")
         for view in views_3d:

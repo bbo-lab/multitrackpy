@@ -192,7 +192,12 @@ class VideoView(QtWidgets.QWidget):
                 self._fitted = True
             return
         self.message.setText(self._average or '')
-        self.image_item.setImage(self.tone.tone.apply(self._image, self._full), autoLevels=False, levels=(0, 255))
+        tone = self.tone.tone
+        if self._image.dtype == np.uint8 and self._image.ndim == 2:  # by a colour table while drawing: fast
+            image, table = self._image, tone.apply(np.arange(256, dtype=np.uint8), self._full)
+        else:
+            image, table = tone.apply(self._image, self._full), None
+        self.image_item.setImage(image, autoLevels=False, levels=(0, 255), lut=table)
         if not self._fitted:
             self.fit()
 
