@@ -10,16 +10,18 @@ Status: plan with the decisions of 2026-12-15. Implemented:
   docks in an area of their own (`gui/docks.py`), as in bob2, instead of the MDI subwindows described below. What the
   3d view (`gui/view3d.py`) draws is tested off-screen; it works on a real display, but **dragging it out of the window
   and back, and the frames that docks get outside of it, are still to be checked there**;
-- marking (`gui/marking.py`, logic in `gui/session.py`): new objects (points, xy plane, anatomy with the pitch
+- marking (`gui/panels/marking.py`, logic in `session/marking.py`): new objects (points, xy plane, anatomy with the pitch
   offset), marking tool (left click sets the selected point, right click removes a click), rays of the other
   clicks of a point in all views (for points on the tracked object also from other frames, through the poses),
   table of points with views and errors, undo, saving, question before closing with unsaved changes;
-- correction (`corrections.py`, `apply_corrections.py`, `gui/correcting.py`, `tests/test_corrections.py`);
+- correction (`corrections.py`, `apply_corrections.py`, `gui/panels/correcting.py`, `tests/test_corrections.py`);
 - dragging clicks, lens, import of objects, removing objects and points, redo, dragging over the icons of the scene
   list, settings per computer (window, views, last results), picking in 3d;
-- locating files that are not at their recorded place (`gui/locations.py`), view from a camera in 3d;
+- locating files that are not at their recorded place (`locations.py`), view from a camera in 3d;
 - playing (`gui/player.py`), range and gamma per video (`gui/tone.py`), averages of many frames (`gui/average.py`),
-  rectangles (`frames.fit_rectangle`).
+  rectangles (`frames.fit_rectangle`);
+- curves, panels, kinds of objects, things in the scene and tracking methods as one file each (`plugins.py`,
+  `tests/test_extensions.py`; see "Adding something with a file" in the README).
 
 Not yet: nudging clicks with keys, meshes, regions, opening a recording without poses.
 
@@ -340,28 +342,43 @@ Poses found by tracking around a correction are part of the poses, not of the co
 
 With the same objects, by further kinds or plain points: screens and other rectangles (four corners, kind
 `rectangle`; done), object locations (plain fixed points), regions on the xy plane (polygon from points), moving things
-(dynamic objects). A new kind needs its point names and a rule function, not new GUI code.
+(dynamic objects). A new kind is a file in `kinds/` with its point names and, if it defines a coordinate system, its
+rule; it needs no new GUI code.
 
 ## Structure of the code
 
 ```
 multitrackpy/
-  triangulate.py     clicks -> points, in camera_system or in tracking_leds                              (done)
-  frames.py          plane fit, rules of world and anat, applying transformations to poses           (done)
-  markedobjects.py   objects, clicks, solving, files                                                 (done)
+  triangulate.py     clicks -> points, in camera_system or in tracking_leds
+  frames.py          plane fit, coordinate systems from points, applying transformations to poses
+  markedobjects.py   objects, clicks, solving, files
+  transformations.py transformations and their files, chains of them
+  kinds/             * points, xyplane, anatomy, rectangle: what an object is meant for, and what follows from it
   corrections.py     corrections file, pose from marked LED views, applying corrections to a result
   apply_corrections.py   command line
+  sources.py         the files that a result was made from
+  locations.py       where they are on this computer
+  scene.py           coordinate systems and how they move, projection
+  things/            * objects, coordinate systems, their trajectories, cameras: what can be shown, as geometry
+  plugins.py         finds the files of the folders with a *
+  session/           the open result: marking, correcting, tracking again with other LEDs, undo, saving
   gui/
     app.py           main(), QApplication, command line
-    session.py       the open result: files, rig, frame map, objects, undo stack, what is modified
-    video.py         frame source: svidreader readers in worker threads, cache, cancellation
-    mainwindow.py    MDI area, docks, menus, actions, settings
-    videoview.py     one camera: image, overlays, mouse tools
+    mainwindow.py    arranges views and panels; opening, saving, undo, navigation, playing
+    workspace.py     what panels, views and playback have in common: current frame, tool, base coordinate system
+    display.py       which things are shown where, colours
+    docks.py         docks, and the area with the views
+    videoview.py     one camera: image and overlays; passes the mouse to the tool
+    overlay.py       what is drawn over a video
     view3d.py        3d scene (PyVista)
-    timeline.py      status strip, plots, navigation
-    panels.py        objects, frame information, coordinate systems
-    tools.py         navigate, mark points, mark LEDs (what a click does)
+    video.py         frame source: svidreader readers in worker threads, cache, cancellation
+    reading.py       which images are read: current frame, next ones of the player, averages
+    player.py, average.py, tone.py, retracking.py, memory.py, widgets.py, benchmark.py
+    panels/          * scene list, marking, correction, frame, timeline: dock, menu entries and tool of each
+    curves/          * what the timeline can plot
 ```
+
+Panels do not know each other; they share the workspace, and follow its signals.
 
 Parts that need care:
 

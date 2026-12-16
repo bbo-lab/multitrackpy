@@ -362,16 +362,45 @@ Each step is a module with one job, and the steps only meet in `pipeline.py`:
 | `methods/` | tracking methods behind one interface (`new`: `tracker`; `legacy`) | a `Recording` |
 | `pipeline.py` | complete runs: files, order of the steps | all |
 
+What is done with a result, each layer only using those above it:
+
+| module | job |
+|---|---|
+| `triangulate.py`, `frames.py` | clicks → 3d points; points → coordinate systems |
+| `markedobjects.py`, `transformations.py` | the two types of files: objects, and transformations between coordinate systems |
+| `kinds/` | what a marked object is meant for (xy plane, anatomy, rectangle), and what follows from it |
+| `sources.py`, `locations.py` | the files that a result was made from, and where they are on this computer |
+| `scene.py`, `things/` | coordinate systems and how they move; what can be shown in them, as geometry |
+| `session/` | an open result and the changes to it (marking, correcting, tracking again), with undo and saving; can be used from scripts |
+| `gui/` | the program around a session. Only this folder needs Qt |
+
 Shared helpers: `geometry.py` (rigid transforms, rays, point sets on plain arrays), `options.py` (option
 dictionaries; unknown option names are rejected), `parallel.py` (work packages on several processes), `paths.py`,
-`progress.py`, `provenance.py`, `textio.py`. `v1/` is the unchanged tracker of multitrackpy 1.x.
+`plugins.py` (see below), `progress.py`, `provenance.py`, `textio.py`. `v1/` is the unchanged tracker of multitrackpy 1.x.
 
-To exchange a part:
+## Adding something with a file
+
+Some parts are one file each in a folder of the package. Adding a file adds the part, removing the file removes it;
+nothing else has to be changed:
+
+| folder | a file there is | it appears |
+|---|---|---|
+| `gui/curves/` | one or more curves over the frames | in the timeline, under "Show" |
+| `gui/panels/` | a dock with its menu entries, and possibly a tool for the mouse in the videos | in the window and the menu "Views" |
+| `kinds/` | a kind of marked objects: its points, what is drawn and said about it, the coordinate system that it defines | under "New...", in the scene list, as base of the 3d view |
+| `things/` | something that can be shown in 3d and in the videos | in the scene list |
+| `methods/` | a tracking method with its options | as `--method NAME`, with its options in `--help`; in `pipeline.run` |
+
+**What to write** is said in the `__init__.py` of each folder, with a complete example of 10 to 25 lines that can be
+copied into a new file. A file that does not work is left out and reported (in the terminal, and in the dock "Frame"), and
+the rest goes on without it. Files whose names start with `_` are not loaded, for code that several files share; a number
+`ORDER` in a file sets its place among the others. A result can still be opened without the file that it was made with:
+objects of a missing kind are shown as points, poses of a missing method can be viewed and corrected.
+
+To exchange another part:
 
  * **Detector**: anything that fills a `detection.Detections` (per blob: x, y, area, number of blobs in its bright
    region) works with the rest; `observations.ObservationSource` is the only code that reads it.
- * **Tracking method**: derive from `methods.TrackingMethod` and add it to `methods.METHODS`. It gets a
-   `Recording` (videos, calibration, frame map, observations) and returns a `TrackingResult`.
  * **Triangulation for the model**: a function `(rig, cam_blobs, linedist_thres, cluster_dist, min_cams,
    max_area_ratio) -> points (K, 3)` in `modelbuilder.TRIANGULATIONS` becomes a value of `--model_triangulation`.
  * **Pose solver per frame**: `tracker` uses `PoseSolver.solve(observations, prior, search)` and the candidates it
@@ -385,7 +414,10 @@ python tests/test_legacy.py
 python tests/test_frames.py
 python tests/test_corrections.py
 python tests/test_gui.py
+python tests/test_extensions.py
 ```
+
+The last one runs the examples of the folders above, files that do not work, and the program without each of the files.
 
 # License
 
