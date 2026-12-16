@@ -145,6 +145,47 @@ def anatomy_from_eyes_nose(eye_left, eye_right, nose, pitch_offset=0.0):
     return Frame.from_axes(origin, c * pre_forward + s * pre_up, left, c * pre_up - s * pre_forward)
 
 
+@dataclass
+class Rectangle:
+    corners: np.ndarray  # (4, 3) in the order of the points it was fitted to, one after the other around it
+    width: float  # from corner 0 to corner 1
+    height: float  # from corner 1 to corner 2
+    distance: np.ndarray  # (4,) of each point from its corner, NaN for a point that is not solved
+
+    @property
+    def center(self):
+        return self.corners.mean(axis=0)
+
+
+def fit_rectangle(points):
+    """Least squares rectangle through its four corners (4, 3), given one after the other around it. One of them may
+    be missing (NaN): it follows from the other three. Raises ValueError if the points define no rectangle."""
+    points = np.array(points, dtype=float).reshape(4, 3)
+    solved = np.all(np.isfinite(points), axis=1)
+    if np.count_nonzero(solved) < 3:
+        raise ValueError(f"A rectangle needs at least 3 solved corners, got {np.count_nonzero(solved)}")
+    c = points.copy()
+    if not np.all(solved):
+        k = int(np.flatnonzero(~solved)[0])
+        c[k] = c[k - 1] + c[(k + 1) % 4] - c[(k + 2) % 4]
+    # Corners are center -+ a -+ b, with a and b half the sides. The best a and b that are perpendicular to each other
+    # are in the plane of the fitted ones, where only the angle of a is left to find.
+    center, a, b = c.mean(axis=0), (-c[0] + c[1] + c[2] - c[3]) / 4, (-c[0] - c[1] + c[2] + c[3]) / 4
+    what = "A side of the rectangle (its corners have to be given one after the other around it)"
+    e1 = _unit(a, what)
+    off = b - (b @ e1) * e1
+    if np.linalg.norm(off) < 1e-6 * np.linalg.norm(a):
+        raise ValueError(f"{what} is not defined: the corners are in line")
+    e2 = _unit(off, what)
+    a0, b1, b2 = a @ e1, b @ e1, b @ e2
+    angle = 0.5 * np.arctan2(-2 * b1 * b2, a0 ** 2 + b2 ** 2 - b1 ** 2)
+    u, v = np.cos(angle) * e1 + np.sin(angle) * e2, np.cos(angle) * e2 - np.sin(angle) * e1
+    a, b = (a @ u) * u, (b @ v) * v
+    corners = center + np.array([-a - b, a - b, a + b, -a + b])
+    return Rectangle(corners, float(2 * np.linalg.norm(a)), float(2 * np.linalg.norm(b)),
+                     np.linalg.norm(points - corners, axis=1))
+
+
 def apply(R, t, world=None, anatomy=None):
     """Poses model -> calibration, (n, 3, 3) and (n, 3), as poses anatomy -> world: X_world = R' @ x_anatomy + t'.
 

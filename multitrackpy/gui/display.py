@@ -2,6 +2,7 @@
 from PySide6 import QtCore
 
 from multitrackpy import scene as sc
+from multitrackpy.gui.tone import Tone
 from multitrackpy.naming import CAMERA_SYSTEM, LEDS
 
 VIEW_3D, VIEW_VIDEO = '3d', 'video'
@@ -14,10 +15,12 @@ _GREY = (170, 170, 170)
 class Display(QtCore.QObject):
     """Which things of the scene are shown in the 3d views and in the videos. The toggles apply to all views."""
     changed = QtCore.Signal()
+    toneChanged = QtCore.Signal(int)  # camera
 
     def __init__(self, scene, parent=None):
         super().__init__(parent)
         self.scene = scene
+        self.tones = {}  # camera -> tone.Tone (contrast and gamma of its video), if it is not the default
         self.shown = {VIEW_3D: set(), VIEW_VIDEO: set()}
         self.window = None  # trajectories: frames before and after the current one (None: the whole recording)
         self._cache = {}
@@ -36,6 +39,14 @@ class Display(QtCore.QObject):
         if on != (key in self.shown[where]):
             (self.shown[where].add if on else self.shown[where].discard)(key)
             self.changed.emit()
+
+    def tone(self, i_cam):
+        return self.tones.get(i_cam, Tone())
+
+    def set_tone(self, i_cam, tone):
+        """Contrast and gamma of the video of a camera, in all of its views."""
+        self.tones[i_cam] = tone
+        self.toneChanged.emit(i_cam)
 
     def set_window(self, window):
         self.window = window

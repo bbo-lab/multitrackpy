@@ -115,6 +115,11 @@ the arrow keys step by 1 (with Shift 10, with Ctrl 100) frames. In the 3d view, 
 frame, and a click on a point selects it; "View" looks at the scene from one of the cameras, as in its video (without
 lens distortion), until the view is turned or zoomed. `Z` switches a lens on that enlarges the video around the cursor.
 
+The space bar plays and pauses, at the speed chosen next to the button. Frames are left out if the videos cannot be read
+that fast; "every frame" shows all of them, as fast as they can be read. Every video has its own **contrast** (4: the
+darkest quarter of the values is spread over all greys) and **gamma** (above 1: dark parts become brighter), behind the
+button "Contrast" above it. They only change how the video is shown, and are remembered per camera.
+
 Videos or detections that are not found are just not shown. If they are at another place on this computer, "Locate
 missing files..." (below the note about them, or in the menu "File") asks for their folder, or one further up; without
 the calibration nothing can be shown, so it is asked for when opening. Files are only accepted if they are the same as
@@ -134,6 +139,11 @@ kinds of objects define a coordinate system:
 - an **anatomy** (`eye_left`, `eye_right`, `nose`): `anat`, with x forward, y left, z up, the origin between the
   eyes, and forward pitched up from the eyes–nose line by the pitch offset (none 0°, rat 30°, mouse 40°, or
   custom).
+
+A **rectangle** (`corner0` ... `corner3`, one after the other around it; for a screen from its upper left corner
+clockwise, as seen from its front) can live in either system. The best rectangle through the corners is drawn, with its
+size and the distance of the corners from it in the dock; three corners are enough. For fixed rectangles, it is stored
+in the object file as `rectangle` (`corners`, `width`, `height`, `max_distance`), next to the corners as they were marked.
 
 "..." next to it removes an object (its files are deleted with the next save) or **imports** one from another
 recording, e.g. the xy plane of the same calibration, or the anatomy of the same animal and head stage. The positions

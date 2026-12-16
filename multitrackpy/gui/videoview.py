@@ -5,9 +5,9 @@ from PySide6 import QtCore, QtGui, QtWidgets
 
 from multitrackpy import scene as sc
 from multitrackpy.gui.display import AXIS_COLORS, VIEW_VIDEO
+from multitrackpy.gui.tone import Tone, ToneControl
 from multitrackpy.naming import CAMERA_SYSTEM, LEDS
 
-LEVELS = {'full range': None, 'LEDs': (0, 255), 'anatomy': (0, 60), 'dark': (0, 20)}
 MAX_LABELS = 60
 MARK_COLOR, PREVIEW_COLOR = (200, 140, 255), (255, 120, 60)  # LEDs marked by hand; a candidate pose
 
@@ -37,16 +37,17 @@ class Lens(QtWidgets.QLabel):
         self.setAttribute(QtCore.Qt.WA_TransparentForMouseEvents)
         self.hide()
 
-    def show_at(self, image, levels, x, y):
-        """Shows image (h, w[, channels]) around pixel (x, y), with the cross exactly there."""
+    def show_at(self, image, tone, full, x, y):
+        """Shows image (h, w[, channels]) around pixel (x, y), with the cross exactly there. tone, full: see
+        tone.Tone.apply."""
         n = 2 * self.RADIUS + 1
         col, row = int(round(x)), int(round(y))
         rows, cols = np.arange(row - self.RADIUS, row + self.RADIUS + 1), np.arange(col - self.RADIUS, col + self.RADIUS + 1)
         inside = ((rows >= 0) & (rows < image.shape[0]))[:, None] & (cols >= 0) & (cols < image.shape[1])
-        part = image[np.clip(rows, 0, image.shape[0] - 1)][:, np.clip(cols, 0, image.shape[1] - 1)].astype(float)
+        part = image[np.clip(rows, 0, image.shape[0] - 1)][:, np.clip(cols, 0, image.shape[1] - 1)]
+        part = tone.apply(part, full)
         part = part if part.ndim == 2 else part[..., :3].mean(axis=2)
-        low, high = levels
-        grey = np.where(inside, np.clip((part - low) / max(high - low, 1e-9), 0, 1) * 255, 0).astype(np.uint8).copy()
+        grey = np.where(inside, part, 0).astype(np.uint8).copy()
         picture = QtGui.QImage(grey.data, n, n, n, QtGui.QImage.Format_Grayscale8)
         pixmap = QtGui.QPixmap.fromImage(picture).scaled(self.SIZE, self.SIZE)
         scale = self.SIZE / n
@@ -108,14 +109,15 @@ class VideoView(QtWidgets.QWidget):
         self.names_button = QtWidgets.QToolButton(text='Names', checkable=True, checked=True)
         self.names_button.setToolTip("Show the names of projected points")
         self.names_button.toggled.connect(lambda on: self.update_overlays())
-        self.levels = QtWidgets.QComboBox()
-        self.levels.addItems(list(LEVELS))
-        self.levels.setCurrentText('LEDs')
-        self.levels.setToolTip("Brightness range that is shown")
-        self.levels.currentTextChanged.connect(lambda name: self._show_image())
+        self.tone = ToneControl()
+        self.tone.set_tone(display.tone(i_cam))
+        self.tone.changed.connect(lambda tone: display.set_tone(i_cam, tone))
+        self.tone.autoWanted.connect(self._auto_tone)
+        self.tone.forAll.connect(lambda: [display.set_tone(i, self.tone.tone) for i in range(session.n_cams)])
+        display.toneChanged.connect(self._on_tone)
+        self._full = 1.0  # videos that are not 8 bit: the brightest value so far counts as their full range
         self.frame_label = QtWidgets.QLabel('')
-        for widget in (fit, self.follow, self.blobs_button, self.names_button, QtWidgets.QLabel('Levels'),
-                       self.levels):
+        for widget in (fit, self.follow, self.blobs_button, self.names_button, self.tone):
             bar.addWidget(widget)
         bar.addStretch(1)
         bar.addWidget(self.frame_label)
@@ -150,6 +152,7 @@ class VideoView(QtWidgets.QWidget):
         self._image = None if image is None else np.asarray(image).squeeze()
         if self._image is not None:
             self.session.set_image_size(self.i_cam, self._image.shape[1], self._image.shape[0])
+            self._full = 255.0 if self._image.dtype == np.uint8 else max(self._full, float(self._image.max()))
         self._show_image()
 
     def _show_image(self):
@@ -162,13 +165,19 @@ class VideoView(QtWidgets.QWidget):
                 self._fitted = True
             return
         self.message.setText('')
-        self.image_item.setImage(self._image, autoLevels=False, levels=self._shown_levels())
+        self.image_item.setImage(self.tone.tone.apply(self._image, self._full), autoLevels=False, levels=(0, 255))
         if not self._fitted:
             self.fit()
 
-    def _shown_levels(self):
-        levels = LEVELS[self.levels.currentText()]
-        return levels or (0, 255 if self._image.dtype == np.uint8 else float(self._image.max()) or 1.0)
+    def _on_tone(self, i_cam):
+        """Contrast or gamma of a video changed, here or in another view of the same camera."""
+        if i_cam == self.i_cam:
+            self.tone.set_tone(self.display.tone(i_cam))
+            self._show_image()
+
+    def _auto_tone(self):
+        if self._image is not None:
+            self.display.set_tone(self.i_cam, Tone.auto(self._image, self._full, self.tone.tone.gamma))
 
     def fit(self):
         if self._image is not None:
@@ -317,7 +326,7 @@ class VideoView(QtWidgets.QWidget):
         if self._image is None or not (self.lens_on or self._dragged):
             self.lens.hide()
             return
-        self.lens.show_at(self._image, self._shown_levels(), x, y)
+        self.lens.show_at(self._image, self.tone.tone, self._full, x, y)
         at, width = self.graphics.mapFromScene(scene_pos), self.graphics.width()
         self.lens.move(6 if at.x() > width / 2 else width - self.lens.width() - 6, 6)
 

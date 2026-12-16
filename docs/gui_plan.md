@@ -16,10 +16,10 @@ Status: plan with the decisions of 2026-12-15. Implemented:
 - correction (`corrections.py`, `apply_corrections.py`, `gui/correcting.py`, `tests/test_corrections.py`);
 - dragging clicks, lens, import of objects, removing objects and points, redo, dragging over the icons of the scene
   list, settings per computer (window, views, last results), picking in 3d;
-- locating files that are not at their recorded place (`gui/locations.py`), view from a camera in 3d.
+- locating files that are not at their recorded place (`gui/locations.py`), view from a camera in 3d;
+- playing (`gui/player.py`), contrast and gamma per video (`gui/tone.py`), rectangles (`frames.fit_rectangle`).
 
-Not yet: playing, nudging clicks with keys, levels
-and gamma beyond presets, meshes, rectangles and regions, opening a recording without poses.
+Not yet: nudging clicks with keys, meshes, regions, opening a recording without poses.
 
 ## Purpose
 
@@ -139,8 +139,7 @@ moved. What is not found is asked for once and remembered per computer (not in t
 ### Video view
 
 - Image with zoom (wheel, at the cursor) and pan; "fit", "1:1", "follow the object".
-- Levels and gamma per view, presets "LEDs" (saturated points on a dark image) and "anatomy" (dark range
-  stretched).
+- Contrast and gamma per video (the same in all views of a camera), with "auto" and "use for all videos".
 - Overlays, each switchable:
   - detected blobs,
   - projected LEDs of the current pose with names, coloured by match, with the line to their blob,
@@ -337,7 +336,7 @@ Poses found by tracking around a correction are part of the poses, not of the co
 ## Further markings
 
 With the same objects, by further kinds or plain points: screens and other rectangles (four corners, kind
-`rectangle`), object locations (plain fixed points), regions on the xy plane (polygon from points), moving things
+`rectangle`; done), object locations (plain fixed points), regions on the xy plane (polygon from points), moving things
 (dynamic objects). A new kind needs its point names and a rule function, not new GUI code.
 
 ## Structure of the code
@@ -390,7 +389,7 @@ correction are independent of each other.
 | Scene list | list with display icons, base coordinate system, objects / trajectories / coordinate systems in 3d and projected into the videos, cameras (positions, fields of view) | done |
 | Marking | tool, objects dock, epipolar lines, errors, undo, saving; kinds `xyplane` and `anatomy` (with the pitch offset dialog); dynamic objects; import of objects | done |
 | Correction | candidates, marking LEDs, solving, `corrections.py`, tracking again around corrections | done |
-| Further markings | rectangles / screens, regions, meshes; opening a recording without poses | marking |
+| Further markings | rectangles / screens (done), regions, meshes; opening a recording without poses | marking |
 
 ## Open points
 

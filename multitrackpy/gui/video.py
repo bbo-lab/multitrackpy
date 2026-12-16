@@ -53,6 +53,7 @@ class FrameSource(QtCore.QObject):
         super().__init__(parent)
         self._cache = [OrderedDict() for _ in videos]
         self._cache_frames = cache_frames
+        self._pending = [None] * len(videos)  # the newest frame that was asked for and is not there yet
         self._threads, self._readers = [], []
         self.n_frames = [None] * len(videos)
         for i_cam, video in enumerate(videos):
@@ -78,16 +79,19 @@ class FrameSource(QtCore.QObject):
         cache = self._cache[i_cam]
         if frame in cache:
             cache.move_to_end(frame)
-            reader.wanted = frame
             self.frameReady.emit(i_cam, frame, cache[frame])
             return
-        reader.wanted = frame
+        if self._pending[i_cam] == frame:  # it is being read already
+            return
+        reader.wanted = self._pending[i_cam] = frame
         QtCore.QMetaObject.invokeMethod(reader, 'read', QtCore.Qt.QueuedConnection, QtCore.Q_ARG(int, frame))
 
     def _on_opened(self, i_cam, n_frames):
         self.n_frames[i_cam] = n_frames
 
     def _on_read(self, i_cam, frame, image):
+        if self._pending[i_cam] == frame:
+            self._pending[i_cam] = None
         if image is not None:
             cache = self._cache[i_cam]
             cache[frame] = image

@@ -450,6 +450,54 @@ def yaml_of(file):
     return textio.read_yaml(file)
 
 
+def test_rectangle():
+    """The fit of a rectangle to its corners, and the object of this kind."""
+    from scipy.optimize import minimize
+    from scipy.spatial.transform import Rotation as Rot
+    from multitrackpy import frames, markedobjects as mo, scene as sc
+    R, shift = Rot.from_euler('zyx', [20, 40, -70], degrees=True).as_matrix(), np.array([3.0, -1, 2])
+    true = np.array([[0, 0, 0], [40, 0, 0], [40, 25, 0], [0, 25, 0]]) @ R.T + shift
+    r = frames.fit_rectangle(true)
+    assert np.allclose(r.corners, true) and np.allclose((r.width, r.height), (40, 25)) and np.allclose(r.distance, 0)
+    three = true.copy()
+    three[2] = np.nan
+    r = frames.fit_rectangle(three)
+    assert np.allclose(r.corners, true) and np.isnan(r.distance[2]) and np.allclose(r.distance[[0, 1, 3]], 0)
+    # With errors: rectangular, and no other rectangle fits better (compared with a numerical search)
+    rng = np.random.default_rng(1)
+    for scale in (0.1, 5.0):
+        noisy = true + rng.normal(scale=scale, size=(4, 3))
+        r = frames.fit_rectangle(noisy)
+        side_a, side_b = r.corners[1] - r.corners[0], r.corners[2] - r.corners[1]
+        assert abs(side_a @ side_b) < 1e-9 and np.allclose(r.corners[0] + side_b, r.corners[3])
+
+        def cost(p):
+            axes = Rot.from_rotvec(p[3:6]).as_matrix()
+            x = np.array([[-1, -1], [1, -1], [1, 1], [-1, 1]]) * p[6:8] / 2
+            return np.sum((x @ axes[:, :2].T + p[:3] - noisy) ** 2)
+
+        start = np.concatenate((noisy.mean(axis=0), Rot.from_matrix(R).as_rotvec(), [40, 25]))
+        best = minimize(cost, start, method='BFGS').fun
+        assert np.sum(r.distance ** 2) < best * (1 + 1e-4), (np.sum(r.distance ** 2), best)
+    for bad in (true[[0, 2, 1, 3]], np.where([[True], [True], [False], [False]], true, np.nan),
+                np.array([[0.0, 0, 0], [1, 0, 0], [2, 0, 0], [3, 0, 0]])):
+        try:
+            frames.fit_rectangle(bad)
+            raise AssertionError("no error for corners that make no rectangle")
+        except ValueError:
+            pass
+    # The object: its corners are always there, and it is drawn complete with three of them
+    obj = mo.MarkedObject('screen', mo.CAMERA_SYSTEM, kind=mo.KIND_RECTANGLE, point_names=['logo'])
+    assert obj.point_names == ['corner0', 'corner1', 'corner2', 'corner3', 'logo']
+    obj.solution = {'points': np.concatenate((three, [[np.nan] * 3]))}
+    assert np.isclose(obj.rectangle().width, 40)
+    scene = sc.Scene.__new__(sc.Scene)
+    scene.objects = {'screen': sc.object_data(obj)}
+    scene.points_in = lambda name, base, fridx: obj.solution['points'][None]
+    points, polygon = scene._object('screen', 'camera_system', 0)
+    assert len(points['xyz']) == 3 and polygon['kind'] == 'polygon' and np.allclose(polygon['xyz'], true)
+
+
 if __name__ == '__main__':
     for name, fun in list(globals().items()):
         if name.startswith('test_'):

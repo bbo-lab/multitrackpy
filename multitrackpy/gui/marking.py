@@ -12,6 +12,7 @@ KINDS = {  # kind -> (text, default name, coordinate system and time if the kind
     mo.KIND_POINTS: ("points", "", None),
     mo.KIND_XYPLANE: ("xy plane (defines world)", "xyplane", (CAMERA_SYSTEM, False)),
     mo.KIND_ANATOMY: ("anatomy: eyes and nose (defines anat)", "anatomy", (TRACKING_LEDS, False)),
+    mo.KIND_RECTANGLE: ("rectangle, e.g. a screen", "rectangle", None),
 }
 SYSTEM_OF_KIND = {mo.KIND_XYPLANE: WORLD, mo.KIND_ANATOMY: ANAT}
 SYSTEM_TEXT = {CAMERA_SYSTEM: "camera_system: fixed in the room", TRACKING_LEDS: "tracking_leds: moves with the LEDs"}
@@ -147,7 +148,7 @@ class MarkingPanel(QtWidgets.QWidget):
         self.objects = QtWidgets.QComboBox()
         self.objects.setToolTip("The object that is marked")
         new = QtWidgets.QToolButton(text="New...")
-        new.setToolTip("Create an object: points, an xy plane, or an anatomy")
+        new.setToolTip("Create an object: points, an xy plane, an anatomy, or a rectangle")
         new.clicked.connect(self.new_object)
         more = QtWidgets.QToolButton(text="...")
         more.setToolTip("Import an object from another recording, remove the selected one")
@@ -263,8 +264,22 @@ class MarkingPanel(QtWidgets.QWidget):
         if system is not None and self.session.made_from.get(system) == name:
             problem = self.session.system_problem(system)
             text += f"\n{system} is defined" if problem is None else f"\n{system} is not defined: {problem}"
+        if obj is not None and obj.kind == mo.KIND_RECTANGLE:
+            text += "\n" + self._rectangle_text(obj)
         self.info.setText(text)
         self.selectionChanged.emit()
+
+    def _rectangle_text(self, obj):
+        text = "Corners one after the other around it; for a screen from its upper left corner clockwise."
+        if obj.dynamic:
+            return text
+        try:
+            r = obj.rectangle()
+        except ValueError as e:
+            return f"{text}\n{e}"
+        unit = self.session.result.model.unit or ''
+        return (f"{r.width:.2f} × {r.height:.2f} {unit}, corners off by up to {np.nanmax(r.distance):.2f} {unit}"
+                + ("" if np.all(np.isfinite(r.distance)) else "; the missing corner follows from the others"))
 
     def _on_object(self):
         self._fill_points()

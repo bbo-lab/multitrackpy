@@ -22,6 +22,7 @@ from dataclasses import dataclass
 import numpy as np
 
 from multitrackpy import transformations as tf
+from multitrackpy.frames import fit_rectangle
 from multitrackpy.naming import ANAT, CAMERA_SYSTEM, LEDS, TRACKING_LEDS, WORLD
 
 SYSTEMS = (CAMERA_SYSTEM, WORLD, TRACKING_LEDS, ANAT)
@@ -278,6 +279,11 @@ class Scene:
             corners = plane_rectangle(xyz[ok])
             if corners is not None:
                 out.append({'kind': 'polygon', 'xyz': corners})
+        if data['kind'] == 'rectangle':
+            try:  # complete with three corners; a clicked corner that is off shows next to it
+                out.append({'kind': 'polygon', 'xyz': fit_rectangle(xyz[:4]).corners})
+            except ValueError:
+                pass
         return out
 
     def _cameras(self, name, base, fridx, fov_distance):

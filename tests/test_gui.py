@@ -886,7 +886,7 @@ def test_tools_in_the_window(screenshots=None):
         window.lens_action.setChecked(True)
         mouse(QtCore.QEvent.MouseMove, (700, 500), QtCore.Qt.NoButton)
         assert view.lens.isVisible() and not view.lens.pixmap().isNull()
-        view.lens.show_at(view._image, (0, 255), 0.0, 0.0)  # at the corner of the image
+        view.lens.show_at(view._image, view.tone.tone, 255, 0.0, 0.0)  # at the corner of the image
         if screenshots is not None:
             window.grab().save(str(Path(screenshots) / "7_tools.png"))
 
@@ -977,6 +977,217 @@ def test_tools_in_the_window(screenshots=None):
         assert window._recent() == [] and window.open(main) and len(window.video_views) == 4
         window.close()
         app.processEvents()
+
+
+def test_tone():
+    if not HAVE_GUI:
+        return
+    from multitrackpy.gui.tone import Tone
+    ramp = np.arange(256, dtype=np.uint8).reshape(16, 16)
+    assert Tone().apply(ramp) is ramp  # nothing to do, nothing copied
+    shown = Tone(4, 1).apply(ramp).ravel()
+    assert shown[0] == 0 and shown[32] == 128 and shown[64] == 255 and shown[200] == 255
+    bright = Tone(1, 2).apply(ramp).ravel()
+    assert bright[0] == 0 and bright[255] == 255 and bright[64] == 128 and np.all(np.diff(bright.astype(int)) >= 0)
+    # Other types, and colour
+    assert np.abs(Tone(4, 2).apply(ramp.astype(np.uint16) * 4, full=1020).astype(int) - Tone(4, 2).apply(ramp)).max() <= 1
+    assert Tone(2, 1).apply(np.stack([ramp] * 3, axis=-1)).shape == (16, 16, 3)
+    dark = np.full((400, 400), 20, dtype=np.uint8)
+    dark[:20, :20] = 255  # LEDs
+    auto = Tone.auto(dark, gamma=1.5)
+    assert auto.apply(dark)[200, 200] == 255 and auto.gamma == 1.5 and Tone.auto(np.zeros((9, 9))).contrast == 64
+    assert Tone(1000, 0).contrast == 64 and Tone(1000, 0).gamma == 0.25
+
+
+def test_player():
+    """Which frames are shown when, with a clock that is set by hand."""
+    if not HAVE_GUI:
+        return
+    from multitrackpy.gui.player import Player
+    app = QtCore.QCoreApplication.instance() or QtWidgets.QApplication([])
+
+    def play(rate, reading, last=100, seconds=1.0, jump=None):
+        """reading: seconds per frame. Returns [(time, frame)] of what was shown."""
+        now, shown, asked = [0.0], [], []
+        player = Player(clock=lambda: now[0])
+        player.rate = rate
+        player.load.connect(asked.append)
+        player.show.connect(lambda fridx: shown.append((now[0], fridx)))
+        player.start(0, last)
+        while player.playing and now[0] < seconds:
+            if asked:
+                fridx = asked.pop(0)
+                now[0] += reading
+                player.loaded(fridx)
+            elif player._timer.isActive():
+                now[0] += player._timer.interval() / 1000
+                player._timer.stop()
+                player._show()
+            if jump is not None and now[0] > 0.5:
+                asked.clear()
+                player.moved(jump)
+                jump = None
+        assert player.playing == (now[0] >= seconds)
+        player.stop()
+        return shown
+
+    # Reading is fast enough: every frame, in time
+    shown = play(25, 0.01)
+    assert [f for _, f in shown] == list(range(1, len(shown) + 1)) and len(shown) in (24, 25)
+    assert max(abs(t - 0.01 - f / 25) for t, f in shown) < 0.003
+    # It is not: frames are left out, and the speed is right nevertheless
+    shown = play(100, 0.05, last=1000)
+    assert len(shown) >= 15 and all(abs(t - 0.05 - f / 100) < 0.02 for t, f in shown[5:]), shown
+    # Every frame, whatever it takes
+    shown = play(None, 0.05)
+    assert [f for _, f in shown] == list(range(1, len(shown) + 1)) and len(shown) >= 18
+    # It ends with the last frame
+    assert [f for _, f in play(25, 0.01, last=3)] == [1, 2, 3] and play(1000, 0.05, last=70)[-1][1] == 70
+    # Another place is chosen meanwhile: goes on from there
+    frames = [f for _, f in play(25, 0.01, jump=60)]
+    k = frames.index(61)
+    assert frames[:k] == list(range(1, k + 1)) and frames[k:] == list(range(61, 61 + len(frames) - k)) and k < 15
+
+
+def wait(milliseconds):
+    """Runs the event loop. (QTest.qWait keeps the GIL, so that the threads that read the videos stand still.)"""
+    loop = QtCore.QEventLoop()
+    QtCore.QTimer.singleShot(milliseconds, loop.quit)
+    loop.exec()
+
+
+def test_playing_and_rectangles_in_the_window(screenshots=None):
+    """With videos that a fake reader makes up."""
+    if not HAVE_GUI:
+        print("GUI packages are not installed: skipped")
+        return
+    import time
+    from multitrackpy import detection, scene as sc
+    from multitrackpy.gui.mainwindow import MainWindow, PLAY_RATES
+    from multitrackpy.gui.session import Session
+    from multitrackpy.gui.tone import Tone
+    app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+    read = []
+
+    class FakeReader:  # the brightness says which frame it is
+        def __len__(self):
+            return 400
+
+        def get_data(self, frame):
+            time.sleep(0.005)
+            read.append(frame)
+            return np.full((1080, 1440), frame % 250, dtype=np.uint8)
+
+        def close(self):
+            pass
+
+    original, detection.open_reader = detection.open_reader, lambda video: FakeReader()
+    try:
+        with tempfile.TemporaryDirectory() as tmp:
+            main, rig, result = write_result(tmp, objects=False)
+            for i in range(4):
+                (Path(tmp) / f'cam{i + 1}.ccv').write_bytes(b'x')
+            settings = QtCore.QSettings(str(Path(tmp) / 'settings.ini'), QtCore.QSettings.IniFormat)
+            window = MainWindow(settings)
+            window.show()
+            assert window.open(main) and window.session.video_found == [True] * 4
+            window.set_frame(20)
+            wait(200)
+            for view in window.views_3d[:]:  # cannot draw without OpenGL
+                next(s for s in window.mdi.subWindowList() if s.widget() is view).close()
+            shown = []  # at every change of the frame: whether all images are those of this frame
+            window.player.show.connect(lambda fridx: shown.append(
+                (fridx, [int(v._image[0, 0]) for v in window.video_views])))
+
+            window.rate_box.setCurrentIndex(PLAY_RATES.index(None))
+            window.play_action.trigger()
+            assert window.player.playing and window.play_action.text() == "&Pause"
+            start = time.perf_counter()
+            wait(1500)
+            assert 'images/s' in window.rate_label.text()
+            window.play_action.trigger()
+            print(f"  playing every frame: {len(shown) / (time.perf_counter() - start):.0f} images/s in 4 views")
+            assert not window.player.playing and window.fridx == 20 + len(shown) and len(shown) > 5
+            assert [f for f, _ in shown] == list(range(21, 21 + len(shown)))
+            assert all(values == [fridx] * 4 for fridx, values in shown)  # images and overlays change together
+            assert max(read.count(frame) for frame in set(read)) <= 4  # once per camera: no image is read twice
+            wait(100)
+            assert window.fridx == shown[-1][0]
+            # With a speed; jumping meanwhile, another view, and stepping, which pauses
+            window.rate_box.setCurrentIndex(PLAY_RATES.index(1000))
+            shown.clear()
+            window.play_action.trigger()
+            wait(150)
+            window.timeline.frameChosen.emit(100)
+            window.add_video_view(1)
+            wait(1200)
+            assert not window.player.playing and window.fridx == 399 and max(f for f, _ in shown) == 399  # the end
+            window.set_frame(10)
+            window.rate_box.setCurrentIndex(PLAY_RATES.index(5))
+            window.play_action.trigger()
+            wait(100)
+            window.step(1)
+            assert not window.player.playing and window.fridx == 11
+            window.set_frame(40)
+            wait(200)
+
+            # Contrast and gamma: per camera, in all of its views
+            views = window.video_views
+            views[1].tone.sliders['contrast'].setValue(200)
+            assert views[1].tone.tone.contrast == 4 and views[4].i_cam == 1 and views[4].tone.tone.contrast == 4
+            assert views[0].tone.tone == Tone() and views[4].image_item.image[0, 0] == 160
+            assert 'Contrast 4.0' in views[4].tone.text() and views[0].image_item.image[0, 0] == 40
+            views[4].tone.sliders['gamma'].setValue(100)
+            assert views[1].tone.tone == Tone(4, 2) and views[1].image_item.image[0, 0] == 202
+            views[0].tone.autoWanted.emit()
+            assert views[0].image_item.image[0, 0] == 255
+            views[1].tone.forAll.emit()
+            assert all(view.tone.tone == Tone(4, 2) for view in views)
+            views[2].tone.changed.emit(Tone())
+            if screenshots is not None:
+                views[0].tone.menu().actions()[0].defaultWidget().grab().save(str(Path(screenshots) / "9_tone.png"))
+
+            # A rectangle: complete with three corners
+            session, marking = window.session, window.marking
+            screen = np.array([[-6, -5, -2.0], [6, -5, -2], [6, 4, -2], [-6, 4, -2]])
+            marking.object_created(session.add_object('screen', kind=mo.KIND_RECTANGLE))
+            assert 'at least 3' in marking.info.text() and marking.current_point() == 'corner0'
+            for p in screen[:3]:
+                for i_cam in (0, 1, 2):
+                    marking.click(40, i_cam, *rig.project_pixels(p[None])[i_cam, 0])
+                marking.select_next_point()
+            assert marking.current_point() == 'corner3' and '12.00 × 9.00 cm' in marking.info.text()
+            assert 'missing corner' in marking.info.text()
+            polygon = session.scene.geometry((sc.OBJECT, 'screen'), 'camera_system', 40)[1]['xyz']
+            assert np.allclose(polygon, screen, atol=0.01)
+            for i_cam in (0, 1, 2):
+                marking.click(40, i_cam, *rig.project_pixels(screen[3:] + [[0.4, 0, 0]])[i_cam, 0])
+            assert 'off by up to 0.1' in marking.info.text(), marking.info.text()
+            if screenshots is not None:
+                app.processEvents()
+                window.grab().save(str(Path(screenshots) / "10_rectangle.png"))
+            assert 'corner0' in marking.session.objects['screen'].point_names
+            marking.select('screen', 'corner0')
+            marking.remove_point()
+            assert 'needs the point corner0' in marking.info.text()
+            assert window.save()
+            stored = yaml.safe_load(naming.object_file(Path(tmp) / 'a', 'screen').read_text())['rectangle']
+            assert np.isclose(stored['width'], 11.8, atol=0.05) and stored['max_distance'] > 0.05
+            again = Session(main).objects['screen']
+            assert np.allclose(again.rectangle().corners, stored['corners'], atol=2e-3)
+            window.close()
+            app.processEvents()
+            settings.sync()
+            window = MainWindow(QtCore.QSettings(str(Path(tmp) / 'settings.ini'), QtCore.QSettings.IniFormat))
+            window.show()
+            assert window.player.rate == 5 and window.open(main)
+            assert [window.display.tone(i) for i in range(4)] == [Tone(4, 2), Tone(4, 2), Tone(), Tone(4, 2)]
+            assert window.video_views[0].tone.tone == Tone(4, 2)
+            window.play_action.trigger()
+            window.close()  # while it plays
+            app.processEvents()
+    finally:
+        detection.open_reader = original
 
 
 def test_locations():

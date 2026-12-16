@@ -10,9 +10,11 @@ from multitrackpy.gui import locations, view3d
 from multitrackpy.gui.correcting import CorrectionPanel
 from multitrackpy.gui.display import Display
 from multitrackpy.gui.marking import MarkingPanel
+from multitrackpy.gui.player import Player
 from multitrackpy.gui.scenelist import SceneList
 from multitrackpy.gui.session import CORRECTED, Session
 from multitrackpy.gui.timeline import Timeline
+from multitrackpy.gui.tone import Tone
 from multitrackpy.gui.video import FrameSource
 from multitrackpy.gui.videoview import VideoView
 
@@ -22,6 +24,7 @@ FILE_FILTER = "multitrackpy results (*_transformation_*.yml *_object_*.yml);;All
 
 MAX_RECENT = 8
 MAX_MOVES = 30
+PLAY_RATES = (1, 5, 10, 25, 50, 100, 200, 500, 1000, None)  # frames per second, None: every frame
 
 
 class MainWindow(QtWidgets.QMainWindow):
@@ -85,6 +88,22 @@ class MainWindow(QtWidgets.QMainWindow):
         self.window_box.setToolTip("Trajectories: frames shown before and after the current frame (all: the whole "
                                    "recording)")
         self.window_box.valueChanged.connect(lambda v: self.display and self.display.set_window(v or None))
+        self.player = Player(self)
+        self.player.load.connect(self._load_frame)
+        self.player.show.connect(self._show_playing)
+        self.player.playingChanged.connect(self._on_playing)
+        self._awaited = {}  # camera -> frame of its video that is being read for the player
+        self._loading, self._showing = -1, False  # the frame index of these; whether the player changes the frame
+        self.rate_box = QtWidgets.QComboBox()
+        for rate in PLAY_RATES:
+            self.rate_box.addItem("every frame" if rate is None else f"{rate} frames/s", rate)
+        self.rate_box.setCurrentIndex(PLAY_RATES.index(25))
+        self.rate_box.setToolTip("Speed of playing. Frames are left out if the videos cannot be read that fast; 'every "
+                                 "frame' shows all of them, as fast as they can be read")
+        self.rate_box.currentIndexChanged.connect(lambda i: self.player.set_rate(PLAY_RATES[i]))
+        self.rate_label = QtWidgets.QLabel('')
+        self.rate_label.setMinimumWidth(80)
+        self.rate_label.setToolTip("Frames that are really shown per second")
         self._make_actions()
         self.statusBar().showMessage("Open a result: File > Open")
         self._docks_arranged = False
@@ -95,6 +114,8 @@ class MainWindow(QtWidgets.QMainWindow):
             if isinstance(settings.value('state'), QtCore.QByteArray):
                 self._docks_arranged = self.restoreState(settings.value('state'))
             self.lens_action.setChecked(settings.value('lens', False, type=bool))
+            self.rate_box.setCurrentIndex(max(0, self.rate_box.findText(
+                str(settings.value('play_rate', self.rate_box.currentText())))))
             self._fill_recent()
 
     # -----------------------------------------------------------------------------------------------------------------
@@ -128,6 +149,21 @@ class MainWindow(QtWidgets.QMainWindow):
         for f in files:
             self.recent_menu.addAction(self._action(f, lambda f=f: self.open(f)))
         self.recent_menu.setEnabled(bool(files))
+
+    def _stored_tones(self, n_cams):
+        """Contrast and gamma per camera, as they were the last time with this number of cameras."""
+        if self.settings is None:
+            return {}
+        try:
+            return {i: Tone(float(contrast), float(gamma)) for i, (contrast, gamma) in
+                    enumerate(json.loads(self.settings.value(f'tones_{n_cams}', '[]'))[:n_cams])}
+        except (TypeError, ValueError):
+            return {}
+
+    def _save_tones(self):
+        if self.settings is not None and self.session is not None:
+            tones = [self.display.tone(i) for i in range(self.session.n_cams)]
+            self.settings.setValue(f'tones_{self.session.n_cams}', json.dumps([[t.contrast, t.gamma] for t in tones]))
 
     def _save_arrangement(self):
         """Remembers which views are open and where, for results with this number of cameras."""
@@ -248,8 +284,11 @@ class MainWindow(QtWidgets.QMainWindow):
         steps = [("Next frame", 1, "Right"), ("Previous frame", -1, "Left"), ("10 frames forward", 10, "Shift+Right"),
                  ("10 frames back", -10, "Shift+Left"), ("100 frames forward", 100, "Ctrl+Right"),
                  ("100 frames back", -100, "Ctrl+Left")]
+        self.play_action = self._action("&Play", self.toggle_playing, "Space", "Play from the current frame, or pause")
+        go.addAction(self.play_action)
+        go.addSeparator()
         for text, step, key in steps:
-            go.addAction(self._action(text, lambda step=step: self.set_frame(self.fridx + step), key))
+            go.addAction(self._action(text, lambda step=step: self.step(step), key))
         go.addSeparator()
         self.next_problem = self._action("Next frame to check", lambda: self.go_to_problem(1), "N",
                                          "Next frame that is failed, undecided, or flagged as jump")
@@ -263,6 +302,10 @@ class MainWindow(QtWidgets.QMainWindow):
         bar.setMovable(False)
         bar.addWidget(QtWidgets.QLabel(" Frame "))
         bar.addWidget(self.frame_box)
+        bar.addAction(self.play_action)
+        bar.addWidget(self.rate_box)
+        bar.addWidget(self.rate_label)
+        bar.addSeparator()
         bar.addAction(self.previous_problem)
         bar.addAction(self.next_problem)
         bar.addSeparator()
@@ -361,6 +404,7 @@ class MainWindow(QtWidgets.QMainWindow):
         self.close_session()
         self.session = session
         self.display = Display(session.scene, self)
+        self.display.tones = self._stored_tones(session.n_cams)
         self.source = FrameSource([v if found else None for v, found in zip(session.videos, session.video_found)]
                                   + [None] * (session.n_cams - len(session.videos)), parent=self)
         self.source.frameReady.connect(self._on_frame)
@@ -402,9 +446,11 @@ class MainWindow(QtWidgets.QMainWindow):
         return True
 
     def close_session(self):
+        self.player.stop()
         if self.correcting is not None:
             self.correcting.stop()
         self._save_arrangement()
+        self._save_tones()
         for sub in self.mdi.subWindowList():
             sub.close()
         self.video_views, self.views_3d = [], []
@@ -432,6 +478,7 @@ class MainWindow(QtWidgets.QMainWindow):
             self.settings.setValue('geometry', self.saveGeometry())
             self.settings.setValue('state', self.saveState())
             self.settings.setValue('lens', self.lens_action.isChecked())
+            self.settings.setValue('play_rate', self.rate_box.currentText())
         self.close_session()
         super().closeEvent(event)
 
@@ -551,6 +598,7 @@ class MainWindow(QtWidgets.QMainWindow):
         if self.fridx >= 0:
             view.set_frame(self.fridx)
             self.source.request(i_cam, view.frame)
+            self.player.moved(self.fridx)  # this request may have replaced the one that the player waits for
 
     def add_3d_view(self):
         if self.session is None:
@@ -603,15 +651,59 @@ class MainWindow(QtWidgets.QMainWindow):
             self.source.request(i_cam, self.session.camera_frame(fridx, i_cam))
         for view in self.views_3d:
             view.set_frame(fridx)
+        if not self._showing:
+            self.player.moved(fridx)
 
     def _on_frame(self, i_cam, frame, image):
         for view in self.video_views:
             if view.i_cam == i_cam:
                 view.set_image(frame, image)
+        if self._awaited.get(i_cam) == frame:
+            del self._awaited[i_cam]
+            if not self._awaited:
+                self.player.loaded(self._loading)
+
+    # -----------------------------------------------------------------------------------------------------------------
+    # Playing: the player says what to read and what to show (player.py)
+    def toggle_playing(self):
+        if self.player.playing:
+            self.player.stop()
+        elif self.session is not None:
+            self.player.start(self.fridx, self.session.frame_range()[1])
+
+    def step(self, step):
+        self.player.stop()
+        self.set_frame(self.fridx + step)
+
+    def _load_frame(self, fridx):
+        """Reads the images of a frame that is not shown yet; they wait in the cache of the source."""
+        self._loading = fridx
+        wanted = {i_cam: self.session.camera_frame(fridx, i_cam) for i_cam in {view.i_cam for view in self.video_views}}
+        self._awaited = dict(wanted)
+        if not wanted:
+            self.player.loaded(fridx)
+        for i_cam, frame in wanted.items():
+            self.source.request(i_cam, frame)
+
+    def _show_playing(self, fridx):
+        self._showing = True
+        try:
+            self.set_frame(fridx)
+        finally:
+            self._showing = False
+        speed = self.player.images_per_second()
+        self.rate_label.setText('' if speed is None else f" {speed:.0f} images/s")
+
+    def _on_playing(self, on):
+        self.play_action.setText("&Pause" if on else "&Play")
+        self._awaited = {}
+        if not on:
+            self.rate_label.setText('')
 
     def go_to_problem(self, direction):
         if self.session is None:
             return
+        self.player.stop()
         frames = self.session.problem_frames()
         frames = frames[frames > self.fridx] if direction > 0 else frames[frames < self.fridx]
         if len(frames):
