@@ -147,7 +147,8 @@ different frames. The dashed lines show where the selected point has to be accor
 kinds of objects define a coordinate system:
 
 - an **xy plane** (three or more points on the floor): `world`, with z up, the origin at the first point and x
-  towards the second;
+  towards the second. The area between the points is drawn, e.g. the arena if its corners are marked; with three
+  points, the fourth corner is that of a parallelogram;
 - an **anatomy** (`eye_left`, `eye_right`, `nose`): `anat`, with x forward, y left, z up, the origin between the
   eyes, and forward pitched up from the eyes–nose line by the pitch offset (none 0°, rat 30°, mouse 40°, or
   custom).

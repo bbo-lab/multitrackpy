@@ -25,27 +25,23 @@ class XYPlane(Kind):
         return frame, rule, {'plane_distance': distance, 'plane_rms': round(plane.rms, 4)}
 
     def polygon(self, points):
-        return plane_rectangle(points[np.all(np.isfinite(points), axis=1)])
+        return plane_outline(points[np.all(np.isfinite(points), axis=1)])
 
 
-def plane_rectangle(points, margin=0.15):
-    """Corners (4, 3) of a rectangle in the plane fitted to points (n, 3), around all of them with a margin (part of
-    its size). The first two points give the direction of its sides. None if the points are on a line."""
-    points = np.asarray(points, dtype=float)
-    if len(points) < 3:
+def plane_outline(points):
+    """Corners (k, 3), one after the other around it, of the area that is marked by points (n, 3), in whatever order: the
+    points themselves, projected onto the plane fitted to them. Three points are completed to a parallelogram; their
+    longest distance is its diagonal. None if there are fewer, or if they are on a line."""
+    try:
+        plane = frames.fit_plane(points)
+    except ValueError:
         return None
-    center = points.mean(axis=0)
-    _, s, vt = np.linalg.svd(points - center)
-    if s[1] < 1e-9 * max(s[0], 1e-300):
-        return None
-    normal = vt[2]
-    u = points[1] - points[0]
-    u = u - (u @ normal) * normal
-    if np.linalg.norm(u) < 1e-12:
-        u = vt[0]
-    u = u / np.linalg.norm(u)
-    v = np.cross(normal, u)
-    a, b = (points - center) @ u, (points - center) @ v
-    pad = margin * max(np.ptp(a), np.ptp(b))
-    return np.array([center + x * u + y * v for x, y in ((a.min() - pad, b.min() - pad), (a.max() + pad, b.min() - pad),
-                                                         (a.max() + pad, b.max() + pad), (a.min() - pad, b.max() + pad))])
+    corners = plane.project(points)
+    if len(corners) == 3:
+        sides = [np.linalg.norm(corners[k - 1] - corners[k - 2]) for k in range(3)]  # opposite of each corner
+        k = int(np.argmax(sides))
+        a, b, c = corners[k], corners[k - 2], corners[k - 1]
+        return np.array([a, b, b + c - a, c])
+    _, _, (u, v, _) = np.linalg.svd(corners - plane.point)
+    angles = np.arctan2((corners - plane.point) @ v, (corners - plane.point) @ u)
+    return corners[np.argsort(angles)]

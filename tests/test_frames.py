@@ -363,7 +363,6 @@ def test_marked_objects_and_their_files():
 
 def test_scene_geometry_in_any_base_system():
     from multitrackpy import markedobjects as mo, objectmodel, results, scene as sc, transformations as tf
-    from multitrackpy.kinds.xyplane import plane_rectangle
     from test_synthetic import MODEL
     rig, rng = make_rig(), np.random.default_rng(7)
     n = 300
@@ -408,7 +407,7 @@ def test_scene_geometry_in_any_base_system():
     assert np.allclose(plane_led[0]['xyz'], (floor - t[i]) @ R[i]) and plane_led[1]['kind'] == 'polygon'
     corners = scene.geometry(('object', 'xyplane'), 'world', f)[1]['xyz']
     assert corners.shape == (4, 3) and np.allclose(corners[:, 2], 0, atol=1e-9)  # in the plane z = 0 of world
-    assert corners[:, 0].min() < -7 and corners[:, 0].max() > 10
+    assert all(np.linalg.norm(corners - p, axis=1).min() < 1e-6 for p in to_world.apply(floor))  # its points are the corners
     # Axes: x y z of anat in world, from the point between the eyes
     axes, origin = scene.geometry(('system', 'anat'), 'world', f, axis_length=2.0)
     eyes_mid = to_world.apply(R[i] @ anatomy['points'][:2].mean(axis=0) + t[i])
@@ -446,9 +445,36 @@ def test_scene_geometry_in_any_base_system():
     # Without poses: only what is fixed in camera_system
     bare = sc.Scene(rig, None, [plane], [to_world])
     assert bare.systems() == ['camera_system', 'world'] and len(bare.geometry(('object', 'xyplane'), 'world', 0)) == 2
-    assert bare.geometry(('cameras', 'fields_of_view')) == [] and plane_rectangle(np.outer(np.arange(4.0), [1, 2, 3])) is None
+    assert bare.geometry(('cameras', 'fields_of_view')) == []
     scene.set_object(mo.MarkedObject('fresh', mo.CAMERA_SYSTEM))  # not solved yet: nothing to show
     assert scene.geometry(('object', 'fresh'), 'world', f) == []
+
+
+def test_outline_of_an_xy_plane():
+    """The marked points are the corners of the area that is drawn, in whatever order they were marked."""
+    from itertools import permutations
+    from scipy.spatial.transform import Rotation as Rot
+    from multitrackpy import kinds
+    outline = kinds.of('xyplane').polygon
+    R, shift = Rot.from_euler('zyx', [20, 40, -70], degrees=True).as_matrix(), np.array([3.0, -1, 2])
+
+    def same_way_round(found, true):
+        return len(found) == len(true) and any(np.allclose(np.roll(order, k, axis=0), true, atol=1e-9)
+                                               for order in (found, found[::-1]) for k in range(len(true)))
+
+    arena = np.array([[0, 0, 0], [40, 0, 0], [40, 25, 0], [0, 25, 0]]) @ R.T + shift
+    for order in permutations(range(4)):
+        assert same_way_round(outline(arena[list(order)]), arena)
+        assert same_way_round(outline(arena[list(order[:3])]), arena)  # the fourth corner is found
+    assert same_way_round(outline(np.insert(arena, 1, np.nan, axis=0)), arena)  # a point that is not solved
+    skewed = np.array([[0, 0, 0], [40, 0, 0], [50, 25, 0], [10, 25, 0]]) @ R.T + shift
+    assert same_way_round(outline(skewed[[2, 0, 1]]), skewed)  # the corner with the widest angle is between the others
+    # More points, not exactly in a plane: projected along its normal
+    angle = np.deg2rad(60 * np.arange(6))
+    hexagon = np.stack((20 * np.cos(angle), 20 * np.sin(angle), np.zeros(6)), axis=1)
+    uneven = hexagon + np.outer([1, -1, 1, -1, 1, -1], [0, 0, 0.3])
+    assert same_way_round(outline((uneven @ R.T + shift)[[0, 3, 1, 5, 2, 4]]), hexagon @ R.T + shift)
+    assert outline(arena[:2]) is None and outline(np.outer(np.arange(4.0), [1, 2, 3])) is None
 
 
 def yaml_of(file):

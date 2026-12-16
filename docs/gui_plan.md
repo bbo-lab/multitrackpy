@@ -197,8 +197,8 @@ v Cameras
   column toggles several rows, as in Blender. The icon of a group row switches all rows below it.
 - **Rows**
   - *Objects*: every object of the result. The LEDs are one of them (see "Marked objects"); marked objects
-    follow. Shown as points with names; LEDs with their struts; an `xyplane` as a semitransparent rectangle
-    around its points, with a margin.
+    follow. Shown as points with names; LEDs with their struts; an `xyplane` as a semitransparent
+    area with its points as corners (three points: completed to a parallelogram), in the plane fitted to them.
   - *Trajectory* (child row of an object): lines through the positions of its points over time, decimated,
     coloured by time or status. Only where the object moves in the base system: a fixed object in `tracking_leds`
     has a trajectory in `world`, an object fixed in `camera_system` has none there.
