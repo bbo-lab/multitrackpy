@@ -341,6 +341,7 @@ All object and transformation files, and their tables, start with a comment head
 # dep-file_leds: ./PREFIX_object_leds.yml (poses: LEDs and detections they were made from, with hash)
 # dep-file_video0: {storage}/.../cam1.ccv
 # dep-size_video0: 1117149459268          (videos are too large to be hashed: size in bytes)
+# dep-file_time0: {storage}/.../cam1.txt  (only with --time_files: one per video, and time_base with --time_base; with hash)
 # header_version: 0.2
 ```
 

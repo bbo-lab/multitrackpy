@@ -271,6 +271,93 @@ def raises_missing(fun, *args):
         pass
 
 
+def test_frame_times_are_recorded():
+    """A complete run with time files: they are in the headers, changes are noticed, and they are found where they were
+    moved to."""
+    import shutil
+    from bbo import header as bbo_header
+    from multitrackpy import provenance
+    from multitrackpy.sources import Sources
+
+    class FakeReader:  # the detections are there already, no frame is read
+        def __init__(self, video):
+            pass
+
+        def __len__(self):
+            return 400
+
+        def get_meta_data(self):
+            return {'sensor': {'offset': [0, 0]}, 'fps': 200}
+
+        def close(self):
+            pass
+
+    kept, detection.open_reader = detection.open_reader, FakeReader
+    try:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            write_result(tmp, n_frames=20, objects=False)
+            shutil.copy(tmp / 'a_detections.h5', tmp / 'b_detections.h5')
+            (tmp / 'times').mkdir()
+            base = np.arange(400) * 0.005
+            videos, time_files = [], []
+            for i in range(4):
+                videos.append(tmp / f'cam{i + 1}.ccv')
+                videos[i].write_bytes(b'x')
+                time_files.append(tmp / 'times' / f'cam{i + 1}.txt')
+                time_files[i].write_text('\n'.join(f'{v:.6f}' for v in base + 0.001 * i))
+            base_file = tmp / 'times' / 'base.txt'
+            base_file.write_text('\n'.join(f'{v:.6f}' for v in base[10:50]))
+
+            def run(name, **kwargs):
+                return pipeline.run(tmp / 'calibration.yml', videos, tmp / name, progress=False,
+                                    model=objectmodel.ObjectModel(MODEL, unit='cm'), **kwargs)
+
+            names = {f'time{i}': f for i, f in enumerate(time_files)}
+            for prefix, kwargs, expected in (('b', {'time_base_file': base_file}, {**names, 'time_base': base_file}),
+                                             ('c', {}, names)):
+                shutil.copy(tmp / 'a_detections.h5', tmp / f'{prefix}_detections.h5')
+                result = run(prefix, time_files=time_files, **kwargs)
+                assert len(result.fridx) == (40 if kwargs else 400)
+                # Tracked again with other LEDs, into another folder: the entries come along
+                main = naming.tracking_file(tmp / prefix)
+                new = tmp / f'again_{prefix}' / prefix
+                pipeline.replace_model(main, objectmodel.ObjectModel(MODEL[:-1], unit='cm'), out=new, progress=False)
+                for p in (tmp / prefix, new):
+                    for file in (naming.tracking_file(p), naming.tracking_file(p).with_suffix('.csv'),
+                                 naming.object_file(p, 'leds')):
+                        head = provenance.read_header(file)
+                        assert {k for k in head if 'time' in k} == {
+                            f'dep-{what}_{name}' for name in expected for what in ('file', 'hash')}, file
+                        assert all(head[f'dep-hash_{n}'] == bbo_header.calculate_sha256(str(f)) for n, f in expected.items())
+                        assert bbo_header.check_header(file)
+            # Without time files, there are no entries
+            shutil.copy(tmp / 'a_detections.h5', tmp / 'd_detections.h5')
+            run('d', frames=(0, 10))
+            assert not any('time' in k for k in provenance.read_header(naming.tracking_file(tmp / 'd')))
+
+            main = naming.tracking_file(tmp / 'b')
+            result = results.TrackingResult.load(main)
+            expected = Sources(result, main, strict=True).framemap.frac
+            # Moved next to the result: found, if it is the same file
+            text = base_file.read_text()
+            base_file.unlink()
+            (tmp / 'base.txt').write_text(text)
+            assert bbo_header.check_header(main)
+            assert np.array_equal(Sources(result, main, strict=True).framemap.frac, expected)
+            (tmp / 'base.txt').write_text(text + '\n9')
+            sources = Sources(result, main)
+            assert sources.framemap is not None and sources.missing == [base_file]
+            base_file.write_text(text + '\n9')
+            try:
+                bbo_header.check_header(main)
+                raise AssertionError("changed times were not noticed")
+            except bbo_header.DependencyError as e:
+                assert not isinstance(e, bbo_header.MissingDependencyError)
+    finally:
+        detection.open_reader = kept
+
+
 if __name__ == '__main__':
     for name, fun in list(globals().items()):
         if name.startswith('test_'):

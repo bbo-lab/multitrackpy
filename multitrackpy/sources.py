@@ -68,6 +68,14 @@ class Sources:
             return path
         return locations.moved(path, self._moves, lambda f: size is None or f.stat().st_size == int(size)) or path
 
+    def _time_file(self, entry, name):
+        """As _find, with the hash of the header entry `name` (older results have none). The recorded path if there is no
+        file."""
+        try:
+            return self._find(entry, self._header.get(f'dep-hash_{name}'))
+        except FileNotFoundError:
+            return self._path(entry)
+
     def _find_calibration(self):
         try:
             return self._find(self._meta['calibration'], self._meta.get('calibration_sha256')
@@ -111,8 +119,8 @@ class Sources:
         else:  # without detections the number of frames of the videos is not known without opening them
             n_frames = [self._last + max(0, int(o)) for o in (meta.get('frame_offsets') or [0] * self.rig.n_cams)]
         try:
-            time_files = [self._locate(f) for f in meta['time_files']] if meta.get('time_files') else None
-            base = self._locate(meta['time_base_file']) if meta.get('time_base_file') else None
+            time_files = [self._time_file(f, f'time{i}') for i, f in enumerate(meta.get('time_files') or [])] or None
+            base = self._time_file(meta['time_base_file'], 'time_base') if meta.get('time_base_file') else None
             self.missing += [f for f in (time_files or []) + ([base] if base else []) if not f.is_file()]
             return timing.make_framemap(n_frames, meta.get('frame_offsets') if time_files is None else None,
                                         time_files, base, meta.get('interpolate', True))

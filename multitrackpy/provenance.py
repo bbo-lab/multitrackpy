@@ -7,6 +7,8 @@
     # dep-hash_calibration: <sha256 of the file>
     # dep-file_video0: {storage}/.../cam1.ccv
     # dep-size_video0: <bytes>                (videos are too large to be hashed)
+    # dep-file_time0: {storage}/.../cam1.txt  (frame times of each video and, as time_base, those of the frame indices,
+    # dep-hash_time0: <sha256 of the file>     if they were given)
     # dep-file_leds: ./run_object_leds.yml    (pose files: a file in the same folder)
     # header_version: 0.2
 
@@ -23,6 +25,7 @@ from bbo import header as bbo_header
 
 PACKAGES = {'bbo-calibcamlib': 'calibcamlib', 'bbo-svidreader': 'svidreader', 'bbo-ccvtools': 'ccvtools', 'bbo-bbo': 'bbo',
             'numpy': 'numpy', 'scipy': 'scipy'}  # name -> module
+RECORDING = ('video', 'time', 'time_base')  # names for entries(): videos and their frame times
 
 
 def versions():
@@ -63,8 +66,8 @@ def make_header(hashed=None, sized=None, carry=None, relative_to=None):
 
 
 def entries(header, *names):
-    """The dependency entries of a header for these names, to take them over into another file. 'video': of all
-    videos."""
+    """The dependency entries of a header for these names, to take them over into another file. Names without their
+    number: 'video' gives those of all videos."""
     return {k: v for k, v in (header or {}).items()
             if k.startswith('dep-') and k.split('_', 1)[-1].rstrip('0123456789') in names}
 

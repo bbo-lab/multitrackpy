@@ -54,7 +54,7 @@ class Retracking:
         new.header = {k: v for k, v in (old.header or {}).items() if k not in corrected}
         new.output_opts = old.output_opts
         leds_header = provenance.make_header({'leds_source': leds_file}, relative_to=session.tracking_file.parent,
-                                             carry=provenance.entries(old.header, 'calibration', 'video'))
+                                             carry=provenance.entries(old.header, 'calibration', *provenance.RECORDING))
         given = {name: values and markedobjects.move_given(values, to_new.R, to_new.t)
                  for name, values in session.marking.given_on_leds().items()}
         if self._leds_header is None:  # to come back to

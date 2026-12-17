@@ -136,7 +136,10 @@ def run(calibration, videos, out, model=None, frame_offsets=None, time_files=Non
     model_obj.unit = model_obj.unit or rig.unit
     corrected = _carry_corrections(files.poses, files.poses, model_obj)
     video_deps = {f'video{i}': v for i, v in enumerate(videos)}
-    _save_model(model_obj, files.model, calibration, model_source, sized=video_deps)
+    time_deps = {f'time{i}': decode_path(f) for i, f in enumerate(time_files or [])}
+    if time_files is not None and time_base_file is not None:
+        time_deps['time_base'] = decode_path(time_base_file)
+    _save_model(model_obj, files.model, calibration, model_source, hashed=time_deps, sized=video_deps)
     message(progress, f"Object model with {model_obj.n_leds} LEDs ({model_obj.info.get('source', 'supplied')}), "
                       f"struts: {model_obj.struts}")
 
@@ -144,6 +147,7 @@ def run(calibration, videos, out, model=None, frame_offsets=None, time_files=Non
     pose_deps = {'calibration': calibration, 'leds': files.model}
     if recording.source is not None:
         pose_deps['detections'] = files.detections
+    pose_deps.update(time_deps)
     # Files in the folder of the poses (the model, possibly the detections) are named relative to it
     here = files.poses.parent
     header = provenance.make_header(pose_deps, video_deps, relative_to=here)
@@ -230,15 +234,15 @@ def replace_model(poses, model, out=None, use_old_poses=True, detections=None, c
                                          strict=False), tracking_opts, name='tracking options')
     for key in ('pose_opts', 'tracking_opts', 'detection_opts'):
         meta.pop(key, None)
-    # Comment headers. The videos are not read here: their entries are taken over from the existing result.
+    # Comment headers. The recording is the same: the entries of videos and frame times are taken over.
     if old.header:
-        video_entries = provenance.move_entries(provenance.entries(old.header, 'video'), old_folder, here)
+        recorded = provenance.move_entries(provenance.entries(old.header, *provenance.RECORDING), old_folder, here)
     else:
-        video_entries = {f'dep-file_video{i}': v for i, v in enumerate(meta.get('videos') or [])}
-    _save_model(model_obj, files.model, calibration, model_source, carry=video_entries)
+        recorded = {f'dep-file_video{i}': v for i, v in enumerate(meta.get('videos') or [])}
+    _save_model(model_obj, files.model, calibration, model_source, carry=recorded)
     det_file = made_from.detections_file
     header = provenance.make_header({'calibration': calibration, 'leds': files.model, 'detections': det_file},
-                                    carry=video_entries, relative_to=here)
+                                    carry=recorded, relative_to=here)
     meta.update({'versions': provenance.versions(),
                  'calibration': encode_path(calibration, here), 'calibration_sha256': header['dep-hash_calibration'],
                  'detections': encode_path(det_file, here), 'leds': encode_path(files.model, here),
@@ -378,10 +382,10 @@ def _frame_range(frames, n_frames):
     return fridxs
 
 
-def _save_model(model, model_file, calibration, model_source=None, sized=None, carry=None):
-    """Writes the model of a run, with a header that names the calibration and, if it is a copy, the file it is
-    from."""
-    deps = {'calibration': calibration}
+def _save_model(model, model_file, calibration, model_source=None, hashed=None, sized=None, carry=None):
+    """Writes the model of a run, with a header that names the calibration, the recording (hashed, sized, carry: see
+    provenance.make_header) and, if it is a copy, the file it is from."""
+    deps = {'calibration': calibration, **(hashed or {})}
     if model_source is not None and model_source != model_file:
         deps['leds_source'] = model_source
     model.save(model_file, provenance.make_header(deps, sized, carry=carry, relative_to=Path(model_file).parent))
