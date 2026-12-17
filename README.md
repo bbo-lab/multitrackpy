@@ -342,7 +342,7 @@ All object and transformation files, and their tables, start with a comment head
 
 ```
 # generator: multitrackpy
-# generator_version: 4.0.1
+# generator_version: 4.1.0
 # generator_commit: 22e3466               (if run from a git checkout; "+modified": uncommitted changes)
 # dep-file_calibration: {storage}/.../multicam_calibration.yml
 # dep-hash_calibration: 2356bdfe...       (sha256 of the file)
