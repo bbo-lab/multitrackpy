@@ -450,7 +450,7 @@ def test_removing_each_file():
             shutil.rmtree((copy / file).parent / '__pycache__', ignore_errors=True)
             done = subprocess.run([sys.executable, '-c', "import sys, multitrackpy, test_extensions as t; "
                                    "print(multitrackpy.__file__); t.use_everything(sys.argv[1])", made],
-                                  env=env, capture_output=True, text=True, timeout=120)
+                                  env=env, cwd=tmp, capture_output=True, text=True, timeout=120)
             assert done.returncode == 0 and 'everything used' in done.stdout, f"without {file}: {done.stderr[-2000:]}"
             assert str(copy) in done.stdout, "the copy was not used"
             (copy / file).write_text(text)

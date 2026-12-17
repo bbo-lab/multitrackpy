@@ -1,8 +1,8 @@
 function mt = import_multitrackpy(mt, posefile, opts)
-%IMPORT_MULTITRACKPY Import object model and poses of multitrackpy (version 2) into an MTT.
+%IMPORT_MULTITRACKPY Import object model, poses, xy plane and anatomical points of multitrackpy into an MTT.
 %
 %   import_multitrackpy('untracked.mtt', 'PREFIX_poses.mat', struct('out', 'tracked.mtt'))
-%       loads the MTT file, imports model and poses, and saves the result.
+%       loads the MTT file, imports what the pose file has, and saves the result.
 %   mt = import_multitrackpy(mt, 'PREFIX_poses.mat')
 %       works on an mt struct (as loaded with mtt_load).
 %
@@ -18,6 +18,11 @@ function mt = import_multitrackpy(mt, posefile, opts)
 %     import_model  replace the object model (space_coord, ledname) by the one of the pose file (default true).
 %                   Head frame, rotation center and anatomical points of the MTT are kept as they are; they refer
 %                   to the coordinate system of the object model and have to be checked if that has changed.
+%     import_xyplane  replace the xy plane by the one of the pose file, if it has one (default true). As for planes
+%                   marked in multitrack, z points down: up is [0 0 -1]'.
+%     import_anatomy  add the anatomical points of the pose file, if it has some (default true): le, re (eyes) and
+%                   ln, rn (nostrils; multitrackpy has one nose, its position is used for both). Points of the MTT
+%                   with the same names are replaced, others are kept.
 %     clear         remove all existing poses first (default true). Poses for another object model are not valid
 %                   for the new one.
 %     chunk         number of frames reprojected at once (default 20000)
@@ -28,7 +33,8 @@ function mt = import_multitrackpy(mt, posefile, opts)
 %
 %   Requires bboanalysis_m (multitrack, bbo_tools, bbo_tools_legacy) on the MATLAB path.
 
-defaultopts = struct('out', '', 'import_model', true, 'clear', true, 'chunk', 20000, 'verbose', true);
+defaultopts = struct('out', '', 'import_model', true, 'import_xyplane', true, 'import_anatomy', true, ...
+    'clear', true, 'chunk', 20000, 'verbose', true);
 if nargin < 3 || isempty(opts)
     opts = struct;
 end
@@ -95,6 +101,47 @@ else
 end
 model = mt.objmodel.space_coord;
 
+%% Anatomical points (as multitrack.data.getLabeledPoints reads them; same coordinate system as space_coord)
+new_anat = opts.import_anatomy && isfield(imp, 'anatpoints') && ~isempty(imp.anatpoints);
+if new_anat
+    anatpoints = double(imp.anatpoints);
+    anatnames = reshape(cellstr(imp.anatpointnames), 1, []);
+    assert(size(anatpoints, 1) == 3 && size(anatpoints, 2) == numel(anatnames), ...
+        'import_multitrackpy:invalidFile', 'anatpoints has to be 3 x number of anatpointnames.');
+    for k = 1:numel(anatnames)
+        ind = find(strcmp(anatnames{k}, mt.objmodel.anatpointnames), 1);
+        if isempty(ind)
+            ind = mt.objmodel.nanatpts + 1;
+            mt.objmodel.nanatpts = ind;
+            mt.objmodel.anatpointnames{1, ind} = anatnames{k};
+        end
+        mt.objmodel.anatpoints(1:3, ind) = anatpoints(:, k);
+    end
+    if isfield(mt.objmodel, 'LeRc_space_coord') && isfield(mt.objmodel, 'ReRc_space_coord') && ...
+            ~any(isnan([mt.objmodel.LeRc_space_coord(:); mt.objmodel.ReRc_space_coord(:)]))
+        warning('import_multitrackpy:eyeCenters', ...
+            ['The MTT has eye positions set by hand (LeRc_space_coord, ReRc_space_coord). They are kept, and ', ...
+             'multitrack.data.getEyeCoordinates prefers them to the imported ones.']);
+    end
+end
+nanat = mt.objmodel.nanatpts;
+anat_ok = all(~isnan(mt.objmodel.anatpoints), 1);
+
+%% XY plane (camera 1 -> plane, z down)
+new_xyplane = opts.import_xyplane && isfield(imp, 'xyplane_R') && isfield(imp, 'xyplane_T');
+if new_xyplane
+    R = double(imp.xyplane_R);
+    assert(isequal(size(R), [3 3]) && numel(imp.xyplane_T) == 3 && max(max(abs(R * R' - eye(3)))) < 1e-6, ...
+        'import_multitrackpy:invalidFile', 'xyplane_R has to be a rotation matrix, xyplane_T a vector.');
+    if mt.xyplane.solved
+        warning('import_multitrackpy:xyplane', 'The xy plane of the MTT is replaced.');
+    end
+    mt = multitrack.data.setXYPlane(mt, R, double(imp.xyplane_T(:)), char(posefile));
+    if isfield(imp, 'xyplane_p') && ~isempty(imp.xyplane_p)
+        mt.xyplane.p = double(imp.xyplane_p);
+    end
+end
+
 %% Data fields
 if ~isfield(mt.objdata, 'detection_type') || numel(mt.objdata.detection_type) ~= nT
     mt.objdata.detection_type = nan(nT, 1);
@@ -120,6 +167,8 @@ end
 if ~isfield(mt.objdata, 'error3d') || size(mt.objdata.error3d, 1) ~= nled || size(mt.objdata.error3d, 2) ~= nT
     mt.objdata.error3d = nan(nled, nT);
 end
+mt.objdata = resize_anat(mt.objdata, 'reproj_anat', [2 nT nanat nvid]);
+mt.objdata = resize_anat(mt.objdata, 'anatmark', [3 nT nanat nvid]);
 
 nsolved_before = sum(mt.objdata.solved(:));
 if opts.clear || resized
@@ -132,6 +181,7 @@ if opts.clear || resized
     mt.objdata.solved(:) = false;
     mt.objdata.detection_type(:) = nan;
     mt.objdata.reproj(:) = nan;
+    mt.objdata.reproj_anat(:) = nan;
     mt.objdata.error(:) = nan;
     mt.objdata.error3d(:) = nan;
 end
@@ -154,6 +204,9 @@ mt.objdata.error3d(:, frames) = nan;
 
 %% Reprojections (as reproj_obj, for many frames at once)
 mt.objdata.reproj(:, frames, :, :) = nan;
+mt.objdata.reproj_anat(:, frames, :, :) = nan;
+points = [model mt.objmodel.anatpoints(:, anat_ok)]; % LEDs, then the anatomical points that have a position
+npoints = size(points, 2);
 cam_list = find(mt.calind > 0);
 if isempty(mt.mc) || isempty(cam_list)
     warning('import_multitrackpy:noCalibration', ...
@@ -167,15 +220,18 @@ else
     for c0 = 1:opts.chunk:nimp
         idx = c0:min(c0 + opts.chunk - 1, nimp);
         n = numel(idx);
-        mxyz = zeros(3, nled * n);
+        mxyz = zeros(3, npoints * n);
         for k = 1:n
             R = pitchrollyaw2rotmat_dg(ea(1, idx(k)), ea(2, idx(k)), ea(3, idx(k)));
-            mxyz(:, (k - 1) * nled + (1:nled)) = R * model + T(:, idx(k)) * ones(1, nled);
+            mxyz(:, (k - 1) * npoints + (1:npoints)) = R * points + T(:, idx(k)) * ones(1, npoints);
         end
         ab = mcs.reproject(mxyz, offsets);
         for u = cam_list
-            abu = reshape(ab(1:2, :, 1, mt.calind(u)), 2, nled, n); % 2 x nLED x n
-            mt.objdata.reproj(:, frames(idx), :, u) = permute(abu, [1 3 2]);
+            abu = permute(reshape(ab(1:2, :, 1, mt.calind(u)), 2, npoints, n), [1 3 2]); % 2 x n x npoints
+            mt.objdata.reproj(:, frames(idx), :, u) = abu(:, :, 1:nled);
+            if any(anat_ok)
+                mt.objdata.reproj_anat(:, frames(idx), anat_ok, u) = abu(:, :, nled+1:end);
+            end
         end
         if opts.verbose
             fprintf('Reprojected %d/%d frames\n', idx(end), nimp);
@@ -184,7 +240,11 @@ else
 end
 
 %% Adjusted poses (xy plane, head frame, continuous angles), as after any detection
-mt = RT_adj_calc(mt, frames);
+if new_xyplane && ~opts.clear
+    mt = RT_adj_calc(mt); % the new plane also applies to the poses that were kept
+else
+    mt = RT_adj_calc(mt, frames);
+end
 if isfield(mt.objmodel, 'eyecamR') && ~isempty(mt.objmodel.eyecamR)
     try
         mt = eyehead_compare(mt, frames);
@@ -196,6 +256,16 @@ end
 if opts.verbose
     fprintf('Imported %d poses and an object model with %d LEDs (%d poses before, %d now).\n', ...
         nimp, nled, nsolved_before, sum(mt.objdata.solved(:)));
+    if new_xyplane
+        fprintf('Imported the xy plane.\n');
+    else
+        fprintf('No xy plane imported.\n');
+    end
+    if new_anat
+        fprintf('Imported anatomical points: %s\n', strjoin(anatnames, ', '));
+    else
+        fprintf('No anatomical points imported.\n');
+    end
 end
 
 %% Save
@@ -211,4 +281,21 @@ if ~isempty(opts.out)
         fprintf('Saved %s\n', char(opts.out));
     end
 end
+end
+
+
+function objdata = resize_anat(objdata, name, siz)
+% Brings a field with one entry per anatomical point (3rd dimension) to size siz; what was there is kept, new is nan
+if isfield(objdata, name) && size(objdata.(name), 2) == siz(2) && size(objdata.(name), 3) == siz(3) && ...
+        size(objdata.(name), 4) == siz(4)
+    return
+end
+new = nan(siz);
+if isfield(objdata, name)
+    old = objdata.(name);
+    if size(old, 1) == siz(1) && size(old, 2) == siz(2) && size(old, 3) <= siz(3) && size(old, 4) == siz(4)
+        new(:, :, 1:size(old, 3), :) = old;
+    end
+end
+objdata.(name) = new;
 end

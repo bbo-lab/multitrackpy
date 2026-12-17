@@ -320,13 +320,21 @@ puts the object model and the poses into an MTT file that already has videos, ca
 index `fridx` becomes time point `fridx + 1`. Imported frames get detection type 5 (or 0/1/2 for the legacy
 method), which multitrack does not overwrite. See `help import_multitrackpy` for options.
 
+If they were marked, the xy plane and the anatomical points come along:
+
+- The xy plane becomes `mt.xyplane`. MTT files have z pointing down, so it is `world` turned by 180° around x: same origin
+  and x axis, but y and z reversed.
+- Eyes and nose become the labelled points `le`, `re`, `ln` and `rn` of the object model. MTT files have two nostrils
+  instead of a nose, both get its position. The pitch offset of `anat` is not stored in MTT files: there, it is an option
+  of the analysis (`pitch_bias`, `species`).
+
 ## Where a result comes from
 
 All object and transformation files, and their tables, start with a comment header in the format of `bbo.header`:
 
 ```
 # generator: multitrackpy
-# generator_version: 4.0.0
+# generator_version: 4.0.1
 # generator_commit: 22e3466               (if run from a git checkout; "+modified": uncommitted changes)
 # dep-file_calibration: {storage}/.../multicam_calibration.yml
 # dep-hash_calibration: 2356bdfe...       (sha256 of the file)

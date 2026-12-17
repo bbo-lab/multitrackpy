@@ -10,7 +10,7 @@ import scipy.io
 from scipy import signal
 from scipy.spatial.transform import Rotation
 
-from multitrackpy import matlab_export, objectmodel, results as tracker
+from multitrackpy import markedobjects, matlab_export, naming, objectmodel, results as tracker, textio, transformations
 from multitrackpy.methods import legacy as matlabmode
 
 
@@ -126,6 +126,56 @@ def test_matlab_export():
     assert np.allclose(matlabmode.eas_to_matrices(m['ea']), R[ok], atol=1e-7)
     assert np.all(m['detection_type'] == 5) and m['n_frames'][0, 0] == 5000
     assert [str(s[0]) for s in m['ledname'][0]] == list(model.led_names)
+    assert 'xyplane_R' not in m and 'anatpoints' not in m
+
+
+def _write_object(prefix, name, kind, coordinate_system, points):
+    """An object with positions only, as it can come from elsewhere."""
+    info = {'format': markedobjects.FORMAT, 'kind': kind, 'coordinate_system': coordinate_system,
+            'points': {n: {'coords': None if xyz is None else [float(v) for v in xyz]} for n, xyz in points.items()}}
+    textio.write_yaml(naming.object_file(prefix, name), info)
+    return markedobjects.read_points(naming.object_file(prefix, name))
+
+
+def test_matlab_export_of_marked_objects():
+    """Against the definitions in MATLAB: zeroplane.m, getEyeCoordinates.m, getNoseCoordinates.m."""
+    # Camera 1 looks along +z, down onto the plane; the points go counterclockwise as seen from the camera
+    tilt = Rotation.from_euler('xy', [0.2, -0.1]).as_matrix()
+    corners = np.array([[0, 0, 50], [0, 10, 50], [8, 10, 50], [8, 0, 50]], dtype=float)
+    corners = corners @ tilt.T
+    if np.cross(corners[1] - corners[0], corners[2] - corners[0])[2] > 0:  # z of world is towards the camera
+        corners = corners[[0, 3, 2, 1]]
+    with tempfile.TemporaryDirectory() as tmp:
+        prefix = Path(tmp) / 'x'
+        assert matlab_export.xyplane_fields(prefix) == {} and matlab_export.anatomy_fields(prefix) == {}
+
+        points = {f'p{k + 1}': xyz for k, xyz in enumerate(corners)}
+        data = _write_object(prefix, 'floor', 'xyplane', naming.CAMERA_SYSTEM, {**points, 'p5': None})
+        data = {**data, 'points': data['points'][:4], 'point_names': data['point_names'][:4], 'unit': 'cm'}
+        transformations.save(transformations.from_object(data, None), prefix)
+        m = matlab_export.xyplane_fields(prefix)
+        # zeroplane.m: z away from camera 1, x from point 1 to point 2, origin in point 1
+        z = np.cross(corners[1] - corners[0], corners[2] - corners[0])
+        z *= np.sign(z[2]) / np.linalg.norm(z)
+        x = (corners[1] - corners[0]) / np.linalg.norm(corners[1] - corners[0])
+        R = np.stack((x, np.cross(z, x), z))
+        assert np.allclose(m['xyplane_R'], R, atol=1e-6) and np.allclose(m['xyplane_T'][:, 0], -R @ corners[0], atol=1e-4)
+        assert m['xyplane_T'].shape == (3, 1) and np.allclose(m['xyplane_p'], corners.T)
+
+        eyes = {'eye_left': (1, 2, 3), 'eye_right': (1, -2, 3), 'nose': (4, 0, 2), 'ear': (-1, 2, 4), 'chin': None}
+        _write_object(prefix, 'head', 'anatomy', naming.TRACKING_LEDS, eyes)
+        m = matlab_export.anatomy_fields(prefix)
+        found = dict(zip(m['anatpointnames'][0], m['anatpoints'].T.tolist()))
+        assert found == {'le': [1, 2, 3], 're': [1, -2, 3], 'ln': [4, 0, 2], 'rn': [4, 0, 2], 'ear': [-1, 2, 4]}
+        # A second one: the one that anat was made from counts
+        other = _write_object(prefix, 'other', 'anatomy', naming.TRACKING_LEDS, {**eyes, 'nose': (5, 0, 2)})
+        try:
+            matlab_export.anatomy_fields(prefix)
+            raise AssertionError("it is not clear which one to use")
+        except ValueError:
+            pass
+        transformations.save(transformations.from_object({**other, 'unit': 'cm'}, None, 'none'), prefix)
+        assert np.allclose(matlab_export.anatomy_fields(prefix)['anatpoints'][:, 2], (5, 0, 2))
 
 
 if __name__ == '__main__':
