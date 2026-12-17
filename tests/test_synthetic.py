@@ -217,18 +217,43 @@ def test_frame_times_with_gap_and_late_start():
 
 
 def test_generated_times():
-    """Without files, times are frame numbers of the first camera, and the time base covers all cameras."""
+    """Without files, frame i of a camera is at the time i + its offset, and the time base covers all cameras."""
     for offsets, times, first in ((None, range(0, 10), [0, 0]), ([0, 3], range(0, 13), [0, -1]),
-                                  ([3, 0], range(-3, 10), [-1, 0]), ([0, -3], range(-3, 10), [-1, 0]),
-                                  ([2, 5], range(-2, 13), [-1, -1])):
+                                  ([3, 0], range(0, 13), [-1, 0]), ([0, -3], range(-3, 10), [-1, 0]),
+                                  ([-3, 0], range(-3, 10), [0, -1]), ([2, 5], range(0, 15), [-1, -1])):
         fm = timing.make_framemap([10, 10], offsets)
         assert np.array_equal(fm.times, times) and list(fm.frame0[0]) == first and not fm.frac.any(), offsets
         for cam in range(2):  # each frame once, at its time
             at = np.flatnonzero(fm.frame0[:, cam] >= 0)
-            late = 0 if offsets is None else offsets[cam] - offsets[0]
+            late = 0 if offsets is None else offsets[cam]
             assert list(fm.frame0[at, cam]) == list(range(10)) and np.array_equal(fm.times[at], np.arange(10) + late)
-    # Results of before began with the first camera
+    # Results of versions up to 4.0.1 began at 0
     assert timing.make_framemap([10, 10], [0, -3], start=0).frame0[0].tolist() == [0, 3]
+
+
+def test_files_with_frame_times():
+    """Read as microseconds if their unit is known: from the name of their column, or if it is given."""
+    import tempfile
+    from pathlib import Path
+    with tempfile.TemporaryDirectory() as tmp:
+        file, us = Path(tmp) / 'times.csv', ([1000, 6000], 'us')
+        for text, unit, expected in (
+                ('# a comment\nframe,t_us\n0,1000\n1,6000\n', None, us), ('i\ttime_ms\n0\t1\n1\t6\n', 'ms', us),
+                ('t_s\n0.001\n0.006\n', None, us), ('1e-3\n6e-3\n', 's', us), ('0.001, 0.006', 's', us),
+                ('0.001\n0.006\n', None, ([0.001, 0.006], None)), ('t_us\n1000\n6000\n', 's', None),
+                ('t\n1\n2\n', None, None), ('t_us,time_s\n1,2\n2,3\n', None, None), ('t_frames\n1\n2\n', None, None),
+                ('0.0000001\n0.0000002\n', 's', None), ('', 's', None)):
+            file.write_text(text)
+            try:
+                times, found = timing.load_times(file, unit)
+                assert expected is not None and (times.tolist(), found) == expected, text
+            except ValueError:
+                assert expected is None, text
+        unix = [1789000000123456, 1789000000128457]
+        np.save(Path(tmp) / 'times.npy', np.array(unix))
+        assert timing.load_times(Path(tmp) / 'times.npy', 'us')[0].tolist() == unix
+        fm = timing.make_framemap([2, 2], time_files=[Path(tmp) / 'times.npy'] * 2, time_unit='us', time_offsets_us=[-unix[0], -unix[0] + 1])
+        assert fm.time_unit == 'us' and fm.times.tolist() == [0, 5001] and fm.frame0.tolist() == [[0, 0], [1, 0]]
 
 
 def test_gaps_of_all_cameras_count():
@@ -334,7 +359,7 @@ def test_result_file_roundtrip(tmp_path=None):
 
     lines = [line for line in text.split('\n') if not line.startswith('#')]  # without the comment header
     header = lines[0].split('\t')
-    assert header[:6] == ['fridx', 'time', 'status', 'flags', 'n_cams', 'x'] and 'match' not in header
+    assert header[:6] == ['fridx', 'time_frames', 'status', 'flags', 'n_cams', 'x'] and 'match' not in header
     assert lines[1].split('\t')[0] == '0' and len(lines) == 52 and lines[-1] == ''
     row = dict(zip(header, lines[1].split('\t')))
     assert len(row['x'].split('.')[1]) == 4 and len(row['rx'].split('.')[1]) == 5  # default decimal digits

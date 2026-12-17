@@ -11,7 +11,7 @@ from scipy.spatial.transform import Rotation
 sys.path.insert(0, str(Path(__file__).parent))
 from test_synthetic import make_rig, make_poses  # noqa: E402
 
-from multitrackpy import frames, triangulate  # noqa: E402
+from multitrackpy import frames, timing, triangulate  # noqa: E402
 
 
 def clicks(rig, points, rng, noise=0.3):
@@ -295,9 +295,13 @@ def test_marked_objects_and_their_files():
         result.header = provenance.make_header({'calibration': tmp / 'calib.yml'}, relative_to=poses.parent)
         result.save(poses)  # names no LEDs yet: they are written as an object next to it
         assert result.meta['leds'] == './a_object_leds.yml'
-        files = [obj.save(poses, rig, result) for obj in (plane, anatomy, target)]
+        result.model.animal = 'M1'
+        framemap = timing.FrameMap.from_offsets([n] * 4, [-3, 0, 0, 0])
+        files = [obj.save(poses, rig, result, framemap) for obj in (plane, anatomy, target)]
         assert [f.name for f in files] == ['a_object_xyplane.yml', 'a_object_anatomy.yml', 'a_object_target.yml']
-        made = [tf.save(to_world, poses), tf.save(to_anat, files[1])]  # any file of the result gives the prefix
+        made = [tf.save(to_world, poses, 'M1'), tf.save(to_anat, files[1], 'M1')]  # any file of the result gives the prefix
+        # Only what moves with the LEDs belongs to the animal
+        assert [yaml_of(f).get('animal') for f in files + made] == [None, 'M1', None, None, 'M1']
         assert sorted(f.name for f in (tmp / 'run').iterdir()) == [
             'a_object_anatomy.yml', 'a_object_anatomy_marks.csv', 'a_object_leds.yml', 'a_object_target.yml',
             'a_object_target_marks.csv', 'a_object_target_points.csv', 'a_object_xyplane.yml',
@@ -327,6 +331,7 @@ def test_marked_objects_and_their_files():
             for table in tables:
                 tab = textio.read_table(repo / info['files'][table], text_columns=('point',))
                 assert set(tab) == set(info['columns'][table])
+                assert table == 'marks' or np.array_equal(tab['time_frames'], tab['fridx'] - 3)
             used = info['columns']['marks']['used']
             assert list(used) == ['description', 'values'] and used['values'] == {0: 'unused', 1: 'used'}
         # What the packages say themselves, not what was installed some time
@@ -386,7 +391,7 @@ def test_marked_objects_and_their_files():
         # A model written by hand needs just the positions
         assert objectmodel.ObjectModel.from_dict({'space_coords': MODEL.tolist()}).n_leds == len(MODEL)
         table = np.loadtxt(repo / 'a_object_target_points.csv', comments='#', skiprows=0, dtype=str, delimiter='\t')
-        assert table[0].tolist() == ['fridx', 'point', 'x', 'y', 'z', 'n_views', 'pixel_error'] and len(table) == 5
+        assert table[0].tolist() == ['fridx', 'time_frames', 'point', 'x', 'y', 'z', 'n_views', 'pixel_error'] and len(table) == 5
     for bad in ('a b', 'a/b', '', 'my_object_2', 'object_a', 'a_to_b'):
         fails(mo.object_files, 'x', bad)
     assert naming.object_name('./my_object_run_object_left_ear.yml') == 'left_ear'

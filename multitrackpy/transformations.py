@@ -100,10 +100,10 @@ def from_object(obj, rig, *option):
                           quality=quality, unit=data.get('unit') or rig.unit)
 
 
-def save(transformation, tracking_file):
+def save(transformation, tracking_file, animal=None):
     """Writes a fixed transformation next to the result (PREFIX_transformation_FROM_to_TO.yml), with the object it
-    was made from in its header. tracking_file: main file of the result, or any other file with its prefix. Returns
-    the file name."""
+    was made from in its header. tracking_file: main file of the result, or any other file with its prefix. animal: that
+    carries the LEDs, for transformations from there. Returns the file name."""
     tr = transformation
     if tr.dynamic:
         raise ValueError("Transformations per frame are results of tracking: results.TrackingResult.save")
@@ -118,6 +118,7 @@ def save(transformation, tracking_file):
         'version': 1,
         'from': tr.source,
         'to': tr.target,
+        **naming.animal_entry(animal if tr.source == naming.TRACKING_LEDS else None),
         **({} if tr.axes is None else {'axes': tr.axes}),
         'time': 'fixed',
         'unit': tr.unit,

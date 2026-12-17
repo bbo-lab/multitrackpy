@@ -10,7 +10,7 @@ import numpy as np
 
 from multitrackpy import geometry, naming, options, provenance, textio
 from multitrackpy.objectmodel import ObjectModel
-from multitrackpy.timing import elapsed_frames, find_frames
+from multitrackpy.timing import FRAMES, US, elapsed_frames, find_frames
 
 TRANSFORMATION_FORMAT = 'behaviortracking-transformation'  # shared with transformations.py, and not only for multitrackpy
 TRANSFORMATION_FORMATS = (TRANSFORMATION_FORMAT, 'multitrackpy-transformation')  # that are read: the second one is its former name
@@ -82,8 +82,9 @@ def column_descriptions(names):
     description and what the values or bits mean."""
     known = {
         'fridx': 'frame index: position in the time base, 0-based',
-        'time': 'time of the frame, from the time base. Without files with frame times: frame number of the first camera, '
-                'negative before its first frame',
+        'time_us': 'time of the frame in microseconds, from the time base',
+        'time_frames': 'time of the frame, counted in frames: frame i of a camera is at i + its frame offset',
+        'time': 'time of the frame, from the time base, in the unit of the files with frame times',  # older results
         'status': {'description': 'whether there is a pose, and how it was found', 'values': dict(STATUS_NAMES)},
         'flags': {'description': 'what is special about the frame, sum of the bits',
                   'bits': {FLAG_AMBIGUOUS: 'ambiguous', FLAG_JUMP: 'jump'}},
@@ -104,7 +105,6 @@ def get_default_output_opts():
     return {
         'decimals_position': 4,  # Decimal digits of x, y, z (calibration units; 4: 1 um for a calibration in cm)
         'decimals_rotation': 5,  # Decimal digits of the quaternion (5: < 1 um at 5 cm from the origin)
-        'decimals_time': 6,  # Decimal digits of the frame times (none if all of them are whole numbers)
         'match': False,  # Write which LED was found in which camera (larger files; can be recomputed)
     }
 
@@ -155,7 +155,8 @@ class TrackingResult:
     match: np.ndarray
     n_cams: np.ndarray  # (n,) number of cameras with a usable frame
     model: ObjectModel
-    times: np.ndarray = None  # (n,) time of each frame (see timing.py). None: cameras without files with frame times
+    times: np.ndarray = None  # (n,) time of each frame (see timing.py). None: counted in frames, without offsets
+    time_unit: str = None  # timing.US or FRAMES. None: not known, for older results with files with frame times
     candidates: PoseCandidates = None  # Alternative poses of ambiguous frames
     meta: dict = field(default_factory=dict)
     output_opts: dict = None  # Options the file was written with (if loaded); defaults of save()
@@ -163,7 +164,7 @@ class TrackingResult:
 
     def __post_init__(self):
         if self.times is None:  # also results of versions that did not write generated times
-            self.times = np.asarray(self.fridx) - float((self.meta.get('frame_offsets') or [0])[0])
+            self.times, self.time_unit = np.asarray(self.fridx, dtype=float), FRAMES
         self.elapsed = elapsed_frames(self.times, self.fridx)  # (n,) when the frames are, counted in frames
 
     def index(self, fridx):
@@ -231,9 +232,8 @@ class TrackingResult:
             return ([(name, fmt_float(t[:, k], dp)) for k, name in enumerate(POSITION_COLUMNS)] +
                     [(name, fmt_float(quat[:, k], dr)) for k, name in enumerate(ROTATION_COLUMNS)])
 
-        whole = np.all(self.times == np.rint(self.times))
-        columns = [('fridx', fmt_int(self.fridx)),
-                   ('time', fmt_int(self.times) if whole else fmt_float(self.times, o['decimals_time']))]
+        columns = [('fridx', fmt_int(self.fridx)), ('time', fmt_float(self.times, 6)) if self.time_unit is None else
+                   (f'time_{self.time_unit}', fmt_int(np.rint(self.times)))]
         columns += [('status', fmt_int(self.status)), ('flags', fmt_int(self.flags)),
                     ('n_cams', fmt_int(self.n_cams))]
         columns += pose_columns(self.R, self.t)
@@ -265,6 +265,7 @@ class TrackingResult:
             'version': 1,
             'from': naming.TRACKING_LEDS,
             'to': naming.CAMERA_SYSTEM,
+            **naming.animal_entry(self.model.animal),
             'time': 'dynamic',
             'unit': self.model.unit,
             'files': {'table': csv_file.name, 'candidates': cand_file.name},
@@ -295,8 +296,14 @@ class TrackingResult:
         rotation = next((name for name in ROTATIONS if name in pose), None)
         if rotation is None:
             raise ValueError(f"{info_file}: pose needs the columns of one of {', '.join(ROTATIONS)}, it has {list(pose)}")
-        known = {'fridx', 'time', 'status', 'flags', 'n_cams', 'match', *pose['t'], *pose[rotation], *STANDARD_QUALITY}
+        known = {'fridx', 'time', 'time_us', 'time_frames', 'status', 'flags', 'n_cams', 'match', *pose['t'],
+                 *pose[rotation], *STANDARD_QUALITY}
         match = _parse_match(tab['match'], model.n_leds) if 'match' in tab else None
+        meta = info.get('meta') or {}
+        time_unit = next((unit for unit in (US, FRAMES) if f'time_{unit}' in tab), None)
+        times = tab.get('time' if time_unit is None else f'time_{time_unit}')
+        if 'time' in tab and not meta.get('time_files'):  # version 4.1.0: counted from the first frame of camera 1
+            time_unit, times = FRAMES, times + (meta.get('frame_offsets') or [0])[0]
 
         def poses(table):
             return (ROTATIONS[rotation](np.stack([table[k] for k in pose[rotation]], axis=1)),
@@ -323,9 +330,8 @@ class TrackingResult:
             status=tab['status'].astype(np.int8), flags=tab['flags'].astype(np.uint8),
             quality={key: tab[key].astype(np.float32) if key in tab else np.full(n, np.nan, dtype=np.float32)
                      for key in list(STANDARD_QUALITY) + [k for k in tab if k not in known]},
-            match=match, n_cams=tab['n_cams'].astype(np.int8), model=model, times=tab.get('time'),
-            candidates=candidates, meta=info.get('meta') or {}, output_opts=info.get('output_opts'),
-            header=file_header or None)
+            match=match, n_cams=tab['n_cams'].astype(np.int8), model=model, times=times, time_unit=time_unit,
+            candidates=candidates, meta=meta, output_opts=info.get('output_opts'), header=file_header or None)
 
 
 def result_files(filename):

@@ -76,9 +76,9 @@ class MainWindow(QtWidgets.QMainWindow):
     def _make_controls(self):
         self.frame_box = TimeBox()
         self.frame_box.setMinimumWidth(110)
-        self.frame_box.setToolTip("Time, as in the files with frame times. Without such files, it is the frame number of "
-                                  "camera 1 (0-based, negative before its first frame). Each video shows its frame that is "
-                                  "closest to this time")
+        self.frame_box.setToolTip("Time in seconds. Without files with frame times, it is counted in frames: "
+                                  "frame i of a camera (0-based) is at i + its frame offset. Each video shows its frame "
+                                  "that is closest to this time")
         self.frame_box.valueChanged.connect(self.set_frame)
         self.window_box = QtWidgets.QSpinBox()
         self.window_box.setRange(0, 10 ** 7)

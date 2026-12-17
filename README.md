@@ -27,11 +27,17 @@ Optional:
  * `--model FILE`: object model (LED positions on the head stage). Without it, the model is built automatically.
  * `--frame_offsets N [N ...]`: per camera, the number of frames that the camera started late (negative: early), for
    cameras that take their frames simultaneously.
- * `--time_files FILE [FILE ...]`: per camera, a file with the time of each video frame (`.npy` or text), for
-   cameras that have gaps or are not synchronized. LED coordinates are interpolated between camera frames to the
-   requested times (switch off with `--no_interpolation`). `--time_base FILE` sets the times that frames are
-   computed for, the time base (default: the times of the first camera). Without time files, the time is the frame
-   number of the first camera, and the time base covers all cameras: times are negative before its first frame.
+ * `--time_files FILE [FILE ...]`: per camera, a file with the time of each video frame, for cameras that have gaps or
+   are not synchronized. LED coordinates are interpolated between camera frames to the requested times (switch off with
+   `--no_interpolation`). `--time_base FILE` sets the times that frames are computed for, the time base (default: the
+   times of the first camera). The files are tables with a column that is named after its unit, like `t_us` or `time_s`,
+   or just numbers (`.npy` or text), whose unit is then given with `--time_unit us|ms|s`.
+   If the files do not share their zero, `--time_offsets_us N [N ...]` gives the microseconds that are added to the
+   times of each camera (not to those of `--time_base`).
+ * Without time files, the time is counted in frames: frame `i` of a camera is at `i` + its frame offset. The time base
+   then covers all cameras, and starts at 0, or at the smallest offset if that is negative.
+ * `--animal NAME`: the animal that carries the LEDs, if there are several. It is written as `animal: NAME` into the files
+   that belong to it: the LEDs, the poses, and everything that is marked on the animal.
  * `--frames START STOP`: only track this range of frame indices, i.e. positions in the time base (0-based, STOP
    exclusive).
 
@@ -72,7 +78,7 @@ every frame the transformation from there into `camera_system`, the coordinate s
 | column | |
 |---|---|
 | `fridx` | frame index: position in the time base, **0-based** |
-| `time` | time of the frame, from the time base; without `--time_files` the frame number of the first camera |
+| `time_us` or `time_frames` | time of the frame, from the time base: in whole microseconds with `--time_files`, else counted in frames. Results of version 4.1.0 have a column `time` without unit; they can be read |
 | `status` | 0 `failed`, 1 `ok`, 2 `resolved`: ambiguous, decided by its neighbors, 3 `ambiguous`: undecided, 4 `manual`: set by hand |
 | `flags` | sum of 1 `ambiguous`: frame was ambiguous, and 2 `jump`: pose jumps relative to both neighboring frames |
 | `n_cams` | cameras with a usable frame |
@@ -122,10 +128,10 @@ views" arranges those inside the window in a grid, "Redock and tile all views" a
 starts with the standard arrangement, unless "Views > Remember window arrangement" is checked. The scene list on the left says what is shown in the 3d views and projected into the videos: objects (the LEDs, marked objects),
 their trajectories, coordinate systems and the cameras.
 
-The field "Time" shows the time of the current frame, as in the column `time` of the table. A time that is typed there
-becomes the closest one in the time base. Each video shows its frame that is closest to this time, with the number of that
-frame above it, or is black ("no frame") if it has none there. If the files with frame times are not found, all videos
-are black, since it is not known which of their frames belong to the poses.
+The field "Time" shows the time of the current frame, in seconds, or counted in frames if there are no files with frame
+times. A time that is typed there becomes the closest one in the time base. Each video shows its frame that is closest to
+this time, with the number of that frame above it, or is black ("no frame") if it has none there. If the files with frame
+times are not found, all videos are black, since it is not known which of their frames belong to the poses.
 
 The timeline shows the status of all frames, and above it what is chosen with "Show": quality measures, and pitch, roll
 and yaw of `anat` (of `tracking_leds` as long as there is no anatomy) in the base coordinate system of the 3d view
@@ -246,9 +252,9 @@ files: {points: PREFIX_object_NAME_points.csv}
 ```
 
 Optional are `kind` (with the point names that it needs, e.g. `eye_left`, `eye_right` and `nose` for `kind: anatomy`),
-`name` (default: the one in the file name), `point_names` (the order of the points; default: as in the file), the comment
-header, the clicks (`files: marks`), and what is known about the quality of a point: `n_views`, `ray_distance`,
-`pixel_error`. An `xyplane` or `anatomy` defines its coordinate system without a transformation file. Points without clicks
+`animal` (the one it belongs to, if there are several), `name` (default: the one in the file name), `point_names` (the
+order of the points; default: as in the file), the comment header, the clicks (`files: marks`), and what is known about
+the quality of a point: `n_views`, `ray_distance`, `pixel_error`. An `xyplane` or `anatomy` defines its coordinate system without a transformation file. Points without clicks
 stay where the file has them; clicks made in the GUI replace them.
 
 The formats of objects and transformations are called `behaviortracking-object` and `behaviortracking-transformation`,

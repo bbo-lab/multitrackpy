@@ -41,6 +41,12 @@ def _check(name, what):
     return name
 
 
+def animal_entry(animal):
+    """The entry of a file that belongs to one of several animals: all that has to do with tracking_leds and anat. {} if it
+    is not known which one it is, e.g. because there is only one."""
+    return {} if animal is None else {'animal': _check(animal, 'Animal')}
+
+
 def object_file(prefix, name):
     """PREFIX_object_NAME.yml"""
     prefix = Path(prefix)

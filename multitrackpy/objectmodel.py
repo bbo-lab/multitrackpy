@@ -49,6 +49,7 @@ class ObjectModel:
     led_names: list = None
     unit: str = None
     info: dict = field(default_factory=dict)
+    animal: str = None  # name of the animal that carries them, None if it does not matter
 
     def __post_init__(self):
         self.space_coords = np.asarray(self.space_coords, dtype=float).reshape(-1, 3)
@@ -80,6 +81,7 @@ class ObjectModel:
             'name': naming.LEDS,
             'kind': KIND_LEDS,
             'coordinate_system': naming.TRACKING_LEDS,
+            **naming.animal_entry(self.animal),
             'time': 'fixed',
             'unit': self.unit,
             'point_names': names,
@@ -99,7 +101,8 @@ class ObjectModel:
         else:
             raise ValueError("This is not an object model (LED positions)")
         return ObjectModel(space_coords=np.asarray(coords, dtype=float), struts=data.get('struts'),
-                           led_names=names, unit=data.get('unit'), info=data.get('info') or {})
+                           led_names=names, unit=data.get('unit'), info=data.get('info') or {},
+                           animal=data.get('animal'))
 
     def save(self, filename, header=None):
         """header: entries of a comment header (see provenance.py) that is written before the model."""

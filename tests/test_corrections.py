@@ -277,7 +277,7 @@ def test_frame_times_are_recorded():
     import shutil
     from bbo import header as bbo_header
     from dataclasses import fields
-    from multitrackpy import provenance
+    from multitrackpy import provenance, textio
     from multitrackpy.session import Session
     from multitrackpy.sources import Sources
 
@@ -322,8 +322,18 @@ def test_frame_times_are_recorded():
             for prefix, kwargs, expected in (('b', {'time_base_file': base_file}, {**names, 'time_base': base_file}),
                                              ('c', {}, names)):
                 shutil.copy(tmp / 'a_detections.h5', tmp / f'{prefix}_detections.h5')
-                result = run(prefix, time_files=time_files, **kwargs)
+                for wrong in ({}, {'time_unit': 's', 'frame_offsets': [0] * 4}, {'time_unit': 's', 'time_offsets_us': [0]}):
+                    try:
+                        run(prefix, time_files=time_files, **wrong)
+                        raise AssertionError(wrong)
+                    except ValueError:
+                        pass
+                result = run(prefix, time_files=time_files, time_unit='s', time_offsets_us=[0, -1000, -2000, 1000],
+                             animal='M1', **kwargs)
                 assert len(result.fridx) == (40 if kwargs else 400)
+                # Files 2 and 3 are late by what the offsets take away, file 4 by 3 ms, and by 1 ms more through its offset
+                frac = Sources(result, naming.tracking_file(tmp / prefix), strict=True).framemap.frac[5]
+                assert np.allclose(frac, [0, 0, 0, 0.2]), frac
                 # Tracked again with other LEDs, into another folder: the entries come along
                 main = naming.tracking_file(tmp / prefix)
                 new = tmp / f'again_{prefix}' / prefix
@@ -336,6 +346,13 @@ def test_frame_times_are_recorded():
                             f'dep-{what}_{name}' for name in expected for what in ('file', 'hash')}, file
                         assert all(head[f'dep-hash_{n}'] == bbo_header.calculate_sha256(str(f)) for n, f in expected.items())
                         assert bbo_header.check_header(file)
+                    for file in (naming.tracking_file(p), naming.object_file(p, 'leds')):
+                        assert textio.read_yaml(file)['animal'] == 'M1'
+                    again = results.TrackingResult.load(naming.tracking_file(p))
+                    start = 50000 if kwargs else 0
+                    assert again.time_unit == 'us' and list(again.times[:2]) == [start, start + 5000]
+                    tab = textio.read_table(naming.tracking_file(p).with_suffix('.csv'))
+                    assert 'time_us' in tab and 'time' not in tab
             # Without time files, there are no entries
             shutil.copy(tmp / 'a_detections.h5', tmp / 'd_detections.h5')
             run('d', frames=(0, 10))
@@ -346,9 +363,19 @@ def test_frame_times_are_recorded():
             shutil.copy(tmp / 'a_detections.h5', tmp / 'e_detections.h5')
             run('e', frame_offsets=[5, 0, 0, 0], frames=(0, 10))
             result = results.TrackingResult.load(main)
-            assert list(result.times) == list(range(-5, 5)) and result.fridx[0] == 0
+            assert list(result.times) == list(range(10)) and result.fridx[0] == 0
             assert list(results.TrackingResult(**{**vars_of(result), 'times': None}).times) == list(result.times)
             assert list(Sources(result, main).framemap.frame0[0]) == [-1, 0, 0, 0]
+            # Version 4.1.0 wrote them without unit, counted from the first frame of camera 1
+            table = main.with_suffix('.csv')
+            lines = table.read_text().splitlines()
+            i_head = next(i for i, line in enumerate(lines) if line.startswith('fridx'))
+            rows = [line.split('\t') for line in lines[i_head + 1:]]
+            table.write_text('\n'.join(lines[:i_head] + [lines[i_head].replace('time_frames', 'time')] + [
+                '\t'.join([row[0], str(int(row[1]) - 5)] + row[2:]) for row in rows]) + '\n')
+            before = results.TrackingResult.load(main)
+            assert before.time_unit == 'frames' and list(before.times) == list(result.times)
+            assert list(Sources(before, main).framemap.frame0[0]) == [-1, 0, 0, 0]
 
             main = naming.tracking_file(tmp / 'b')
             result = results.TrackingResult.load(main)

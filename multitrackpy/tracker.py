@@ -244,7 +244,7 @@ def track(source, model, fridxs=None, pose_opts=None, tracking_opts=None, n_cpu=
         full_meta.update(meta)
     return TrackingResult(fridx=fridxs, R=R, t=t, status=status, flags=flags, quality=quality, match=match,
                           n_cams=sol.n_cams, model=model,
-                          times=framemap.times[fridxs],
+                          times=framemap.times[fridxs], time_unit=framemap.time_unit,
                           candidates=candidates, meta=full_meta)
 
 

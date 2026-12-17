@@ -30,7 +30,7 @@ class Sources:
 
         Raises locations.FilesMissing if the calibration is not found."""
         self._meta, self._header = result.meta, result.header or {}
-        self._fridx, self._times = np.asarray(result.fridx), np.asarray(result.times)
+        self._fridx, self._times, self._time_unit = np.asarray(result.fridx), np.asarray(result.times), result.time_unit
         self._file, self._moves, self._strict, self._need_detections = file, list(moves), strict, need_detections
         self.missing, self.notes = [], []
         self.calibration = self._find_calibration() if calibration is None else decode_path(calibration)
@@ -121,7 +121,8 @@ class Sources:
             base = self._time_file(meta['time_base_file'], 'time_base') if meta.get('time_base_file') else None
             self.missing += [f for f in time_files + ([base] if base else []) if not f.is_file()]
             n_frames = self.detections.n_frames if self._strict and self.detections is not None else None
-            return timing.make_framemap(n_frames, None, time_files, base, meta.get('interpolate', True))
+            return timing.make_framemap(n_frames, None, time_files, base, meta.get('interpolate', True),
+                                        time_unit=meta.get('time_unit'), time_offsets_us=meta.get('time_offsets_us'))
         except (OSError, ValueError) as e:
             if self._strict:
                 raise
@@ -129,16 +130,16 @@ class Sources:
                               f"all views are black ({e})")
             times = np.full(int(self._fridx.max()) + 1 if len(self._fridx) else 1, np.nan)  # known for what was tracked
             times[self._fridx] = self._times
-            return timing.FrameMap.without_videos(times, self.rig.n_cams)
+            return timing.FrameMap.without_videos(times, self.rig.n_cams, self._time_unit)
 
     def _generated_framemap(self):
         """The FrameMap of a recording without files with frame times."""
         offsets = [int(o) for o in self._meta.get('frame_offsets') or [0] * self.rig.n_cams]
-        # As in the result: up to version 4.0.1, they began with the first camera even if others had started earlier
+        # As in the result: up to version 4.0.1, they began at 0 even if cameras had started earlier
         start = int(round(self._times[0] - self._fridx[0])) if len(self._fridx) else timing.generated_start(offsets)
         if self.detections is not None:
             n_frames = self.detections.n_frames
         else:  # the videos are not opened: as many as the result needs
             stop = start + (int(self._fridx.max()) + 1 if len(self._fridx) else 1)
-            n_frames = [max(0, stop - (o - offsets[0])) for o in offsets]
+            n_frames = [max(0, stop - o) for o in offsets]
         return timing.make_framemap(n_frames, offsets, start=start)

@@ -334,7 +334,7 @@ class Marking:
         session, modified, written = self.session, self.session.modified, []
         removed = self._stored - set(self.objects)
         for name in [n for n in self.objects if n in modified]:
-            written.append(self.objects[name].save(session.tracking_file, session.rig, session.result))
+            written.append(self.objects[name].save(session.tracking_file, session.rig, session.result, session.framemap))
             if name in self._stored and not self.objects[name].dynamic:  # a dynamic object had this name before
                 session.delete(markedobjects.object_files(session.prefix, name)[2])
         # Transformations after their objects: their headers hold the hash of the object file
@@ -343,7 +343,7 @@ class Marking:
             file = naming.transformation_file(session.prefix, source, system)
             changed = system in modified or self.made_from.get(system) in modified
             if tr is not None and tr.made_from in self.objects and (changed or not file.is_file()):
-                written.append(transformations.save(tr, session.tracking_file))
+                written.append(transformations.save(tr, session.tracking_file, session.result.model.animal))
             elif tr is None and system in modified and file.is_file():
                 if transformations.read(file).made_from in removed:
                     session.delete(file)

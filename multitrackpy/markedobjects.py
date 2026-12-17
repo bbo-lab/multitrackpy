@@ -20,7 +20,8 @@ poses:
 
     PREFIX_object_NAME.yml          the object: kind, coordinate system, fixed or dynamic, points
     PREFIX_object_NAME_marks.csv    the clicks: point, fridx, camera, x, y (pixels of the video, 0-based)
-    PREFIX_object_NAME_points.csv   dynamic objects only: fridx, point, x, y, z, n_views, pixel_error
+    PREFIX_object_NAME_points.csv   dynamic objects only: fridx, time_us or time_frames, point, x, y, z, n_views,
+                                    pixel_error
 
 Objects can also come from elsewhere: files need no more than format, coordinate_system and the positions (coords of each
 point, or the table of points with fridx, point, x, y, z). Header, clicks, n_views, ray_distance and pixel_error can be
@@ -35,6 +36,7 @@ from multitrackpy import kinds, naming, plugins, provenance, textio, triangulate
 from multitrackpy.geometry import rms
 from multitrackpy.naming import CAMERA_SYSTEM, TRACKING_LEDS
 from multitrackpy.objectmodel import KIND_LEDS, OBJECT_FORMAT as FORMAT, OBJECT_FORMATS
+from multitrackpy.results import column_descriptions
 from multitrackpy.timing import find_frames
 
 KIND_POINTS = 'points'
@@ -177,11 +179,12 @@ class MarkedObject:
         return solution
 
     # -----------------------------------------------------------------------------------------------------------------
-    def save(self, tracking_file, rig, result=None):
+    def save(self, tracking_file, rig, result=None, framemap=None):
         """Writes the files of the object next to the result (see module docstring), solving it first.
 
         tracking_file: main file of the result that the object belongs to (naming.tracking_file), or any other file
-        with its prefix. Returns the name of the yml file of the object.
+        with its prefix. framemap: timing.FrameMap of the recording, for the times of a dynamic object. Returns the name of
+        the yml file of the object.
         """
         self.solve(rig, result)
         sol = self.solution
@@ -221,6 +224,7 @@ class MarkedObject:
             'name': self.name,
             'kind': self.kind,
             'coordinate_system': self.coordinate_system,
+            **naming.animal_entry(result.model.animal if on_leds else None),
             'time': 'dynamic' if self.dynamic else 'fixed',
             'unit': None if result is None else result.model.unit,
             'point_names': list(self.point_names),
@@ -241,10 +245,16 @@ class MarkedObject:
         if self.dynamic:
             files['points'] = points_file.name
             i_frame, i_point = np.nonzero((sol['n_views'] > 0) | np.all(np.isfinite(sol['points']), axis=2))
-            table = [('fridx', fmt_int(sol['fridx'][i_frame])), ('point', names[i_point] if len(i_point) else [])]
+            fridx = sol['fridx'][i_frame]
+            table, time = [('fridx', fmt_int(fridx))], None
+            if framemap is not None and framemap.time_unit is not None and np.all(fridx < framemap.n_frames):
+                time = f'time_{framemap.time_unit}'
+                table.append((time, fmt_int(framemap.times[fridx])))
+            table += [('point', names[i_point] if len(i_point) else [])]
             table += [(c, fmt_float(sol['points'][i_frame, i_point, k], 4)) for k, c in enumerate('xyz')]
             columns['points'] = {  # one point per row
                 'fridx': 'frame index, 0-based',
+                **({} if time is None else column_descriptions([time])),
                 'point': 'name of the point',
                 **{c: f'position in {self.coordinate_system}, nan if not solved' for c in 'xyz'},
             }

@@ -540,7 +540,7 @@ def track(videos, rig, model, framemap, fridxs=None, legacy_opts=None, medframes
                  'legacy_error': state['error'].astype(np.float32),
                  'legacy_error3d': state['error3d'].astype(np.float32)},
         match=None, n_cams=state['n_cams'], model=model,
-        times=framemap.times[fridxs], meta=full_meta)
+        times=framemap.times[fridxs], time_unit=framemap.time_unit, meta=full_meta)
 
 
 class LegacyMethod(TrackingMethod):

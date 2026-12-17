@@ -5,15 +5,19 @@ that poses are computed for. The frame index of a recording ("fridx", 0-based) i
 contributes the frame closest in time. As work is done on LED coordinates, these can also be interpolated between the two
 neighboring camera frames (subframe interpolation), which removes the timing jitter between cameras.
 
-The times come from files, for cameras that have gaps or are not synchronized. The time base is then that of a file of its
-own, or the times of the first camera. Without files, the cameras are synchronized, and times are generated here: the time is
-the frame number of the first camera, and the time base covers all cameras. Cameras can have started at different times: a
-camera that started `offset` frames late has its frame i at the time i + offset - offset of the first camera. So times are
-negative as long as the first camera had not started.
+The times come from files, for cameras that have gaps or are not synchronized, and are used in whole microseconds. If the
+files do not share their zero, each camera has an offset that is added to its times. The time base is that of a file of its
+own, or the times of the first camera (with its offset).
+
+Without files, the cameras are synchronized, and times are generated here, counted in frames. Cameras can have started at
+different times: a camera that started `offset` frames late has its frame i at the time i + offset. The time base covers all
+cameras. It starts at 0, or at the smallest offset if that is negative.
 """
 from pathlib import Path
 
 import numpy as np
+
+US, FRAMES = 'us', 'frames'  # units of times here (bbo.units)
 
 
 def find_frames(frames, wanted):
@@ -26,23 +30,50 @@ def find_frames(frames, wanted):
     return np.where(frames[pos] == wanted, pos, -1)
 
 
-def load_times(filename):
-    """Loads a list of frame times from a .npy file or a text file (one time per line, or comma separated)."""
-    filename = Path(filename)
+def load_times(filename, unit=None):
+    """Loads a list of frame times: (times, their unit). They are in whole microseconds (US), or as in the file, with None,
+    if their unit is not known.
+
+    The file is .npy or text, with one time per line (or comma separated), or a table with a column that is named after its
+    unit, like t_us or time_s. unit: of the numbers in files that do not name it. Lines that start with # are comments."""
+    filename, named = Path(filename), None
     if filename.suffix == '.npy':
         times = np.load(filename)
     else:
         with open(filename, 'r') as f:
-            times = np.array(f.read().replace(',', ' ').replace(';', ' ').split(), dtype=float)
-    times = np.asarray(times, dtype=float).ravel()
+            lines = [line for line in f.read().splitlines() if line.strip() and not line.startswith('#')]
+        if lines and any(c.isalpha() for c in lines[0].replace('e', '').replace('E', '')):
+            times, named = _time_column(filename, lines)
+        else:
+            times = ' '.join(lines).replace(',', ' ').replace(';', ' ').split()
+    times = np.asarray(times)
+    times = (times if times.dtype.kind in 'iu' else times.astype(float)).ravel()
+    if None not in (unit, named) and unit != named:
+        raise ValueError(f"{filename}: the times are in {named}, not in {unit}")
+    unit = named or unit
+    if unit is not None:
+        from bbo import units  # only needed here: newer than what else is used of bbo
+        times, unit = units.to_us(times, unit), US
     if len(times) < 2 or np.any(np.diff(times) <= 0):
         raise ValueError(f"{filename}: frame times have to be strictly increasing")
-    return times
+    return times, unit
+
+
+def _time_column(filename, lines):
+    """(values, unit) of the column of a table that holds the times: t_UNIT or time_UNIT."""
+    separator = next((s for s in '\t;,' if s in lines[0]), None)
+    names = [name.strip().strip('"') for name in lines[0].split(separator)]
+    found = [(i, name.rpartition('_')) for i, name in enumerate(names) if name.rpartition('_')[0] in ('t', 'time')]
+    if len(found) != 1:
+        raise ValueError(f"{filename}: needs one column with times that is named after its unit, like t_us, it has "
+                         f"{', '.join(names)}")
+    (i, (_, _, unit)), = found
+    return [float(line.split(separator)[i]) for line in lines[1:]], unit
 
 
 def generated_start(offsets=None):
-    """The generated time of fridx 0: that of the first frame of any camera, at the latest that of a camera with offset 0."""
-    return 0 if offsets is None else int(min(0, *offsets) - offsets[0])
+    """The generated time of fridx 0: that of the first frame of any camera, at the latest 0."""
+    return 0 if offsets is None else int(min(0, *offsets))
 
 
 def generate_times(n_frames, offsets=None, start=None):
@@ -50,25 +81,38 @@ def generate_times(n_frames, offsets=None, start=None):
     offsets = np.zeros(len(n_frames), dtype=np.int64) if offsets is None else np.asarray(offsets, dtype=np.int64)
     if len(offsets) != len(n_frames):
         raise ValueError(f"Got {len(offsets)} offsets for {len(n_frames)} cameras")
-    times = [np.arange(int(n)) + int(offset - offsets[0]) for n, offset in zip(n_frames, offsets)]
+    times = [np.arange(int(n)) + int(offset) for n, offset in zip(n_frames, offsets)]
     stop = max((int(t[-1]) + 1 for t in times if len(t)), default=0)
     return times, np.arange(generated_start(offsets) if start is None else start, stop)
 
 
-def make_framemap(n_frames, frame_offsets=None, time_files=None, time_base_file=None, interpolate=True, start=None):
+def make_framemap(n_frames, frame_offsets=None, time_files=None, time_base_file=None, interpolate=True, start=None,
+                  time_unit=None, time_offsets_us=None):
     """The FrameMap for videos with n_frames frames each: from files with frame times, or with generated times, for
-    synchronized cameras with or without offsets (see module documentation). Paths may contain bbo.path_management
-    placeholders. n_frames: with files, None if it is not known (it is only compared to them). start: see generate_times."""
+    synchronized cameras (see module documentation). Paths may contain bbo.path_management placeholders.
+
+    n_frames: with files, None if it is not known (it is only compared to them). frame_offsets: per camera, without files.
+    start: see generate_times. time_unit: of files that do not name it, see load_times. time_offsets_us: per camera, added
+    to the times of its file. The time base is not moved by them if it has a file."""
     from multitrackpy.paths import decode_path
     if time_files is None:
+        if time_offsets_us is not None:
+            raise ValueError("Time offsets need files with frame times. Synchronized cameras have frame offsets")
         return FrameMap.from_offsets(n_frames, frame_offsets, start, interpolate)
     if frame_offsets is not None:
-        raise ValueError("Give either frame offsets or frame time files, not both")
-    if n_frames is not None and len(time_files) != len(n_frames):
-        raise ValueError(f"Got {len(time_files)} time files for {len(n_frames)} videos")
-    times = [load_times(decode_path(f)) for f in time_files]
-    time_base = None if time_base_file is None else load_times(decode_path(time_base_file))
-    return FrameMap.from_times(times, n_frames, time_base, interpolate=interpolate)
+        raise ValueError("Frame offsets are for synchronized cameras without time files. Give time offsets with time files")
+    for what, values in (('time files', time_files), ('time offsets', time_offsets_us)):
+        if None not in (n_frames, values) and len(values) != len(n_frames):
+            raise ValueError(f"Got {len(values)} {what} for {len(n_frames)} videos")
+    files = list(time_files) + ([] if time_base_file is None else [time_base_file])
+    loaded = [load_times(decode_path(f), time_unit) for f in files]
+    times, units = [t for t, _ in loaded], {unit for _, unit in loaded}
+    if len(units) > 1 or (None in units and time_offsets_us is not None):
+        raise ValueError("There are time files that do not name their unit: it has to be given")
+    time_base = None if time_base_file is None else times.pop()
+    if time_offsets_us is not None:
+        times = [t + int(offset) for t, offset in zip(times, time_offsets_us, strict=True)]
+    return FrameMap.from_times(times, n_frames, time_base, interpolate=interpolate, unit=units.pop())
 
 
 def elapsed_frames(times, fridx=None):
@@ -87,14 +131,14 @@ def elapsed_frames(times, fridx=None):
 class FrameMap:
     """For each fridx and camera: the camera frame before it, and the fraction towards the next camera frame.
 
-    times (n,): the time base.
+    times (n,): the time base. time_unit: US or FRAMES, None if it is not known.
     elapsed (n,) int: when the frames are, counted in frames, see elapsed_frames().
     frame0 (n, n_cams) int: camera frame at or before fridx, -1 if the camera has no frame for this fridx.
     frac (n, n_cams) float in [0, 1): position between frame0 and frame0 + 1.
     """
 
-    def __init__(self, times, frame0, frac=None, interpolate=False):
-        self.times = np.asarray(times, dtype=float)
+    def __init__(self, times, frame0, frac=None, interpolate=False, unit=None):
+        self.times, self.time_unit = np.asarray(times, dtype=float), unit
         self.elapsed = elapsed_frames(self.times)
         self.frame0 = np.asarray(frame0, dtype=np.int64)
         self.frac = np.zeros(self.frame0.shape) if frac is None else np.asarray(frac, dtype=float)
@@ -112,16 +156,16 @@ class FrameMap:
     @staticmethod
     def from_offsets(n_frames, offsets=None, start=None, interpolate=True):
         times, time_base = generate_times(n_frames, offsets, start)
-        return FrameMap.from_times(times, time_base=time_base, interpolate=interpolate)
+        return FrameMap.from_times(times, time_base=time_base, interpolate=interpolate, unit=FRAMES)
 
     @staticmethod
-    def without_videos(times, n_cams):
+    def without_videos(times, n_cams, unit=None):
         """If it is not known which camera frames belong to the times: there are none."""
-        return FrameMap(times, np.full((len(times), n_cams), -1))
+        return FrameMap(times, np.full((len(times), n_cams), -1), unit=unit)
 
     @staticmethod
-    def from_times(times, n_frames=None, time_base=None, interpolate=True, max_gap_factor=1.5):
-        """times: per camera, the times of its video frames. time_base: times of fridx (default: times[0]).
+    def from_times(times, n_frames=None, time_base=None, interpolate=True, max_gap_factor=1.5, unit=None):
+        """times: per camera, the times of its video frames. time_base: times of fridx (default: times[0]). unit: of both.
 
         A camera has no frame for a fridx if the fridx lies in a gap of the camera's times (more than max_gap_factor
         times its usual frame distance), or more than half a frame distance outside its recording.
@@ -154,7 +198,7 @@ class FrameMap:
             nxt = f >= 1
             frame0[:, i_cam] = np.where(ok, i0 + nxt, -1)
             frac[:, i_cam] = np.where(ok & ~nxt, f, 0)
-        return FrameMap(time_base, frame0, frac, interpolate=interpolate)
+        return FrameMap(time_base, frame0, frac, interpolate, unit)
 
     def cam_frames(self, fridxs=None):
         """Per camera, all camera frames that are needed for the given fridxs (default: all)."""

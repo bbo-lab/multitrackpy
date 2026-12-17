@@ -2053,7 +2053,7 @@ def test_dragging_a_dock_out():
 
 
 def test_time_field():
-    """The field shows and takes times; camera 1 started late here, so they begin below zero."""
+    """The field shows and takes times; cameras 2 to 4 started early here, so they begin below zero."""
     if not HAVE_GUI:
         return
     from dataclasses import replace
@@ -2064,7 +2064,7 @@ def test_time_field():
     with tempfile.TemporaryDirectory() as tmp:
         main, _, _ = write_result(tmp, n_frames=30, objects=False)
         result = TrackingResult.load(main)
-        replace(result, times=None, meta={**result.meta, 'frame_offsets': [5, 0, 0, 0]}).save(main)
+        replace(result, times=result.fridx - 5.0, meta={**result.meta, 'frame_offsets': [0, -5, -5, -5]}).save(main)
         window = MainWindow()
         window.show()
         assert window.open(main)

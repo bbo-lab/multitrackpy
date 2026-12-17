@@ -25,7 +25,13 @@ def main():
     parser.add_argument('--frame_offsets', type=int, nargs='+', default=None,
                         help="Per camera: number of frames that the camera started late (negative: early)")
     parser.add_argument('--time_files', nargs='+', default=None,
-                        help="Per camera: file with the time of each video frame (.npy or text)")
+                        help="Per camera: file with the time of each video frame (.npy, text, or a table with a column "
+                             "that is named after its unit, like t_us)")
+    parser.add_argument('--time_unit', choices=('us', 'ms', 's'), default=None,
+                        help="Unit of the numbers in files with times that do not name it")
+    parser.add_argument('--time_offsets_us', type=int, nargs='+', default=None,
+                        help="Per camera: microseconds that are added to the times of its file, if the files do not "
+                             "share their zero")
     parser.add_argument('--time_base', default=None,
                         help="File with the times that define the frame index (default: times of the first camera)")
     parser.add_argument('--no_interpolation', action='store_true',
@@ -40,6 +46,8 @@ def main():
                         help="Position of the first video pixel on the full sensor that the calibration refers to; "
                              "one X Y pair for all cameras, or one pair per camera. Default: read from the video "
                              "metadata (ccv header) via svidreader")
+    parser.add_argument('--animal', default=None,
+                        help="Name of the animal that carries the LEDs, if there are several: it is written into the files")
     parser.add_argument('--n_cpu', type=int, default=4)
     parser.add_argument('--verbose', action='store_true')
     parser.add_argument('--progress', action='store_true',
@@ -57,6 +65,7 @@ def main():
                  time_files=args.time_files, time_base_file=args.time_base, interpolate=not args.no_interpolation,
                  frames=args.frames, n_cpu=args.n_cpu, model_frames=args.model_frames,
                  sensor_offsets=args.sensor_offsets, detections_dir=args.detections_dir, method=args.method,
+                 time_unit=args.time_unit, time_offsets_us=args.time_offsets_us, animal=args.animal,
                  progress='bar' if args.progress else True, **{name: group.given(args) for name, group in groups.items()})
 
 

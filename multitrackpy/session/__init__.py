@@ -20,6 +20,7 @@ from multitrackpy.session.history import CORRECTED, RETRACKED, History
 from multitrackpy.session.marking import Marking
 from multitrackpy.session.retracking import Retracking
 from multitrackpy.sources import Sources
+from multitrackpy.timing import US
 
 __all__ = ['CORRECTED', 'RETRACKED', 'Session']
 
@@ -55,7 +56,8 @@ class Session:
         self.rig, self.videos, self.video_found = s.rig, s.videos, s.video_found
         self.detections, self.framemap = s.detections, s.framemap
         self.missing, self.notes = s.missing, s.notes
-        known = self.framemap.times[np.isfinite(self.framemap.times)]
+        self._shown_times = self.framemap.times / (1e6 if self.framemap.time_unit == US else 1)  # in s
+        known = self._shown_times[np.isfinite(self._shown_times)]
         self._time_decimals = 0 if len(known) < 2 or np.all(known == np.rint(known)) else int(
             np.clip(np.ceil(-np.log10(np.median(np.diff(known)))) + 1, 0, 9))
         self.image_sizes = None  # (n_cams, 2) width, height: known once the videos were opened (set_image_size)
@@ -80,8 +82,9 @@ class Session:
         return self.result.index(fridx)
 
     def time(self, fridx):
-        """The time of a frame index (see timing.py), NaN if it is not known."""
-        return float(self.framemap.times[fridx]) if 0 <= fridx < self.framemap.n_frames else np.nan
+        """The time of a frame index (see timing.py) as it is shown: in seconds, or counted in frames if there are no files
+        with frame times. NaN if it is not known."""
+        return float(self._shown_times[fridx]) if 0 <= fridx < self.framemap.n_frames else np.nan
 
     def time_text(self, fridx):
         """The time of a frame index with as many digits as needed to tell it from others."""
@@ -89,8 +92,8 @@ class Session:
         return f"{time:.{self._time_decimals}f}" if np.isfinite(time) else '?'
 
     def fridx_at(self, time):
-        """The frame index that is closest to a time."""
-        distance = np.abs(self.framemap.times - time)
+        """The frame index that is closest to a time, given as it is shown."""
+        distance = np.abs(self._shown_times - time)
         return int(np.nanargmin(distance)) if np.any(np.isfinite(distance)) else 0
 
     def camera_frame(self, fridx, i_cam):

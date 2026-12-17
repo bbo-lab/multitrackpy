@@ -60,7 +60,7 @@ def option_groups():
 def run(calibration, videos, out, model=None, frame_offsets=None, time_files=None, time_base_file=None,
         interpolate=True, frames=None, n_cpu=1, detection_opts=None, pose_opts=None, tracking_opts=None,
         model_opts=None, model_frames=3000, output_opts=None, sensor_offsets=None, detections_dir=None,
-        method='new', progress=True, **method_opts):
+        method='new', progress=True, time_unit=None, time_offsets_us=None, animal=None, **method_opts):
     """Tracks an LED head stage in synchronized (or timed) multi camera videos.
 
     calibration: calibcam calibration file (yml).
@@ -69,9 +69,12 @@ def run(calibration, videos, out, model=None, frame_offsets=None, time_files=Non
         <out>_object_leds.yml, and the poses as <out>_transformation_tracking_leds_to_camera_system.yml with its
         tables (.csv and _candidates.csv, tab separated; see results.TrackingResult.save).
     model: object model file. If None, the model is built automatically.
-    frame_offsets: per camera, number of frames that the camera started late.
-    time_files: per camera, a file with the time of each video frame (instead of frame_offsets).
-    time_base_file: times that define fridx if time_files are given (default: times of the first camera).
+    frame_offsets: per camera, number of frames that the camera started late, for synchronized cameras.
+    time_files: per camera, a file with the time of each video frame (instead of frame_offsets), see timing.load_times.
+    time_unit: of the numbers in files with times that do not name it: 'us', 'ms', 's', ... (bbo.units).
+    time_offsets_us: per camera, microseconds that are added to the times of its file, if the files do not share their
+        zero.
+    time_base_file: times that define fridx if time_files are given (default: times of the first camera, with its offset).
     interpolate: interpolate LED coordinates between camera frames if time_files are given.
     frames: (start, stop) range of fridx to track, 0-based, stop exclusive (default: everything).
     model_frames: number of frames, spread over the whole recording, that an automatic model is built from.
@@ -83,6 +86,7 @@ def run(calibration, videos, out, model=None, frame_offsets=None, time_files=Non
     method: 'new', or 'legacy' for the tracking as it was done with the MATLAB tool multitrack (see
         methods/legacy.py). The legacy method works on the images, so it reads every frame again and does not use
         detections (apart from building an automatic model).
+    animal: name of the animal that carries the LEDs, if there are several. It is written into the files that belong to it.
     method_opts: options of single methods, e.g. legacy_opts (see methods.legacy.get_default_legacy_opts()).
     progress: False - no output; True - messages and plain frame counters; 'bar' - tqdm progress bars for the
         detection and for the poses.
@@ -92,6 +96,7 @@ def run(calibration, videos, out, model=None, frame_offsets=None, time_files=Non
     unknown = [name for name in method_opts if name not in option_groups()]
     if unknown:
         raise TypeError(f"run() got unknown arguments: {', '.join(unknown)}")
+    naming.animal_entry(animal)  # checks the name
     _warn_if_too_few_cores(n_cpu)
     method = methods.get(method)
     calibration = decode_path(calibration)
@@ -105,7 +110,11 @@ def run(calibration, videos, out, model=None, frame_offsets=None, time_files=Non
     rig = CameraRig.load(calibration, sensor_offsets)
     if rig.n_cams != len(videos):
         raise ValueError(f"Calibration has {rig.n_cams} cameras, but {len(videos)} videos were given")
-    framemap = make_framemap(n_frames, frame_offsets, time_files, time_base_file, interpolate)
+    framemap = make_framemap(n_frames, frame_offsets, time_files, time_base_file, interpolate, time_unit=time_unit,
+                             time_offsets_us=time_offsets_us)
+    if framemap.time_unit is None:
+        raise ValueError("The files with frame times do not name their unit: give it (time_unit, --time_unit), or name "
+                         "the column with the times after it, like t_us")
     recording = methods.Recording(videos, n_frames, rig, framemap, cache_dir=files.detections_dir, name=files.name)
     fridxs = _frame_range(frames, framemap.n_frames)
 
@@ -133,7 +142,7 @@ def run(calibration, videos, out, model=None, frame_offsets=None, time_files=Non
     else:
         model_source = decode_path(model)
         model_obj = ObjectModel.load(model_source)
-    model_obj.unit = model_obj.unit or rig.unit
+    model_obj.unit, model_obj.animal = model_obj.unit or rig.unit, animal
     corrected = _carry_corrections(files.poses, files.poses, model_obj)
     video_deps = {f'video{i}': v for i, v in enumerate(videos)}
     time_deps = {f'time{i}': decode_path(f) for i, f in enumerate(time_files or [])}
@@ -163,6 +172,8 @@ def run(calibration, videos, out, model=None, frame_offsets=None, time_files=Non
         'frame_offsets': None if frame_offsets is None else [int(v) for v in frame_offsets],
         'time_files': None if time_files is None else [encode_path(decode_path(f), here) for f in time_files],
         'time_base_file': None if time_base_file is None else encode_path(decode_path(time_base_file), here),
+        'time_unit': time_unit,
+        'time_offsets_us': None if time_offsets_us is None else [int(v) for v in time_offsets_us],
         'interpolate': bool(framemap.interpolate),
         'sensor_offsets': sensor_offsets.tolist(),
         'sensor_offsets_source': offset_source,
@@ -212,7 +223,7 @@ def replace_model(poses, model, out=None, use_old_poses=True, detections=None, c
     old_folder, here = poses.parent, files.poses.parent
     made_from = Sources(old, poses, calibration=calibration, detections=detections, strict=True)
     calibration, rig = made_from.calibration, made_from.rig
-    model_obj.unit = model_obj.unit or rig.unit
+    model_obj.unit, model_obj.animal = model_obj.unit or rig.unit, old.model.animal
     for key in ('videos', 'time_files'):
         if meta.get(key):
             meta[key] = [move_path(v, old_folder, here) for v in meta[key]]
