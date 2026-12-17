@@ -119,8 +119,8 @@ class VideoView(View):
         self._average = None  # what is written into the image while an average is shown instead of single frames
         self.frame_label = QtWidgets.QLabel('')
         self.frame_label.setContentsMargins(4, 0, 0, 0)
-        self.frame_label.setToolTip("Frame of this video that belongs to the current frame index")
-        fix_size(self.frame_label, "no frame")
+        self.frame_label.setToolTip("Frame of this video (0-based) that is closest to the current time")
+        fix_size(self.frame_label, "frame 0000000")
         layout = QtWidgets.QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(0)
@@ -142,7 +142,7 @@ class VideoView(View):
         """Shows the overlays of a frame index at once; its image follows through set_image()."""
         self.fridx = fridx
         self.frame = self.session.camera_frame(fridx, self.i_cam)
-        self.frame_label.setText(str(self.frame) if self.frame >= 0 else "no frame")
+        self.frame_label.setText(f"frame {self.frame}" if self.frame >= 0 else "no frame")
         self.update_overlays()
 
     def set_image(self, frame, image):

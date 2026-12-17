@@ -159,7 +159,7 @@ class CorrectionPanel(Panel):
         self.around.setEnabled(free and correcting.source is not None and bool(np.isfinite(session.result.t[i, 0])))
         self.info.setText(message or (
             "tracking around the correction..." if self.busy() else
-            f"frame {fridx}: " + (correcting.correction_text(fridx) if tracked else "not tracked")))
+            f"time {session.time_text(fridx)}: " + (correcting.correction_text(fridx) if tracked else "not tracked")))
 
     def _do(self, fun, *args):
         """Runs a change of the session, and says so if it is not possible. Returns whether it was."""
@@ -246,7 +246,7 @@ class CorrectionPanel(Panel):
         self.work.busy = None
         if job.error is None:
             self.correcting.set_poses(job.fridx, job.changes)
-        self.refresh(job.error or f"{len(job.changes)} frames around frame {job.fridx} changed"
+        self.refresh(job.error or f"{len(job.changes)} frames around time {self.session.time_text(job.fridx)} changed"
                                   + (" (undo takes them back)" if job.changes else ": the poses agree already"))
         self.work.session_changed(by=self)
 

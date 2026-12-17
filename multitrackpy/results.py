@@ -10,7 +10,7 @@ import numpy as np
 
 from multitrackpy import geometry, naming, options, provenance, textio
 from multitrackpy.objectmodel import ObjectModel
-from multitrackpy.timing import find_frames
+from multitrackpy.timing import elapsed_frames, find_frames
 
 TRANSFORMATION_FORMAT = 'behaviortracking-transformation'  # shared with transformations.py, and not only for multitrackpy
 TRANSFORMATION_FORMATS = (TRANSFORMATION_FORMAT, 'multitrackpy-transformation')  # that are read: the second one is its former name
@@ -81,8 +81,9 @@ def column_descriptions(names):
     """What the columns of these names in the tables are: name -> description. For those that hold codes, a dict with the
     description and what the values or bits mean."""
     known = {
-        'fridx': 'frame index, 0-based',
-        'time': 'frame time',
+        'fridx': 'frame index: position in the time base, 0-based',
+        'time': 'time of the frame, from the time base. Without files with frame times: frame number of the first camera, '
+                'negative before its first frame',
         'status': {'description': 'whether there is a pose, and how it was found', 'values': dict(STATUS_NAMES)},
         'flags': {'description': 'what is special about the frame, sum of the bits',
                   'bits': {FLAG_AMBIGUOUS: 'ambiguous', FLAG_JUMP: 'jump'}},
@@ -103,7 +104,7 @@ def get_default_output_opts():
     return {
         'decimals_position': 4,  # Decimal digits of x, y, z (calibration units; 4: 1 um for a calibration in cm)
         'decimals_rotation': 5,  # Decimal digits of the quaternion (5: < 1 um at 5 cm from the origin)
-        'decimals_time': 6,  # Decimal digits of the frame times
+        'decimals_time': 6,  # Decimal digits of the frame times (none if all of them are whole numbers)
         'match': False,  # Write which LED was found in which camera (larger files; can be recomputed)
     }
 
@@ -154,11 +155,16 @@ class TrackingResult:
     match: np.ndarray
     n_cams: np.ndarray  # (n,) number of cameras with a usable frame
     model: ObjectModel
-    times: np.ndarray = None  # (n,) time of each frame, if frame times were given
+    times: np.ndarray = None  # (n,) time of each frame (see timing.py). None: cameras without files with frame times
     candidates: PoseCandidates = None  # Alternative poses of ambiguous frames
     meta: dict = field(default_factory=dict)
     output_opts: dict = None  # Options the file was written with (if loaded); defaults of save()
     header: dict = None  # Comment header of the files: version and the files the result was made from (provenance.py)
+
+    def __post_init__(self):
+        if self.times is None:  # also results of versions that did not write generated times
+            self.times = np.asarray(self.fridx) - float((self.meta.get('frame_offsets') or [0])[0])
+        self.elapsed = elapsed_frames(self.times, self.fridx)  # (n,) when the frames are, counted in frames
 
     def index(self, fridx):
         """Position of a frame in the result, None if the result does not have it."""
@@ -225,9 +231,9 @@ class TrackingResult:
             return ([(name, fmt_float(t[:, k], dp)) for k, name in enumerate(POSITION_COLUMNS)] +
                     [(name, fmt_float(quat[:, k], dr)) for k, name in enumerate(ROTATION_COLUMNS)])
 
-        columns = [('fridx', fmt_int(self.fridx))]
-        if self.times is not None:
-            columns.append(('time', fmt_float(self.times, o['decimals_time'])))
+        whole = np.all(self.times == np.rint(self.times))
+        columns = [('fridx', fmt_int(self.fridx)),
+                   ('time', fmt_int(self.times) if whole else fmt_float(self.times, o['decimals_time']))]
         columns += [('status', fmt_int(self.status)), ('flags', fmt_int(self.flags)),
                     ('n_cams', fmt_int(self.n_cams))]
         columns += pose_columns(self.R, self.t)

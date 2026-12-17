@@ -216,6 +216,37 @@ def test_frame_times_with_gap_and_late_start():
     assert list(fm.cam_frames([6])[2]) == [0, 1]  # interpolation needs both neighbors
 
 
+def test_generated_times():
+    """Without files, times are frame numbers of the first camera, and the time base covers all cameras."""
+    for offsets, times, first in ((None, range(0, 10), [0, 0]), ([0, 3], range(0, 13), [0, -1]),
+                                  ([3, 0], range(-3, 10), [-1, 0]), ([0, -3], range(-3, 10), [-1, 0]),
+                                  ([2, 5], range(-2, 13), [-1, -1])):
+        fm = timing.make_framemap([10, 10], offsets)
+        assert np.array_equal(fm.times, times) and list(fm.frame0[0]) == first and not fm.frac.any(), offsets
+        for cam in range(2):  # each frame once, at its time
+            at = np.flatnonzero(fm.frame0[:, cam] >= 0)
+            late = 0 if offsets is None else offsets[cam] - offsets[0]
+            assert list(fm.frame0[at, cam]) == list(range(10)) and np.array_equal(fm.times[at], np.arange(10) + late)
+    # Results of before began with the first camera
+    assert timing.make_framemap([10, 10], [0, -3], start=0).frame0[0].tolist() == [0, 3]
+
+
+def test_gaps_of_all_cameras_count():
+    base = np.r_[np.arange(10), np.arange(10) + 500] * 0.005 + 1e-4 * np.random.default_rng(0).random(20)
+    assert list(timing.elapsed_frames(base)) == list(range(10)) + list(range(500, 510))
+    few = timing.elapsed_frames(base[[0, 2, 12]], [0, 2, 12])  # from so few, the usual distance is less exact
+    assert list(few[:2]) == [0, 2] and abs(few[2] - 502) < 15
+    assert list(timing.elapsed_frames([np.nan] * 3, [4, 5, 9])) == [4, 5, 9]
+    # A frame after the gap is not decided by those before it
+    rig, R, t, det = setup(seed=4, p_miss=0.0, n_clutter=0)
+    times = np.arange(N_FRAMES) * 0.005
+    times[20:] += 10
+    fm = timing.FrameMap.from_times([times] * 4)
+    result = track(det, rig, objectmodel.ObjectModel(MODEL), fm, np.arange(40))
+    assert result.elapsed[19] == 19 and result.elapsed[20] == 2020
+    assert not np.any(result.flags & results.FLAG_JUMP)
+
+
 def test_ambiguous_frames_are_decided_by_neighbors():
     rng = np.random.default_rng(6)
     R, t = make_poses(4000, rng)  # slow motion between consecutive frames
@@ -303,7 +334,7 @@ def test_result_file_roundtrip(tmp_path=None):
 
     lines = [line for line in text.split('\n') if not line.startswith('#')]  # without the comment header
     header = lines[0].split('\t')
-    assert header[:5] == ['fridx', 'status', 'flags', 'n_cams', 'x'] and 'match' not in header
+    assert header[:6] == ['fridx', 'time', 'status', 'flags', 'n_cams', 'x'] and 'match' not in header
     assert lines[1].split('\t')[0] == '0' and len(lines) == 52 and lines[-1] == ''
     row = dict(zip(header, lines[1].split('\t')))
     assert len(row['x'].split('.')[1]) == 4 and len(row['rx'].split('.')[1]) == 5  # default decimal digits

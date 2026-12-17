@@ -55,6 +55,9 @@ class Session:
         self.rig, self.videos, self.video_found = s.rig, s.videos, s.video_found
         self.detections, self.framemap = s.detections, s.framemap
         self.missing, self.notes = s.missing, s.notes
+        known = self.framemap.times[np.isfinite(self.framemap.times)]
+        self._time_decimals = 0 if len(known) < 2 or np.all(known == np.rint(known)) else int(
+            np.clip(np.ceil(-np.log10(np.median(np.diff(known)))) + 1, 0, 9))
         self.image_sizes = None  # (n_cams, 2) width, height: known once the videos were opened (set_image_size)
         self.scene = Scene(self.rig, self.result)
         self.history = History()
@@ -75,6 +78,20 @@ class Session:
     def index(self, fridx):
         """Position of a frame in the result, None if the result does not have it."""
         return self.result.index(fridx)
+
+    def time(self, fridx):
+        """The time of a frame index (see timing.py), NaN if it is not known."""
+        return float(self.framemap.times[fridx]) if 0 <= fridx < self.framemap.n_frames else np.nan
+
+    def time_text(self, fridx):
+        """The time of a frame index with as many digits as needed to tell it from others."""
+        time = self.time(fridx)
+        return f"{time:.{self._time_decimals}f}" if np.isfinite(time) else '?'
+
+    def fridx_at(self, time):
+        """The frame index that is closest to a time."""
+        distance = np.abs(self.framemap.times - time)
+        return int(np.nanargmin(distance)) if np.any(np.isfinite(distance)) else 0
 
     def camera_frame(self, fridx, i_cam):
         """The frame of the video of camera i_cam that belongs to a frame index, -1 if it has none."""
@@ -118,16 +135,14 @@ class Session:
 
     def frame_text(self, fridx):
         """Lines that describe the pose of a frame."""
-        i = self.index(fridx)
+        i, when = self.index(fridx), [f"time {self.time_text(fridx)}", f"frame index: {fridx}"]
         if i is None:
-            return [f"frame {fridx}", "not tracked"]
+            return when + ["not tracked"]
         r = self.result
         flags = [name for bit, name in ((results.FLAG_AMBIGUOUS, 'ambiguous'), (results.FLAG_JUMP, 'jump'))
                  if r.flags[i] & bit]
-        lines = [f"frame {fridx}", f"status: {results.STATUS_NAMES.get(int(r.status[i]), r.status[i])}",
-                 f"flags: {', '.join(flags) or '-'}", f"cameras: {int(r.n_cams[i])}"]
-        if r.times is not None:
-            lines.insert(1, f"time: {r.times[i]:.4f}")
+        lines = when + [f"status: {results.STATUS_NAMES.get(int(r.status[i]), r.status[i])}",
+                        f"flags: {', '.join(flags) or '-'}", f"cameras: {int(r.n_cams[i])}"]
         for name, values in r.quality.items():
             if np.isfinite(values[i]):
                 decimals = results.QUALITY_COLUMNS[name].decimals if name in results.QUALITY_COLUMNS else 3

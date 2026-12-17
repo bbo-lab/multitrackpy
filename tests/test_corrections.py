@@ -276,8 +276,13 @@ def test_frame_times_are_recorded():
     moved to."""
     import shutil
     from bbo import header as bbo_header
+    from dataclasses import fields
     from multitrackpy import provenance
+    from multitrackpy.session import Session
     from multitrackpy.sources import Sources
+
+    def vars_of(result):
+        return {f.name: getattr(result, f.name) for f in fields(result)}
 
     class FakeReader:  # the detections are there already, no frame is read
         def __init__(self, video):
@@ -336,6 +341,15 @@ def test_frame_times_are_recorded():
             run('d', frames=(0, 10))
             assert not any('time' in k for k in provenance.read_header(naming.tracking_file(tmp / 'd')))
 
+            # but the times are there. Results of versions that did not write them get the same ones
+            main = naming.tracking_file(tmp / 'e')
+            shutil.copy(tmp / 'a_detections.h5', tmp / 'e_detections.h5')
+            run('e', frame_offsets=[5, 0, 0, 0], frames=(0, 10))
+            result = results.TrackingResult.load(main)
+            assert list(result.times) == list(range(-5, 5)) and result.fridx[0] == 0
+            assert list(results.TrackingResult(**{**vars_of(result), 'times': None}).times) == list(result.times)
+            assert list(Sources(result, main).framemap.frame0[0]) == [-1, 0, 0, 0]
+
             main = naming.tracking_file(tmp / 'b')
             result = results.TrackingResult.load(main)
             expected = Sources(result, main, strict=True).framemap.frac
@@ -347,7 +361,12 @@ def test_frame_times_are_recorded():
             assert np.array_equal(Sources(result, main, strict=True).framemap.frac, expected)
             (tmp / 'base.txt').write_text(text + '\n9')
             sources = Sources(result, main)
-            assert sources.framemap is not None and sources.missing == [base_file]
+            fm = sources.framemap  # no camera frames are shown instead of wrong ones, with the times of the result
+            assert not fm.has_videos() and np.allclose(fm.times, result.times) and sources.missing == [base_file]
+            session = Session(main)
+            assert session.camera_frame(3, 0) == -1 and session.correcting.source is None
+            assert session.time_text(3) == '0.0650' and session.fridx_at(0.0661) == 3
+            assert any('Frame times not usable' in note for note in session.notes)
             base_file.write_text(text + '\n9')
             try:
                 bbo_header.check_header(main)

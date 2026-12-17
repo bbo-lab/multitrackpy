@@ -23,6 +23,8 @@ class Retracking:
                 "is not known here" if method is None else "has no detections to reuse")
         if session.detections is None:
             return "the detections were not found"
+        if not session.framemap.has_videos():
+            return "the frame times were not found"
         if CORRECTED in session.modified:
             return "there are poses that are not saved: save them first"
         for system, tr in session.scene.fixed.items():

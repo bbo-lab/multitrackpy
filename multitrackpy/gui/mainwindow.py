@@ -13,7 +13,7 @@ from multitrackpy.gui.memory import ARRANGEMENT, RANGES, Memory
 from multitrackpy.gui.player import Player
 from multitrackpy.gui.reading import Reading
 from multitrackpy.gui.videoview import VideoView
-from multitrackpy.gui.widgets import fix_size
+from multitrackpy.gui.widgets import TimeBox, fix_size
 from multitrackpy.gui.workspace import Workspace
 from multitrackpy.session import Session
 
@@ -74,10 +74,11 @@ class MainWindow(QtWidgets.QMainWindow):
     # -----------------------------------------------------------------------------------------------------------------
     # Controls and menus
     def _make_controls(self):
-        self.frame_box = QtWidgets.QSpinBox()
-        self.frame_box.setKeyboardTracking(False)
+        self.frame_box = TimeBox()
         self.frame_box.setMinimumWidth(110)
-        self.frame_box.setToolTip("Frame index (0-based)")
+        self.frame_box.setToolTip("Time, as in the files with frame times. Without such files, it is the frame number of "
+                                  "camera 1 (0-based, negative before its first frame). Each video shows its frame that is "
+                                  "closest to this time")
         self.frame_box.valueChanged.connect(self.set_frame)
         self.window_box = QtWidgets.QSpinBox()
         self.window_box.setRange(0, 10 ** 7)
@@ -176,7 +177,7 @@ class MainWindow(QtWidgets.QMainWindow):
         bar = self.addToolBar("Frame")
         bar.setObjectName("Frame")
         bar.setMovable(False)
-        bar.addWidget(QtWidgets.QLabel(" Frame "))
+        bar.addWidget(QtWidgets.QLabel(" Time "))
         bar.addWidget(self.frame_box)
         bar.addAction(self.play_action)
         bar.addWidget(self.rate_box)
@@ -423,11 +424,9 @@ class MainWindow(QtWidgets.QMainWindow):
         self.memory.add_recent(session.tracking_file)
         self._fill_recent()
 
-        first, last = session.frame_range()
-        with QtCore.QSignalBlocker(self.frame_box):
-            self.frame_box.setRange(first, last)
+        self.frame_box.set_session(session)
         tracked = np.asarray(session.result.fridx)[np.isfinite(session.result.t[:, 0])]
-        work.set_frame(int(tracked[0]) if len(tracked) else first)
+        work.set_frame(int(tracked[0]) if len(tracked) else session.frame_range()[0])
         self.statusBar().showMessage(session.result.summary())
         self.locate_action.setEnabled(bool(session.missing))
         work.show_notes()

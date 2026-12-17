@@ -23,7 +23,7 @@ def main():
                              "with fminsearch from neighboring frames). Much slower, reads all frames again")
     parser.add_argument('--model', default=None, help="Object model file (default: build it automatically)")
     parser.add_argument('--frame_offsets', type=int, nargs='+', default=None,
-                        help="Per camera: number of frames that the camera started late")
+                        help="Per camera: number of frames that the camera started late (negative: early)")
     parser.add_argument('--time_files', nargs='+', default=None,
                         help="Per camera: file with the time of each video frame (.npy or text)")
     parser.add_argument('--time_base', default=None,
@@ -32,7 +32,8 @@ def main():
                         help="With --time_files: use the closest camera frame instead of interpolating LED "
                              "coordinates between camera frames")
     parser.add_argument('--frames', type=int, nargs=2, default=None, metavar=('START', 'STOP'),
-                        help="Frame range to track (0-based, STOP exclusive, -1: to the end)")
+                        help="Range of frame indices (positions in the time base) to track (0-based, STOP exclusive, "
+                             "-1: to the end)")
     parser.add_argument('--model_frames', type=int, default=3000,
                         help="Number of frames, spread over the recording, used to build the object model")
     parser.add_argument('--sensor_offsets', type=float, nargs='+', default=None, metavar='X Y',

@@ -45,7 +45,7 @@ class Averages(QtCore.QObject):
             if not self.reading.source.average(i, frames):
                 self.work.message.emit(f"Camera {i + 1}: no frames to average", 5000)
                 continue
-            what = f"around frame {fridx}" if around else "of the recording"
+            what = f"around time {self.work.session.time_text(fridx)}" if around else "of the recording"
             self.shown[i] = {'n': len(frames), 'what': what}
             self._show(i, f"averaging {len(frames)} frames {what} ...")
         if player.playing:

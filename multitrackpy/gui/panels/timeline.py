@@ -75,11 +75,23 @@ class _Text(QtWidgets.QWidget):
         painter.end()
 
 
+class _TimeAxis(pg.AxisItem):
+    """The plots are over frame indices; the axis shows their times."""
+
+    def __init__(self, session):
+        super().__init__('bottom')
+        self.session, self.last = session, session.frame_range()[1]
+
+    def tickStrings(self, values, scale, spacing):
+        return [self.session.time_text(round(v)) if abs(v - round(v)) < 1e-6 and 0 <= round(v) <= self.last else ''
+                for v in values]
+
+
 class _Plot(pg.PlotWidget):
-    """A plot over the frames, with the cursor. The frame axis of the strip below belongs to all of them."""
+    """A plot over the frames, with the cursor. The time axis of the strip below belongs to all of them."""
 
     def __init__(self, timeline):
-        super().__init__()
+        super().__init__(axisItems={'bottom': _TimeAxis(timeline.session)})
         self.setMenuEnabled(False)
         self.setMouseEnabled(x=True, y=False)
         self.hideButtons()

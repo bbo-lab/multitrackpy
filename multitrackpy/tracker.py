@@ -84,11 +84,11 @@ class _ChunkSolver:
         if init is not None:
             pos, has_init = init.lookup(fridxs)
 
-        prior, prior_fridx = None, None
-        for i, fridx in enumerate(fridxs):
+        prior, prior_frame = None, None
+        for i, (fridx, frame) in enumerate(zip(fridxs, self.source.framemap.elapsed[fridxs])):
             obs = self.source.observations(fridx)
             out.n_cams[i] = np.count_nonzero(obs.cam_valid)
-            if prior is not None and fridx - prior_fridx > o['prior_max_gap']:
+            if prior is not None and frame - prior_frame > o['prior_max_gap']:
                 prior = None
             res = None
             if init is not None and has_init[i]:
@@ -109,7 +109,7 @@ class _ChunkSolver:
                 for key in STANDARD_QUALITY:
                     out.quality[key][i, k] = getattr(cand, key)
             if res.best is not None and not res.ambiguous:
-                prior, prior_fridx = (res.best.R, res.best.t), fridx
+                prior, prior_frame = (res.best.R, res.best.t), frame
         return out
 
 
@@ -139,8 +139,10 @@ def solve_frames(source, model_points, fridxs, pose_opts=None, tracking_opts=Non
 # ---------------------------------------------------------------------------------------------------------------------
 # Decisions over time
 # ---------------------------------------------------------------------------------------------------------------------
-def resolve_ambiguities(solutions, fridxs, model_points, tracking_opts=None):
+def resolve_ambiguities(solutions, elapsed, model_points, tracking_opts=None):
     """Chooses one candidate per frame. Returns (selected candidate index (-1: none), status, flags).
+
+    elapsed (n,): when the frames are, counted in frames (timing.elapsed_frames).
 
     Unambiguous frames take their best candidate. Ambiguous frames take the candidate that continues the closest
     decided frame, if one candidate clearly does so and the others do not. Decided ambiguous frames then serve as
@@ -148,7 +150,7 @@ def resolve_ambiguities(solutions, fridxs, model_points, tracking_opts=None):
     """
     o = _tracking_opts(tracking_opts)
     s = solutions
-    n = len(fridxs)
+    n = len(elapsed)
     has_pose = s.n_cand > 0
     ambiguous = s.ambiguous & has_pose
     selected = np.where(has_pose & ~ambiguous, 0, -1)
@@ -170,7 +172,7 @@ def resolve_ambiguities(solutions, fridxs, model_points, tracking_opts=None):
                 continue
             if not ambiguous[i] or anchor is None:
                 continue
-            gap = int(fridxs[i] - fridxs[anchor])
+            gap = int(elapsed[i] - elapsed[anchor])
             if abs(gap) > o['neighbor_max_gap']:
                 continue
             dist = np.array([distance(i, k, anchor, selected[anchor]) for k in range(s.n_cand[i])])
@@ -183,14 +185,14 @@ def resolve_ambiguities(solutions, fridxs, model_points, tracking_opts=None):
 
     idx, sel = np.arange(n), np.maximum(selected, 0)
     decided = np.flatnonzero(selected >= 0)
-    flags[decided[find_jumps(fridxs, s.R[idx, sel], s.t[idx, sel], model_points, decided, o)]] |= FLAG_JUMP
+    flags[decided[find_jumps(elapsed, s.R[idx, sel], s.t[idx, sel], model_points, decided, o)]] |= FLAG_JUMP
     return selected, status, flags
 
 
-def find_jumps(fridxs, R, t, model_points, decided, tracking_opts=None, only=None):
+def find_jumps(elapsed, R, t, model_points, decided, tracking_opts=None, only=None):
     """Poses that fit to neither neighbor: far from both the previous and the next pose.
 
-    R, t: one pose per frame of fridxs. decided: increasing positions of the frames that have a pose. only: look at
+    elapsed: as in resolve_ambiguities(). R, t: one pose per frame. decided: increasing positions of the frames that have a pose. only: look at
     these elements of decided (default: all). Returns a bool per element of decided."""
     o = _tracking_opts(tracking_opts)
     jumps = np.zeros(len(decided), dtype=bool)
@@ -199,7 +201,7 @@ def find_jumps(fridxs, R, t, model_points, decided, tracking_opts=None, only=Non
         for jj in (j - 1, j + 1):
             if 0 <= jj < len(decided):
                 i2 = decided[jj]
-                gap = abs(int(fridxs[i2] - fridxs[i]))
+                gap = abs(int(elapsed[i2] - elapsed[i]))
                 if gap <= o['prior_max_gap']:
                     far.append(max_displacement(model_points, R[i], t[i], R[i2], t[i2]) >
                                o['max_step_base'] + o['max_step'] * gap)
@@ -221,7 +223,7 @@ def track(source, model, fridxs=None, pose_opts=None, tracking_opts=None, n_cpu=
         fridxs = np.arange(framemap.n_frames)
     fridxs = np.asarray(fridxs, dtype=np.int64)
     sol = solve_frames(source, model.space_coords, fridxs, pose_opts, tracking_opts, n_cpu, progress, init)
-    selected, status, flags = resolve_ambiguities(sol, fridxs, model.space_coords, tracking_opts)
+    selected, status, flags = resolve_ambiguities(sol, framemap.elapsed[fridxs], model.space_coords, tracking_opts)
 
     n = len(fridxs)
     idx, sel = np.arange(n), np.maximum(selected, 0)
@@ -242,7 +244,7 @@ def track(source, model, fridxs=None, pose_opts=None, tracking_opts=None, n_cpu=
         full_meta.update(meta)
     return TrackingResult(fridx=fridxs, R=R, t=t, status=status, flags=flags, quality=quality, match=match,
                           n_cams=sol.n_cams, model=model,
-                          times=None if framemap.times is None else framemap.times[fridxs],
+                          times=framemap.times[fridxs],
                           candidates=candidates, meta=full_meta)
 
 

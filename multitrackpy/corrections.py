@@ -276,7 +276,7 @@ def update_jumps(result, positions):
         return
     j = np.searchsorted(decided, positions)
     near = np.unique(np.clip(np.concatenate([j + k for k in (-2, -1, 0, 1, 2)]), 0, len(decided) - 1))
-    jumps = tracker.find_jumps(result.fridx, result.R, result.t, result.model.space_coords, decided,
+    jumps = tracker.find_jumps(result.elapsed, result.R, result.t, result.model.space_coords, decided,
                                tracking_opts(result), only=near)
     frames = decided[near]
     result.flags[frames] &= 0xFF & ~results.FLAG_JUMP
@@ -369,8 +369,8 @@ def track_again(result, fridx, solver, source):
     cand, status = None, results.STATUS_FAILED
     others = np.flatnonzero(ok)
     if len(others):
-        nearest = others[np.argmin(np.abs(result.fridx[others] - fridx))]
-        gap = abs(int(result.fridx[nearest] - fridx))
+        nearest = others[np.argmin(np.abs(result.elapsed[others] - result.elapsed[i]))]
+        gap = abs(int(result.elapsed[nearest] - result.elapsed[i]))
         if gap <= o['neighbor_max_gap']:
             cand = _continue(solver, obs, result.R[nearest], result.t[nearest], gap, o)
     found = solver.solve(obs)
@@ -398,10 +398,10 @@ def track_around(result, fridx, solver, source, max_frames=200, keep=(), n_agree
     o, keep, changes = tracking_opts(result), set(keep) - {fridx}, {}
     same = solver.opts['same_pose_dist']
     for step in (1, -1):
-        R, t, last, agree, i = result.R[start], result.t[start], fridx, 0, start + step
+        R, t, last, agree, i = result.R[start], result.t[start], start, 0, start + step
         while 0 <= i < len(result.fridx) and not cancelled():
             now = int(result.fridx[i])
-            gap = abs(now - last)
+            gap = abs(int(result.elapsed[i] - result.elapsed[last]))
             if abs(now - fridx) > max_frames or now in keep or gap > o['neighbor_max_gap']:
                 break
             cand = _continue(solver, source.observations(now), R, t, gap, o)
@@ -413,7 +413,7 @@ def track_around(result, fridx, solver, source, max_frames=200, keep=(), n_agree
                 else:
                     agree = 0
                     changes[i] = cand
-                R, t, last = cand.R, cand.t, now
+                R, t, last = cand.R, cand.t, i
             i += step
     return changes
 

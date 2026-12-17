@@ -89,8 +89,9 @@ def test_session_opens_a_result():
         leds = rig.project_pixels(MODEL @ result.R[17].T + result.t[17])[2]
         assert blobs.shape[1] == 2 and np.linalg.norm(blobs[:, None] - leds[None], axis=2).min(axis=0).max() < 8
         text = session.frame_text(17)
-        assert text[0] == 'frame 17' and 'status: ok' in text and any(line.startswith('rms') for line in text)
-        assert session.frame_text(7)[1] == 'status: failed' and session.frame_text(300)[1] == 'not tracked'
+        assert text[:2] == ['time 17', 'frame index: 17'] and 'status: ok' in text
+        assert any(line.startswith('rms') for line in text)
+        assert session.frame_text(7)[2] == 'status: failed' and session.frame_text(300)[2] == 'not tracked'
         assert session.problem_frames().tolist() == [7] and session.index(300) is None
         try:
             Session(Path(tmp) / 'other_object_x.yml')
@@ -308,7 +309,8 @@ def test_main_window(screenshots=None):
         window.set_frame(40)
         app.processEvents()
         view = window.video_views[1]
-        assert view.fridx == 40 and view.frame == 40 and 'frame 40' in window.work.panels['frame'].text.text()
+        assert view.fridx == 40 and view.frame == 40 and view.frame_label.text() == 'frame 40'
+        assert 'time 40' in window.work.panels['frame'].text.text() and window.frame_box.text() == '40'
         assert len(view.blob_item.getData()[0]) == len(window.session.blobs(40, 1))
         n_default = len(view.overlay.items())
         assert n_default > 0  # LEDs and the marked objects are projected
@@ -1781,7 +1783,7 @@ def test_playing_and_rectangles_in_the_window(screenshots=None):
             assert views[1].image[0, 0] == views[4].image[0, 0] == 41 and views[1].message.toPlainText() == ''
             window.reading.averages.start(0, 11, around=True, every=True)
             wait(600)
-            assert all(np.isclose(view.image[0, 0], 41) and 'around frame 41' in view.message.toPlainText() for view in views)
+            assert all(np.isclose(view.image[0, 0], 41) and 'around time 41' in view.message.toPlainText() for view in views)
             window.reading.averages.start(0, 5000)  # takes long: ended before it is there
             wait(100)
             window.reading.averages.end(0, every=True)
@@ -2048,6 +2050,43 @@ def test_dragging_a_dock_out():
         region.close_all()
         region.close()
         app.processEvents()
+
+
+def test_time_field():
+    """The field shows and takes times; camera 1 started late here, so they begin below zero."""
+    if not HAVE_GUI:
+        return
+    from dataclasses import replace
+    from PySide6 import QtCore, QtTest, QtWidgets
+    from multitrackpy.gui.mainwindow import MainWindow
+    from multitrackpy.results import TrackingResult
+    app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+    with tempfile.TemporaryDirectory() as tmp:
+        main, _, _ = write_result(tmp, n_frames=30, objects=False)
+        result = TrackingResult.load(main)
+        replace(result, times=None, meta={**result.meta, 'frame_offsets': [5, 0, 0, 0]}).save(main)
+        window = MainWindow()
+        window.show()
+        assert window.open(main)
+        app.processEvents()
+        box, views = window.frame_box, window.video_views
+        window.set_frame(2)
+        assert box.text() == '-3' and [v.frame_label.text() for v in views] == ['no frame'] + ['frame 2'] * 3
+
+        def type_in(text):
+            box.setFocus()
+            box.selectAll()
+            QtTest.QTest.keyClicks(box, text)
+            QtTest.QTest.keyClick(box, QtCore.Qt.Key_Return)
+            return window.work.fridx, box.text(), [v.frame for v in views]
+
+        assert type_in('12.3') == (17, '12', [12, 17, 17, 17])  # the closest one
+        assert type_in('-4') == (1, '-4', [-1, 1, 1, 1])
+        window.step(10)
+        assert box.text() == '6'
+        axis = window.work.panels['timeline'].strip_plot.getAxis('bottom')
+        assert axis.tickStrings([0, 5, 7.5, 10 ** 6], 1, 5) == ['-5', '0', '', '']
+        window.close()
 
 
 def test_a_result_that_is_not_there():

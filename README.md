@@ -25,12 +25,15 @@ python -m multitrackpy CALIBRATION VIDEO [VIDEO ...] --out PREFIX [--n_cpu N]
 Optional:
 
  * `--model FILE`: object model (LED positions on the head stage). Without it, the model is built automatically.
- * `--frame_offsets N [N ...]`: per camera, the number of frames that the camera started late.
+ * `--frame_offsets N [N ...]`: per camera, the number of frames that the camera started late (negative: early), for
+   cameras that take their frames simultaneously.
  * `--time_files FILE [FILE ...]`: per camera, a file with the time of each video frame (`.npy` or text), for
    cameras that have gaps or are not synchronized. LED coordinates are interpolated between camera frames to the
    requested times (switch off with `--no_interpolation`). `--time_base FILE` sets the times that frames are
-   computed for (default: the times of the first camera).
- * `--frames START STOP`: only track this range (0-based, STOP exclusive).
+   computed for, the time base (default: the times of the first camera). Without time files, the time is the frame
+   number of the first camera, and the time base covers all cameras: times are negative before its first frame.
+ * `--frames START STOP`: only track this range of frame indices, i.e. positions in the time base (0-based, STOP
+   exclusive).
 
  * `--sensor_offsets X Y [X Y ...]`: crop offset of the videos on the sensor, if the videos do not store it (see
    below).
@@ -68,8 +71,8 @@ every frame the transformation from there into `camera_system`, the coordinate s
 
 | column | |
 |---|---|
-| `fridx` | frame index, **0-based** |
-| `time` | frame time (only with `--time_files`) |
+| `fridx` | frame index: position in the time base, **0-based** |
+| `time` | time of the frame, from the time base; without `--time_files` the frame number of the first camera |
 | `status` | 0 `failed`, 1 `ok`, 2 `resolved`: ambiguous, decided by its neighbors, 3 `ambiguous`: undecided, 4 `manual`: set by hand |
 | `flags` | sum of 1 `ambiguous`: frame was ambiguous, and 2 `jump`: pose jumps relative to both neighboring frames |
 | `n_cams` | cameras with a usable frame |
@@ -118,6 +121,11 @@ hidden are not read. Views can be dragged to another place or out of the window,
 views" arranges those inside the window in a grid, "Redock and tile all views" also brings the others back. The program
 starts with the standard arrangement, unless "Views > Remember window arrangement" is checked. The scene list on the left says what is shown in the 3d views and projected into the videos: objects (the LEDs, marked objects),
 their trajectories, coordinate systems and the cameras.
+
+The field "Time" shows the time of the current frame, as in the column `time` of the table. A time that is typed there
+becomes the closest one in the time base. Each video shows its frame that is closest to this time, with the number of that
+frame above it, or is black ("no frame") if it has none there. If the files with frame times are not found, all videos
+are black, since it is not known which of their frames belong to the poses.
 
 The timeline shows the status of all frames, and above it what is chosen with "Show": quality measures, and pitch, roll
 and yaw of `anat` (of `tracking_leds` as long as there is no anatomy) in the base coordinate system of the 3d view
@@ -440,7 +448,7 @@ Each step is a module with one job, and the steps only meet in `pipeline.py`:
 |---|---|---|
 | `detection.py` | video frames → blobs per camera frame; the detections file | videos |
 | `cameras.py` | calibration: pixels ↔ viewing rays, projection | calibcamlib |
-| `timing.py` | which camera frames belong to a frame index | frame times |
+| `timing.py` | the time of each frame index, and which camera frames belong to it | frame times |
 | `observations.py` | blobs of all cameras at a frame index, undistorted | the three above |
 | `pose.py` | pose of the model in one frame from its blobs | observations of one frame |
 | `tracker.py` | poses over frames, decisions on ambiguous frames | `observations`, `pose` |

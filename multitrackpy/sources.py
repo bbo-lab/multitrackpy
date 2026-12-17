@@ -30,7 +30,7 @@ class Sources:
 
         Raises locations.FilesMissing if the calibration is not found."""
         self._meta, self._header = result.meta, result.header or {}
-        self._last = int(result.fridx.max()) + 1 if len(result.fridx) else 1
+        self._fridx, self._times = np.asarray(result.fridx), np.asarray(result.times)
         self._file, self._moves, self._strict, self._need_detections = file, list(moves), strict, need_detections
         self.missing, self.notes = [], []
         self.calibration = self._find_calibration() if calibration is None else decode_path(calibration)
@@ -114,18 +114,31 @@ class Sources:
     @cached_property
     def framemap(self):
         meta = self._meta
-        if self.detections is not None:
-            n_frames = self.detections.n_frames
-        else:  # without detections the number of frames of the videos is not known without opening them
-            n_frames = [self._last + max(0, int(o)) for o in (meta.get('frame_offsets') or [0] * self.rig.n_cams)]
+        if not meta.get('time_files'):
+            return self._generated_framemap()
         try:
-            time_files = [self._time_file(f, f'time{i}') for i, f in enumerate(meta.get('time_files') or [])] or None
+            time_files = [self._time_file(f, f'time{i}') for i, f in enumerate(meta['time_files'])]
             base = self._time_file(meta['time_base_file'], 'time_base') if meta.get('time_base_file') else None
-            self.missing += [f for f in (time_files or []) + ([base] if base else []) if not f.is_file()]
-            return timing.make_framemap(n_frames, meta.get('frame_offsets') if time_files is None else None,
-                                        time_files, base, meta.get('interpolate', True))
+            self.missing += [f for f in time_files + ([base] if base else []) if not f.is_file()]
+            n_frames = self.detections.n_frames if self._strict and self.detections is not None else None
+            return timing.make_framemap(n_frames, None, time_files, base, meta.get('interpolate', True))
         except (OSError, ValueError) as e:
             if self._strict:
                 raise
-            self.notes.append(f"Frame times not usable, cameras are taken as synchronized ({e})")
-            return timing.FrameMap.synchronized(n_frames)
+            self.notes.append(f"Frame times not usable: it is not known which frames of the videos belong to the poses, "
+                              f"all views are black ({e})")
+            times = np.full(int(self._fridx.max()) + 1 if len(self._fridx) else 1, np.nan)  # known for what was tracked
+            times[self._fridx] = self._times
+            return timing.FrameMap.without_videos(times, self.rig.n_cams)
+
+    def _generated_framemap(self):
+        """The FrameMap of a recording without files with frame times."""
+        offsets = [int(o) for o in self._meta.get('frame_offsets') or [0] * self.rig.n_cams]
+        # As in the result: up to version 4.0.1, they began with the first camera even if others had started earlier
+        start = int(round(self._times[0] - self._fridx[0])) if len(self._fridx) else timing.generated_start(offsets)
+        if self.detections is not None:
+            n_frames = self.detections.n_frames
+        else:  # the videos are not opened: as many as the result needs
+            stop = start + (int(self._fridx.max()) + 1 if len(self._fridx) else 1)
+            n_frames = [max(0, stop - (o - offsets[0])) for o in offsets]
+        return timing.make_framemap(n_frames, offsets, start=start)

@@ -13,7 +13,7 @@ class Correcting:
 
     corrections   frame index -> corrections.Correction; marks that do not suffice for a pose (yet) are in here, too
     solver        pose.PoseSolver with the options of the result
-    source        corrections.FrameBlobs, None without detections
+    source        corrections.FrameBlobs, None without detections or if the files with frame times are missing
     """
 
     def __init__(self, session):
@@ -25,8 +25,8 @@ class Correcting:
             session.notes.append(f"{file.name} could not be read: {e}")
         self._tracked = {}  # frame index -> its row of the result before it was corrected in this session
         self.solver = corr.solver_of(session.result, session.rig)
-        self.source = None if session.detections is None else corr.FrameBlobs(session.detections, session.rig,
-                                                                              session.framemap)
+        self.source = None if session.detections is None or not session.framemap.has_videos() else corr.FrameBlobs(
+            session.detections, session.rig, session.framemap)
 
     def all(self):
         """Everything here that belongs to the LEDs and poses of the result: (corrections, those before, solver)."""
@@ -88,7 +88,8 @@ class Correcting:
                 corr.track_again(result, fridx, self.solver, self.source)
             elif correction is None or old.action == corr.LED:
                 raise ValueError("This correction was made in an earlier session. Without it, the frame has to be "
-                                 "tracked again, which needs the detections")
+                                 "tracked again, which needs the detections (and the frame times, if there are files "
+                                 "with them)")
             else:  # LEDs are marked now in place of a chosen or rejected pose: none until the marks suffice
                 corr.set_frame(result, i, None, results.STATUS_FAILED)
                 corr.update_jumps(result, [i])
@@ -109,7 +110,8 @@ class Correcting:
         """Follows the pose of a frame into the frames around it: the changes for set_poses(). Changes nothing
         itself, so it can run in another thread while nothing else is corrected."""
         if self.source is None:
-            raise ValueError("Tracking needs the detections, which were not found")
+            raise ValueError("Tracking needs the detections, which were not found" if self.session.detections is None else
+                             "Tracking needs the frame times, which were not found")
         return corr.track_around(self.session.result, fridx, self.solver, self.source, max_frames, self.corrections,
                                  cancelled=cancelled)
 
