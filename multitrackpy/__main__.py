@@ -1,10 +1,11 @@
 import argparse
 import logging
 
-from multitrackpy import methods, pipeline
+from multitrackpy import importer, methods, pipeline
 
 
-def main():
+def make_parser():
+    """(parser of the command line, the option groups of the components)"""
     parser = argparse.ArgumentParser(
         prog='python -m multitrackpy',
         description="Track an LED head stage in multi camera videos. Writes <out>_detections.h5, the LEDs as "
@@ -13,8 +14,12 @@ def main():
                     "and _candidates.csv). Frame indices are 0-based. The MTT based tracker of earlier versions is "
                     "available as 'python -m multitrackpy.v1'.")
     parser.add_argument('calibration', help="calibcam calibration file (yml)")
-    parser.add_argument('videos', nargs='+', help="One video per camera, in the order of the calibration")
-    parser.add_argument('--out', required=True, help="Prefix of the output files")
+    parser.add_argument('videos', nargs='*', help="One video per camera, in the order of the calibration")
+    parser.add_argument('--out', default=None, help="Prefix of the output files")
+    parser.add_argument('--importer', default=None, metavar='NAME',
+                        help="Take calibration, videos, --out, times and offsets from a file instead: with "
+                             "'--importer behaviortracking DATASET [GROUP/NAME]' from an entry of results of a dataset file "
+                             "of the framework behaviortracking, whose options are further arguments (see README)")
     parser.add_argument('--detections_dir', default=None,
                         help="Directory for the (large, binary) detections file, if it should not be next to model "
                              "and poses, e.g. a project folder on a network drive while --out is in a git repository")
@@ -56,7 +61,36 @@ def main():
     groups = pipeline.option_groups()
     for group in groups.values():
         group.add_to(parser)
-    args = parser.parse_args()
+    return parser, groups
+
+
+def parse(argv=None):
+    """(what the command line says, the option groups). With --importer, the file that is named there says the most, and
+    the command line only what is not its part."""
+    parser, groups = make_parser()
+    args = parser.parse_args(argv)
+    if args.importer is None:
+        if not args.videos or args.out is None:
+            parser.error("the following arguments are required: videos, --out")
+        return args, groups
+    if len(args.videos) > 1:
+        parser.error(f"--importer takes a file and at most one more argument, got {' '.join(args.videos)}")
+    try:
+        module = importer.get(args.importer)
+        imported = parser.parse_args(module.arguments(args.calibration, args.videos[0] if args.videos else None, parser))
+    except ValueError as e:
+        parser.error(str(e))
+    for key, value in vars(args).items():
+        if key in ('calibration', 'videos', 'importer') or value == parser.get_default(key):
+            continue
+        if key in getattr(module, 'FROM_DATASET', ()):
+            parser.error(f"--{key} cannot be given with --importer: this is what {args.calibration} says")
+        setattr(imported, key, value)
+    return imported, groups
+
+
+def main():
+    args, groups = parse()
 
     logging.basicConfig(level=logging.INFO if args.verbose else logging.WARNING, format='%(message)s')
     logging.getLogger('svidreader').setLevel(logging.ERROR)

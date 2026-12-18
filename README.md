@@ -284,6 +284,50 @@ This also works without the detections, unless poses have to be tracked (`--trac
 taken out of the file). New marks then give the pose alone, which is less exact than together with the blobs; poses that
 fit to their correction already are not changed.
 
+## Tracking from a dataset file
+
+Instead of calibration, videos, `--out`, times and offsets, a dataset file of the framework
+[behaviortracking](https://github.com/bbo-lab/behaviortracking) can say what to track
+(`pip install bbo-multitrackpy[dataset]`):
+
+```
+python -m multitrackpy --importer behaviortracking DATASET.yml [GROUP/NAME] [--n_cpu 8 ...]
+multitrackpy-gui --importer behaviortracking DATASET.yml [GROUP/NAME]
+```
+
+`GROUP/NAME` is an entry of `results` of a camera group. It can be left out if only one names multitrackpy as its program.
+
+```yaml
+camera_groups:
+    ohcams:
+        calibration_path: calibration/multicam_calibration.yml
+        offset_ms: 100
+        videos:                                     # in the order of the calibration
+            cam1: {video_path: cam1.ccv, times_s_path: times.txt}
+            cam2: {video_path: cam2.ccv, times_s_path: times.txt, offset_ms: 5}
+        results:
+            multitrackpy_M1:
+                program: multitrackpy
+                prefix_path: tracking/M1_260902     # --out
+                animal: M1                          # --animal
+                options: {frames: [0, 20000], pose_gate: 3.0, model_path: leds.yml}
+```
+
+- The dataset gives calibration, videos, where to write, the animal, and when the frames are: `times_path` of the videos with
+  their offsets (`--time_files`, `--time_offsets_us`), or without times their offsets in whole frames (`--frame_offsets`).
+- `options` are the other arguments of the command line, by their names; `model_path` and `detections_dir_path` for the two
+  that are paths. Arguments that are given on the command line in addition win against them. What the dataset gives itself
+  cannot be given again.
+- The times of the result are those of the camera group: with the offsets of its videos, but without the offset of the group
+  (`offset_ms: 100` above). The framework adds that one when it reads the result, so it can be changed without tracking again.
+- An entry that has a result already is not tracked again. The message says whether that result was made from the
+  calibration, videos, times and offsets that the dataset names now. To track again, remove its files, or give the entry
+  (e.g. in a variant of the dataset) another `prefix_path`.
+- Videos with a pipeline in the dataset cannot be tracked yet.
+
+Only `importer/behaviortracking.py` knows the framework. Another file in `importer/` is another way to say what to track,
+chosen with `--importer NAME` (see `importer/__init__.py`).
+
 ## Replacing the object model
 
 ```
@@ -464,6 +508,7 @@ Each step is a module with one job, and the steps only meet in `pipeline.py`:
 | `corrections.py` | poses corrected by hand: their file, pose from marked LEDs | `observations`, `pose`, `tracker` |
 | `methods/` | tracking methods behind one interface (`new`: `tracker`; `legacy`) | a `Recording` |
 | `pipeline.py` | complete runs: files, order of the steps | all |
+| `importer/` | what to track from another file than the command line (`--importer`) | the format of that file |
 
 What is done with a result, each layer only using those above it:
 
@@ -518,9 +563,11 @@ python tests/test_frames.py
 python tests/test_corrections.py
 python tests/test_gui.py
 python tests/test_extensions.py
+python tests/test_importer.py
 ```
 
-The last one runs the examples of the folders above, files that do not work, and the program without each of the files.
+`test_extensions.py` runs the examples of the folders above, files that do not work, and the program without each of the
+files. `test_importer.py` needs the framework behaviortracking.
 
 # License
 
