@@ -1,7 +1,7 @@
 """Transformations between coordinate systems, and their files (see naming.py).
 
     tracking_leds -> camera_system   per frame, found by tracking: results.TrackingResult reads and writes it
-    camera_system -> world           fixed, from an object of kind xyplane
+    camera_system -> xyplane         fixed, from an object of kind xyplane
     tracking_leds -> anat            fixed, from an object of kind anatomy
 
 The fixed ones are rules applied to the points of an object (from_object); the rules are in the files of the kinds (kinds/).
@@ -12,7 +12,7 @@ object.
     PREFIX_transformation_FROM_to_TO.yml:   from, to, axes, time: fixed, unit, R, t (x_to = R @ x_from + t), rule,
                                            made_from
 
-read() gives any transformation of a result; chain() connects them, e.g. anat -> world per frame.
+read() gives any transformation of a result; chain() connects them, e.g. anat -> xyplane per frame.
 """
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -63,7 +63,7 @@ class Transformation:
 
 
 def from_object(obj, rig, *option):
-    """The transformation that follows from an object by the rule of its kind (see kinds/), e.g. camera_system -> world from
+    """The transformation that follows from an object by the rule of its kind (see kinds/), e.g. camera_system -> xyplane from
     an xy plane.
 
     obj: a markedobjects.MarkedObject that is solved, or the dict of markedobjects.read_points.
@@ -153,7 +153,7 @@ def read(filename):
 
 def chain(transformations, source, target):
     """The transformation source -> target through the given ones (each used forwards or backwards), e.g. anat ->
-    world from tracking_leds -> anat, tracking_leds -> camera_system and camera_system -> world. Dynamic if one of
+    xyplane from tracking_leds -> anat, tracking_leds -> camera_system and camera_system -> xyplane. Dynamic if one of
     them is (all dynamic ones have to be for the same frames). Raises ValueError if there is no connection."""
     edges = {}
     for tr in transformations:

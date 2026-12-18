@@ -49,13 +49,13 @@ are written so that it can read them.)
 |---|---|---|
 | `camera_system` | system of the calibration (camera 0) | calibcam |
 | `tracking_leds` | system of the object model | the LEDs (canonical rule of `objectmodel.py`) |
-| `world` | gravity based: z up | a marked xy plane |
+| `xyplane` | gravity based: z up | a marked xy plane |
 | `anat` | head of the animal: x forward, y left, z up | marked eyes and nose |
 
 | Transformation | Time | Found by | File |
 |---|---|---|---|
 | `tracking_leds` → `camera_system` | dynamic (per frame) | tracking | `PREFIX_transformation_tracking_leds_to_camera_system.yml` (+ `.csv`) |
-| `camera_system` → `world` | fixed | a rule, applied to the object `xyplane` | `PREFIX_transformation_camera_system_to_world.yml` |
+| `camera_system` → `xyplane` | fixed | a rule, applied to the object `xyplane` | `PREFIX_transformation_camera_system_to_xyplane.yml` |
 | `tracking_leds` → `anat` | fixed | a rule, applied to the object `anatomy` | `PREFIX_transformation_tracking_leds_to_anat.yml` |
 
 - **Objects and transformations are separate files** (`naming.py`): `PREFIX_object_NAME.yml` holds points and
@@ -64,8 +64,8 @@ are written so that it can read them.)
 - `transformations.chain` gives the transformation between any two of the four systems, per frame where needed.
 - The job of **tracking** is to find the LEDs in `tracking_leds` and the transformation `tracking_leds` → `camera_system`.
 - The job of the **GUI** is to let the user mark objects in either of these two systems.
-- **Nothing is stored in `world` or `anat`.** These two depend on rules and manual adjustment and can change
-  without any click changing. Marked points are stored in the system they were marked in; `world` and `anat`
+- **Nothing is stored in `xyplane` or `anat`.** These two depend on rules and manual adjustment and can change
+  without any click changing. Marked points are stored in the system they were marked in; `xyplane` and `anat`
   exist only as transformations.
 
 ## Principles
@@ -127,7 +127,7 @@ moved. What is not found is asked for once and remembered per computer (not in t
 |   eye_left ... |  +-----------+ +-----------+ +-----------+              |  candidates     |
 |  target        |  +-----------+ +-----------+                            |                 |
 |   center       |  | cam 3     | | cam 4     |                            | Systems         |
-|                |  +-----------+ +-----------+                            |  world, anat    |
+|                |  +-----------+ +-----------+                            |  xyplane, anat  |
 +----------------+---------------------------------------------------------+-----------------+
 | Timeline: status strip | score / rms / jump plot | clicks and corrections | zoom, range      |
 +--------------------------------------------------------------------------------------------+
@@ -157,8 +157,8 @@ moved. What is not found is asked for once and remembered per computer (not in t
 ### 3d view
 
 - **Base coordinate system**: selectable per 3d view among all coordinate systems that are known
-  (`camera_system`, `world`, `tracking_leds`, `anat`). The scene is drawn in it, with ticks in calibration units.
-  `world` is what users will mostly want (z up); with `tracking_leds` or `anat` as base, the head stands still and
+  (`camera_system`, `xyplane`, `tracking_leds`, `anat`). The scene is drawn in it, with ticks in calibration units.
+  `xyplane` is what users will mostly want (z up); with `tracking_leds` or `anat` as base, the head stands still and
   the room moves around it. A system that is not defined yet (no xy plane, no anatomy) cannot be chosen.
 - **Content**: chosen in the scene list (next section). Everything is converted into the base system through the
   chain of transformations, per frame where a dynamic one is involved.
@@ -183,7 +183,7 @@ v Objects
       trajectory                         o     o
 v Coordinate systems
     camera_system                        .     .      axes icon: three axes, red green blue for x y z
-    world                                o     o
+    xyplane                              o     o
     tracking_leds                        o     .
       origin trajectory                  .     .
     anat                                 o     o
@@ -201,16 +201,16 @@ v Cameras
     area with its points as corners (three points: completed to a parallelogram), in the plane fitted to them.
   - *Trajectory* (child row of an object): lines through the positions of its points over time, decimated,
     coloured by time or status. Only where the object moves in the base system: a fixed object in `tracking_leds`
-    has a trajectory in `world`, an object fixed in `camera_system` has none there.
+    has a trajectory in `xyplane`, an object fixed in `camera_system` has none there.
   - *Coordinate systems*: three axes from the origin, red, green, blue for x, y, z, with the name.
-  - *Origin trajectory* (child row of a coordinate system): e.g. the origin of `anat` in `world` is the path of
+  - *Origin trajectory* (child row of a coordinate system): e.g. the origin of `anat` in `xyplane` is the path of
     the head.
   - *Cameras*: a special case, not an object with points. Two rows, switchable separately: **positions** (a
     marker with the camera number and its viewing direction) and **fields of view** (the viewing pyramid of each
     camera, semitransparent, cut off at a chosen distance or at the xy plane). No projection into the videos.
 - Selecting a row shows its properties below the list (colour, size, range of the trajectory; for marked objects
   the points with their views and errors, and the tools to mark). Rows of things that are not defined yet (no xy
-  plane: no `world`) are greyed out.
+  plane: no `xyplane`) are greyed out.
 - The toggles apply to all 3d views and all video views. If different views should show different content, this
   becomes a setting per view later; the list stays the same.
 
@@ -250,7 +250,7 @@ transformation is a rule applied to it and a file of its own, so a rule can chan
 
 | Kind | Lives in | Points | Transformation made from it |
 |---|---|---|---|
-| `xyplane` | `camera_system` | any number ≥ 3, not on a line | `camera_system` → `world`: z is the normal of the plane fitted to all points, by the right-hand rule over the points in their order (counterclockwise as seen from above: up); the origin is the first point; x points from the first to the second point; y = z × x. |
+| `xyplane` | `camera_system` | any number ≥ 3, not on a line | `camera_system` → `xyplane`: z is the normal of the plane fitted to all points, by the right-hand rule over the points in their order (counterclockwise as seen from above: up); the origin is the first point; x points from the first to the second point; y = z × x. |
 | `anatomy` | `tracking_leds` | `eye_left`, `eye_right`, `nose`; further points as needed | `tracking_leds` → `anat` (FLU): origin between the eyes; pre-forward from there to the nose; pre-up perpendicular to pre-forward and the line between the eyes; left perpendicular to both; forward and up are pre-forward and pre-up turned around left by the pitch offset. |
 
 **Pitch offset** of `anat`: asked for directly when an `anatomy` object is created, with the options
@@ -415,10 +415,10 @@ correction are independent of each other.
 
 ## Open points
 
-1. Origin of `world`: taken as the first clicked point, projected onto the fitted plane.
+1. Origin of `xyplane`: taken as the first clicked point, projected onto the fitted plane.
 2. The transformations between any two coordinate systems (chains, per frame) are needed by the 3d view and the
    projections. Until the general framework exists, a small function in the core does this for the four systems
    here.
 
-Not planned: export of `world` and `anat` to MATLAB. Whoever needs them works in Python, or through thin MATLAB
+Not planned: export of `xyplane` and `anat` to MATLAB. Whoever needs them works in Python, or through thin MATLAB
 wrappers around it. (`matlab_export` of the poses stays as it is.)

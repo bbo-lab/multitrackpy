@@ -82,7 +82,7 @@ def test_session_opens_a_result():
         assert session.rig.unit == session.result.model.unit == 'cm'  # the calibration does not name one
         assert session.n_cams == 4 and session.video_found == [False] * 4 and len(session.notes) == 1
         assert sorted(session.marking.objects) == ['anatomy', 'xyplane']
-        assert session.scene.systems() == ['camera_system', 'world', 'tracking_leds', 'anat']
+        assert session.scene.systems() == ['camera_system', 'xyplane', 'tracking_leds', 'anat']
         assert session.frame_range() == (0, 399)  # the detections know the length of the videos
         assert session.camera_frame(17, 2) == 17 and session.camera_frame(4000, 0) == -1
         blobs = session.blobs(17, 2)
@@ -114,23 +114,23 @@ def test_marking_in_a_session():
         session = Session(main)
         assert session.marking.objects == {} and session.scene.systems() == ['camera_system', 'tracking_leds']
         assert session.undo() is None and session.save() == []
-        assert 'xyplane' in session.marking.system_problem('world')
+        assert 'xyplane' in session.marking.system_problem('xyplane')
 
         def pixel(point, i_cam):
             return rig.project_pixels(np.asarray(point, dtype=float)[None])[i_cam, 0]
 
-        # An xy plane: world appears with the third point
+        # An xy plane: xyplane appears with the third point
         plane = session.marking.add_object('floor', kind='xyplane')
         assert plane.point_names == [] and session.modified == {'floor'}
         for i, p in enumerate(FLOOR[:3]):
             for i_cam in (0, 1, 3):
                 session.marking.set_click('floor', f'p{i}', 5 * i, i_cam, pixel(p, i_cam))
-            assert ('world' in session.scene.systems()) == (i == 2)
-        assert 'world' in session.modified and session.marking.system_problem('world') is None
+            assert ('xyplane' in session.scene.systems()) == (i == 2)
+        assert 'xyplane' in session.modified and session.marking.system_problem('xyplane') is None
         rows = session.marking.point_table('floor')
         assert [r[:3] for r in rows] == [('p0', 3, 3), ('p1', 3, 3), ('p2', 3, 3)] and all(r[3] < 0.01 and r[4] for r in rows)
-        to_world = session.scene.fixed['world']
-        assert np.allclose(to_world.apply(FLOOR[:3]), [[0, 0, 0], [16, 0, 0], [16, 16, 0]], atol=1e-3)
+        to_xyplane = session.scene.fixed['xyplane']
+        assert np.allclose(to_xyplane.apply(FLOOR[:3]), [[0, 0, 0], [16, 0, 0], [16, 16, 0]], atol=1e-3)
         # Clicks on something fixed in camera_system show in every frame of their camera
         points, xy, errors = session.marking.clicks_in_view('floor', 77, 1)
         assert points.tolist() == [0, 1, 2] and np.allclose(xy[2], pixel(FLOOR[2], 1)) and np.all(errors < 0.01)
@@ -151,10 +151,10 @@ def test_marking_in_a_session():
         assert session.undo() == 'floor' and plane.point_names == ['p0', 'p1', 'p2']
         session.marking.remove_click('floor', 'p2', i_cam=0)
         session.marking.remove_click('floor', 'p2', i_cam=1)
-        assert 'world' not in session.scene.systems() and 'first two' not in session.marking.system_problem('world')
-        assert session.scene.geometry(('object', 'leds'), 'world', 20) == []
+        assert 'xyplane' not in session.scene.systems() and 'first two' not in session.marking.system_problem('xyplane')
+        assert session.scene.geometry(('object', 'leds'), 'xyplane', 20) == []
         session.undo(), session.undo()
-        assert 'world' in session.scene.systems() and len(plane.click_point) == 9
+        assert 'xyplane' in session.scene.systems() and len(plane.click_point) == 9
         for bad in (('floor',), ('a b',), ('leds',)):
             try:
                 session.marking.add_object(*bad)
@@ -174,7 +174,7 @@ def test_marking_in_a_session():
             for fridx in (10, 40, 90):
                 for i_cam in (fridx % 4, (fridx + 2) % 4):
                     session.marking.set_click('head', name, fridx, i_cam, pixel(result.R[fridx] @ x + result.t[fridx], i_cam))
-        assert session.scene.systems() == ['camera_system', 'world', 'tracking_leds', 'anat']
+        assert session.scene.systems() == ['camera_system', 'xyplane', 'tracking_leds', 'anat']
         assert np.abs(anatomy.solution['points'] - np.array(list(ANATOMY.values()))).max() < 1e-3
         assert len(session.marking.clicks_in_view('head', 40, 0)[0]) == 3 and len(session.marking.clicks_in_view('head', 41, 0)[0]) == 0
         # Rays of clicks at other frames move with the head: at frame 60 they pass through the nose
@@ -196,7 +196,7 @@ def test_marking_in_a_session():
 
         # Saving: objects and transformations, valid headers; opening again gives the same
         names = sorted(f.name for f in session.save())
-        assert names == ['a_object_floor.yml', 'a_object_head.yml', 'a_transformation_camera_system_to_world.yml',
+        assert names == ['a_object_floor.yml', 'a_object_head.yml', 'a_transformation_camera_system_to_xyplane.yml',
                          'a_transformation_tracking_leds_to_anat.yml'] and session.modified == set()
         assert session.save() == []
         import warnings
@@ -206,7 +206,7 @@ def test_marking_in_a_session():
                 if file.suffix != '.h5':
                     assert bbo_header.check_header(file, recursive=True), file
         again = Session(main)
-        assert sorted(again.marking.objects) == ['floor', 'head'] and again.marking.made_from == {'world': 'floor', 'anat': 'head'}
+        assert sorted(again.marking.objects) == ['floor', 'head'] and again.marking.made_from == {'xyplane': 'floor', 'anat': 'head'}
         assert again.marking.options['anatomy'] == ('rat', 30.0) and again.modified == set()
         assert np.allclose(again.scene.fixed['anat'].R, session.scene.fixed['anat'].R, atol=1e-6)
         # Changing the pitch only writes the transformation again
@@ -228,9 +228,9 @@ def test_position_of_the_head():
         def position(base):
             return np.stack([found[name].calculate(session, base) for name in 'xyz'], axis=1)
 
-        eyes = session.scene.points_in('anatomy', 'world', result.fridx)[:, :2].mean(axis=1)
-        assert np.allclose(position('world'), eyes, atol=1e-3, equal_nan=True) and np.all(np.isnan(position('world')[7]))
-        assert found['x'].describe(session, 'world') == 'between the eyes, in world'
+        eyes = session.scene.points_in('anatomy', 'xyplane', result.fridx)[:, :2].mean(axis=1)
+        assert np.allclose(position('xyplane'), eyes, atol=1e-3, equal_nan=True) and np.all(np.isnan(position('xyplane')[7]))
+        assert found['x'].describe(session, 'xyplane') == 'between the eyes, in xyplane'
         assert np.all(np.isnan(position('tracking_leds'))) and 'does not move' in found['x'].describe(session, 'tracking_leds')
         session.scene.set_transformation(None, 'anat')
         assert np.allclose(position('camera_system'), result.t, equal_nan=True)  # a model without struts
@@ -330,15 +330,15 @@ def test_main_window(screenshots=None):
         assert list(timeline.curve_plots) == ['angles', 'rms']
         angles = timeline.curve_plots['angles']
         base = window.views_3d[0].base if window.views_3d else None
-        assert window.work.base == 'world' and '(anat in world)' in angles.label.text()
-        forward = np.diff(scene.geometry((sc.SYSTEM, 'anat'), 'world', 40, axis_length=1.0)[0]['xyz'][0], axis=0)[0]
+        assert window.work.base == 'xyplane' and '(anat in xyplane)' in angles.label.text()
+        forward = np.diff(scene.geometry((sc.SYSTEM, 'anat'), 'xyplane', 40, axis_length=1.0)[0]['xyz'][0], axis=0)[0]
         pitch, yaw = np.rad2deg(np.arcsin(forward[2])), np.rad2deg(np.arctan2(forward[1], forward[0]))
         assert f'pitch {pitch:.1f}°' in angles.label.text() and f'yaw {yaw:.1f}°' in angles.label.text()
         x, y = angles.curves['pitch'].getData()
         assert len(x) == 120 and np.isclose(y[x == 40][0], pitch)
         for name in 'xyz':
             timeline.boxes[name].setChecked(True)
-        assert 'between the eyes, in world' in timeline.curve_plots['position'].label.text()
+        assert 'between the eyes, in xyplane' in timeline.curve_plots['position'].label.text()
         app.processEvents()
         shot('1_timeline')
         for name in 'xyz':
@@ -351,7 +351,7 @@ def test_main_window(screenshots=None):
             assert '(anat in camera_system)' in angles.label.text()
             base.setCurrentText('tracking_leds')
             assert 'does not move' in angles.label.text() and '°' not in angles.label.text()
-            base.setCurrentText('world')
+            base.setCurrentText('xyplane')
         assert angles.cursor_line.value() == timeline.strip_plot.cursor_line.value() == 40
         angles.cursor_line.setValue(43.2)  # dragged
         assert window.work.fridx == 43 and timeline.curve_plots['rms'].cursor_line.value() == 43
@@ -362,7 +362,7 @@ def test_main_window(screenshots=None):
         timeline.boxes['rms'].setChecked(True)
         # Scene list: switch things on for the videos, here and through the list
         display = window.work.display
-        for key in ((sc.SYSTEM, 'anat'), (sc.SYSTEM, 'world'), ('object_trajectory', 'leds'), ('system_trajectory', 'anat')):
+        for key in ((sc.SYSTEM, 'anat'), (sc.SYSTEM, 'xyplane'), ('object_trajectory', 'leds'), ('system_trajectory', 'anat')):
             display.set_shown(key, 'video', True)
             display.set_shown(key, '3d', True)
         assert len(view.overlay.items()) > n_default
@@ -448,7 +448,7 @@ def test_main_window(screenshots=None):
         window.views.tile()
         window.set_frame(62)
         display = window.work.display
-        display.set_shown((sc.SYSTEM, 'world'), 'video', False)
+        display.set_shown((sc.SYSTEM, 'xyplane'), 'video', False)
         assert [v.fridx for v in window.video_views] == [61, 62, 62, 62] and docks[0].isHidden()
         assert all(v.fridx == 61 for v in window.views_3d)
         for k in (0, 4):
@@ -488,7 +488,7 @@ def test_3d_view_drawing(screenshots=None):
         view.plotter.close()
         view.plotter = pv.Plotter(off_screen=True, window_size=(900, 700))
         view._drawn, view._meshes, view._first = {}, {}, True
-        assert view.base.currentText() == 'world'  # the default, if it is defined
+        assert view.base.currentText() == 'xyplane'  # the default, if it is defined
         view.set_frame(40)
 
         def drawn(key):
@@ -500,8 +500,8 @@ def test_3d_view_drawing(screenshots=None):
         leds, trajectory = (sc.OBJECT, 'leds'), ('object_trajectory', 'leds')
         assert drawn(leds) and drawn(('cameras', 'positions')) and not drawn(trajectory)
         assert view.plotter.camera.distance < 100  # starts with the plane and the head, not with the far cameras
-        in_world = session.scene.geometry(leds, 'world', 40)[0]['xyz']
-        assert np.allclose(center(leds), (in_world.min(axis=0) + in_world.max(axis=0)) / 2, atol=1e-3)
+        in_xyplane = session.scene.geometry(leds, 'xyplane', 40)[0]['xyz']
+        assert np.allclose(center(leds), (in_xyplane.min(axis=0) + in_xyplane.max(axis=0)) / 2, atol=1e-3)
         for key in (trajectory, (sc.SYSTEM, 'anat'), ('cameras', 'fields_of_view')):
             display.set_shown(key, VIEW_3D, True)
             assert drawn(key)
@@ -511,9 +511,9 @@ def test_3d_view_drawing(screenshots=None):
         actor = view.plotter.actors['object/leds/0']
         view.set_frame(60)
         assert view.plotter.actors['object/leds/0'] is actor  # moved, not drawn anew
-        in_60 = session.scene.geometry(leds, 'world', 60)[0]['xyz']
+        in_60 = session.scene.geometry(leds, 'xyplane', 60)[0]['xyz']
         assert np.allclose(center(leds), (in_60.min(axis=0) + in_60.max(axis=0)) / 2, atol=1e-3)
-        assert view.plotter.camera.distance == distance and not np.allclose(center(leds), in_world.mean(axis=0), atol=0.1)
+        assert view.plotter.camera.distance == distance and not np.allclose(center(leds), in_xyplane.mean(axis=0), atol=0.1)
         view.set_frame(7)  # no pose: the head disappears, trajectory and plane stay
         assert not drawn(leds) and not drawn((sc.SYSTEM, 'anat')) and drawn(trajectory) and drawn((sc.OBJECT, 'xyplane'))
         assert not any(name.startswith('object/leds') for name in view.plotter.actors)
@@ -536,7 +536,7 @@ def test_3d_view_drawing(screenshots=None):
                 expected = (pixel - (np.array(size) - 1) / 2) / (shown_height * np.array([aspect, 1])) + 0.5
                 assert np.abs(at - expected).max() * shown_height < 4, (i_cam, base, at, expected)  # lens distortion
 
-        for base in ('world', 'camera_system', 'anat'):
+        for base in ('xyplane', 'camera_system', 'anat'):
             view.base.setCurrentText(base)
             for i_cam in (0, 3):
                 view.eye.setCurrentIndex(i_cam + 1)
@@ -548,7 +548,7 @@ def test_3d_view_drawing(screenshots=None):
         view.set_frame(7)  # no pose, so no camera in anat: stays as it was
         assert view.eye.currentIndex() == 4
         view.set_frame(40)
-        view.base.setCurrentText('world')
+        view.base.setCurrentText('xyplane')
         view.plotter.window_size = (500, 700)
         view._look_again()
         check(3, 40)
@@ -602,7 +602,7 @@ def test_marking_in_the_window(screenshots=None):
         assert window.open(main)
         app.processEvents()
         panel, session, rows = window.work.panels['marking'], window.session, window.work.panels['scene'].list._rows
-        assert not panel.active() and rows[(sc.SYSTEM, 'world')].isDisabled() and not window.session.modified
+        assert not panel.active() and rows[(sc.SYSTEM, 'xyplane')].isDisabled() and not window.session.modified
 
         def pixel(point, i_cam):
             return rig.project_pixels(np.asarray(point, dtype=float)[None])[i_cam, 0]
@@ -630,8 +630,8 @@ def test_marking_in_the_window(screenshots=None):
             assert panel.current_point() == f'p{i}'
         app.processEvents()
         assert [panel.points.topLevelItem(i).text(2) for i in range(4)] == ['3'] * 4
-        assert 'world is defined' in panel.info.text() and not window.work.panels['scene'].list._rows[(sc.SYSTEM, 'world')].isDisabled()
-        assert window.work.display.is_shown((sc.SYSTEM, 'world'), 'video')
+        assert 'xyplane is defined' in panel.info.text() and not window.work.panels['scene'].list._rows[(sc.SYSTEM, 'xyplane')].isDisabled()
+        assert window.work.display.is_shown((sc.SYSTEM, 'xyplane'), 'video')
         view = window.video_views[3]  # no click of p3 in camera 4: the rays of the three others cross there
         n_lines = sum(1 for item in view.overlay.items() if type(item).__name__ == 'PlotCurveItem')
         assert n_lines >= 3
@@ -678,7 +678,7 @@ def test_marking_in_the_window(screenshots=None):
         # Saving
         assert window.save() and not session.modified and not window.windowTitle().startswith('a *')
         assert sorted(f.name for f in Path(tmp).glob('a_transformation_*_to_*.yml')) == [
-            'a_transformation_camera_system_to_world.yml', 'a_transformation_tracking_leds_to_anat.yml',
+            'a_transformation_camera_system_to_xyplane.yml', 'a_transformation_tracking_leds_to_anat.yml',
             'a_transformation_tracking_leds_to_camera_system.yml']
         assert tf.read(Path(tmp) / 'a_transformation_tracking_leds_to_anat.yml').rule['pitch_offset_deg'] == 25.0
         window.close()  # nothing unsaved: no question
@@ -1001,7 +1001,7 @@ def test_removing_redo_and_importing():
 
     def names(folder):
         return sorted(f.name for f in Path(folder).glob('*') if '_object_' in f.name or '_to_anat' in f.name
-                      or '_to_world' in f.name)
+                      or '_to_xyplane' in f.name)
 
     def error(fun, *args):
         try:
@@ -1015,19 +1015,19 @@ def test_removing_redo_and_importing():
         session = Session(main)
         files = names(tmp)
         # Removing an object takes its coordinate system along; undo brings all back, redo removes it again
-        world, order, points = session.scene.fixed['world'], list(session.scene.objects), session.marking.point_table('xyplane')
+        xyplane, order, points = session.scene.fixed['xyplane'], list(session.scene.objects), session.marking.point_table('xyplane')
         session.marking.remove_object('xyplane')
-        assert 'world' not in session.scene.systems() and 'xyplane' not in session.scene.objects and session.modified
+        assert 'xyplane' not in session.scene.systems() and 'xyplane' not in session.scene.objects and session.modified
         assert session.undo() == 'xyplane' and list(session.scene.objects) == order
         assert session.marking.point_table('xyplane') == points
         # (made again from the clicks in the file, which are rounded to 0.01 px)
-        assert np.abs(session.scene.fixed['world'].R - world.R).max() < 1e-4
-        assert session.redo() == 'xyplane' and 'world' not in session.scene.systems() and session.redo() is None
+        assert np.abs(session.scene.fixed['xyplane'].R - xyplane.R).max() < 1e-4
+        assert session.redo() == 'xyplane' and 'xyplane' not in session.scene.systems() and session.redo() is None
         assert names(tmp) == files  # nothing is deleted before saving
         session.save()
         assert [f.name for f in session.deleted] == [
-            'a_transformation_camera_system_to_world.yml', 'a_object_xyplane.yml', 'a_object_xyplane_marks.csv']
-        assert names(tmp) == [f for f in files if 'xyplane' not in f and 'world' not in f] and session.notes == Session(main).notes
+            'a_transformation_camera_system_to_xyplane.yml', 'a_object_xyplane.yml', 'a_object_xyplane_marks.csv']
+        assert names(tmp) == [f for f in files if 'xyplane' not in f and 'xyplane' not in f] and session.notes == Session(main).notes
         # ... also after saving: undo, and the files are written again
         session.undo()
         session.save()
@@ -1050,25 +1050,25 @@ def test_removing_redo_and_importing():
         assert session.redo() is None and session.undo() == CORRECTED and np.isfinite(session.result.t[50, 0])
         assert session.redo() == CORRECTED and np.isnan(session.result.t[50, 0]) and 50 in session.correcting.corrections
         session.undo()
-        # A plane whose outline crosses itself gives no world; marked clockwise, z points down
+        # A plane whose outline crosses itself gives no xyplane; marked clockwise, z points down
         for order, problem in (([0, 1, 3, 2], 'crosses itself'), ([0, 3, 2, 1], None), ([0, 1, 2, 3], None)):
             for i, p in enumerate(FLOOR[order]):
                 for cam in (0, 1, 2):
                     session.marking.set_click('xyplane', f'p{i}', 0, cam, rig.project_pixels(p[None])[cam, 0])
-            found = session.marking.system_problem('world')
+            found = session.marking.system_problem('xyplane')
             assert found is None if problem is None else problem in found, found
             warning = kinds.of('xyplane').warning(session.marking.objects['xyplane'].solution['points'], session.rig)
             assert (warning != '') == (order == [0, 3, 2, 1])
             if problem is None:
-                up = session.scene.fixed['world'].apply(FLOOR[0] + [0, 0, 1])[2]
+                up = session.scene.fixed['xyplane'].apply(FLOOR[0] + [0, 0, 1])[2]
                 assert np.isclose(up, -1 if warning else 1, atol=1e-3)
-        # Two planes: if the one that world is made from is removed, the other one takes over
+        # Two planes: if the one that xyplane is made from is removed, the other one takes over
         session.marking.add_object('second', kind='xyplane')
         for i, p in enumerate(FLOOR[[2, 3, 0]]):
             for cam in (0, 1, 2):
                 session.marking.set_click('second', f'p{i}', 0, cam, rig.project_pixels(p[None])[cam, 0])
         session.marking.remove_object('xyplane')
-        assert session.marking.made_from['world'] == 'second' and np.allclose(session.scene.fixed['world'].apply(FLOOR[2]), 0, atol=1e-3)
+        assert session.marking.made_from['xyplane'] == 'second' and np.allclose(session.scene.fixed['xyplane'].apply(FLOOR[2]), 0, atol=1e-3)
 
         # Importing into another recording, whose LEDs are described in another coordinate system and order
         other, _, _ = write_result(tmp2, objects=False)
@@ -1083,9 +1083,9 @@ def test_removing_redo_and_importing():
         session.marking.import_object(Path(tmp) / 'a_object_anatomy.yml')
         obj = session.marking.import_object(str(Path(tmp) / 'a_object_xyplane.yml'), 'floor')
         assert len(obj.click_point) == 0 and [r[:3] for r in session.marking.point_table('floor')][0] == ('p0', 0, 0)
-        assert session.scene.systems() == ['camera_system', 'world', 'tracking_leds', 'anat'] and session.marking.options['anatomy'] == ('rat', 30.0)
+        assert session.scene.systems() == ['camera_system', 'xyplane', 'tracking_leds', 'anat'] and session.marking.options['anatomy'] == ('rat', 30.0)
         original = Session(main)  # the head is at the same place in camera_system, so both have to give the same
-        for key, base in ((('object', 'anatomy'), 'camera_system'), (('system', 'anat'), 'world')):
+        for key, base in ((('object', 'anatomy'), 'camera_system'), (('system', 'anat'), 'xyplane')):
             a, b = (s.scene.geometry(key, base, 40, axis_length=1.0)[0]['xyz'] for s in (original, session))
             assert np.abs(a - b).max() < 2e-3, (key, base, a, b)
         # Clicks made here count more than the imported position
@@ -1138,16 +1138,16 @@ def test_objects_from_elsewhere():
         assert any(np.any(np.all(np.isclose(xyz, [-10, 18, 0]), axis=-1)) for xyz in drawn)  # with its fourth corner
         assert any('metres' in n and 'are in m' in n for n in session.notes) and any('lost' in n for n in session.notes)
         assert objects['head'].point_names == ['eye_left', 'eye_right', 'nose', 'ear']
-        # They define world and anat, and are shown
-        assert session.scene.systems() == ['camera_system', 'world', 'tracking_leds', 'anat']
-        assert np.allclose(session.scene.fixed['world'].apply([8, -8, -2.0]), [16, 0, 1])
+        # They define xyplane and anat, and are shown
+        assert session.scene.systems() == ['camera_system', 'xyplane', 'tracking_leds', 'anat']
+        assert np.allclose(session.scene.fixed['xyplane'].apply([8, -8, -2.0]), [16, 0, 1])
         assert np.allclose(session.scene.points_in('ball', 'camera_system', [5, 6, 7]),
                            [[[1, 2, 3], [np.nan] * 3], [[2, 2, 3], [2.5, 2, 3]], [[np.nan] * 3] * 2], equal_nan=True)
         # They do not depend on the poses, and are not written unless they are changed
         session.correcting.reject(40)
         assert 'head' not in session.modified
         written = [f.name for f in session.save()]
-        assert not any('_object_' in f for f in written) and sum('_to_world' in f or '_to_anat' in f for f in written) == 2
+        assert not any('_object_' in f for f in written) and sum('_to_xyplane' in f or '_to_anat' in f for f in written) == 2
         assert all((tmp / name).read_bytes() == text for name, text in before.items() if '_object_' in name)
 
         # Clicks replace single positions, and only as soon as they give one
@@ -1421,7 +1421,7 @@ def test_tools_in_the_window(screenshots=None):
             colors = {image.pixel(x, y) for x in range(image.width()) for y in range(image.height())}
             assert (highlight in colors) == same
         # Press on an icon and drag down
-        keys = [(sc.SYSTEM, 'camera_system'), (sc.SYSTEM, 'world'), (sc.SYSTEM, 'tracking_leds'), (sc.SYSTEM, 'anat')]
+        keys = [(sc.SYSTEM, 'camera_system'), (sc.SYSTEM, 'xyplane'), (sc.SYSTEM, 'tracking_leds'), (sc.SYSTEM, 'anat')]
         window.resizeDocks([window.docks['scene'], window.docks['marking']], [600, 150], QtCore.Qt.Vertical)
         app.processEvents()
         tree.scrollToItem(tree._rows[keys[0]], QtWidgets.QAbstractItemView.PositionAtTop)

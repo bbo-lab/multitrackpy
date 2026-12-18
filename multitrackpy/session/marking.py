@@ -1,4 +1,4 @@
-"""Marking objects in an open result (markedobjects.py), and the coordinate systems made from them (kinds/): world, anat."""
+"""Marking objects in an open result (markedobjects.py), and the coordinate systems made from them (kinds/): xyplane, anat."""
 from functools import partial
 
 import numpy as np
@@ -13,7 +13,7 @@ class Marking:
     """Part of a session.Session. Attributes:
 
     objects     name -> markedobjects.MarkedObject (solved), without the LEDs
-    made_from   coordinate system, e.g. 'world' -> name of the object that it is made from
+    made_from   coordinate system, e.g. 'xyplane' -> name of the object that it is made from
     options     kind of object -> value of its kinds.Option: (name, number), e.g. 'anatomy' -> ('rat', 30.0)
     """
 

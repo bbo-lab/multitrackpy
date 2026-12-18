@@ -2,7 +2,7 @@
 things (see multitrackpy/plugins.py), for example plumb.py:
 
     import numpy as np
-    from multitrackpy.naming import LEDS, WORLD
+    from multitrackpy.naming import LEDS, XYPLANE
     from multitrackpy.things import Item, Thing
 
     class Plumb(Thing):
@@ -10,11 +10,11 @@ things (see multitrackpy/plugins.py), for example plumb.py:
             yield Item((self.name, LEDS), 'line down to the xy plane', 'Objects', shown=('3d',))
 
         def available(self, scene, name, base):
-            return scene.transformation(WORLD, base) is not None
+            return scene.transformation(XYPLANE, base) is not None
 
         def geometry(self, scene, name, base, fridx, window):
-            R, t = scene.pose(WORLD, base, fridx)
-            center = scene.points_in(name, WORLD, fridx)[0].mean(axis=0)
+            R, t = scene.pose(XYPLANE, base, fridx)
+            center = scene.points_in(name, XYPLANE, fridx)[0].mean(axis=0)
             if np.all(np.isfinite(center)) and np.all(np.isfinite(t)):
                 line = np.array([center, center * [1, 1, 0]]) @ R[0].T + t[0]
                 yield {'kind': 'segments', 'xyz': line[None], 'colors': None}

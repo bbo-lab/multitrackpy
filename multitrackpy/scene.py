@@ -1,5 +1,5 @@
 """The scene of a result: its cameras, objects and coordinate systems, and how these move. What can be shown of it, and
-how it looks, is in the files of things/; each thing has a key, e.g. ('object', 'leds') or ('system', 'world')."""
+how it looks, is in the files of things/; each thing has a key, e.g. ('object', 'leds') or ('system', 'xyplane')."""
 import inspect
 
 import numpy as np

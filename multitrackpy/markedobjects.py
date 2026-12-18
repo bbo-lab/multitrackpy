@@ -8,7 +8,7 @@ in one of these two systems and is either
    (in tracking_leds, the clicks of many frames are brought together through the poses), or
  * dynamic: every frame with clicks gives its own positions.
 
-Objects hold points and nothing else. Coordinate systems that follow from an object (world from an xy plane, anat
+Objects hold points and nothing else. Coordinate systems that follow from an object (xyplane from an xy plane, anat
 from eyes and nose) are transformations, in files of their own (transformations.py). The kind of an object says what it is
 meant for, and gives it its first points: any points, an xyplane, an anatomy, ... Each kind is a file in kinds/.
 

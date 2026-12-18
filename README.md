@@ -169,10 +169,12 @@ sets the selected point there, dragging moves a click, and a right click removes
 different frames. The dashed lines show where the selected point has to be according to its other clicks. Two
 kinds of objects define a coordinate system:
 
-- an **xy plane** (three or more points on the floor, one after the other around an area): `world`, with the origin at
+- an **xy plane** (three or more points on the floor, one after the other around an area): `xyplane`, with the origin at
   the first point and x towards the second. The normal (z) is determined using the right-hand rule; the dock warns if it
-  points away from the cameras. If the outline crosses itself, there is no `world`. The area between the points is drawn, e.g. the arena if its corners are marked; with
-  three points, the fourth corner is that of a parallelogram;
+  points away from the cameras. If the outline crosses itself, there is no `xyplane`. The area between the points is drawn,
+  e.g. the arena if its corners are marked; with three points, the fourth corner is that of a parallelogram. The coordinate
+  system is that of the marked plane and nothing more: what an experiment calls its world is defined from it elsewhere (a
+  transformation `xyplane` → `world`, e.g. in a dataset of behaviortracking);
 - an **anatomy** (`eye_left`, `eye_right`, `nose`): `anat`, with x forward, y left, z up, the origin between the
   eyes, and forward pitched up from the eyes–nose line by the pitch offset (none 0°, rat 30°, mouse 40°, or
   custom).
@@ -196,14 +198,14 @@ alignment are shown, and there are two ways:
   can be undone, and files are only written with the next save.
 
 Ctrl+Z takes a step back, Ctrl+Shift+Z makes it again, Ctrl+S writes `PREFIX_object_NAME.yml` (with the clicks in `_marks.csv`) and the
-transformations `PREFIX_transformation_camera_system_to_world.yml` / `..._tracking_leds_to_anat.yml`. From
+transformations `PREFIX_transformation_camera_system_to_xyplane.yml` / `..._tracking_leds_to_anat.yml`. From
 Python, `multitrackpy.transformations.read` and `chain` give the transformations between all coordinate systems.
 
 These two files say what the axes are and how they were found:
 
 ```yaml
 from: camera_system
-to: world
+to: xyplane
 axes: enu
 rule: {method: plane_fit, normal: right_hand, origin: p0, up: normal, east: [p0, p1], north: orthogonal,
        steps: [up, east, north]}
@@ -380,7 +382,7 @@ method), which multitrack does not overwrite. See `help import_multitrackpy` for
 
 If they were marked, the xy plane and the anatomical points come along:
 
-- The xy plane becomes `mt.xyplane`. MTT files have z pointing down, so it is `world` turned by 180° around x: same origin
+- The xy plane becomes `mt.xyplane`. MTT files have z pointing down, so it is `xyplane` turned by 180° around x: same origin
   and x axis, but y and z reversed.
 - Eyes and nose become the labelled points `le`, `re`, `ln` and `rn` of the object model. MTT files have two nostrils
   instead of a nose, both get its position. The pitch offset of `anat` is not stored in MTT files: there, it is an option
@@ -392,7 +394,7 @@ All object and transformation files, and their tables, start with a comment head
 
 ```
 # generator: multitrackpy
-# generator_version: 4.3.0
+# generator_version: 4.4.0
 # generator_commit: 22e3466               (if run from a git checkout; "+modified": uncommitted changes)
 # dep-file_calibration: {storage}/.../multicam_calibration.yml
 # dep-hash_calibration: 2356bdfe...       (sha256 of the file)

@@ -5,7 +5,8 @@ transformation tracking_leds -> camera_system. Both coordinate systems are techn
 tracking_leds is defined by the LEDs. This module derives the two that analyses want, each as a rigid transformation
 (Frame):
 
- * world: camera_system -> a system with z up along gravity, from points on a horizontal plane (world_from_plane),
+ * xyplane: camera_system -> the system of a marked plane, with z as its normal: up, if the plane is horizontal and marked
+   counterclockwise (xyplane_from_points),
  * anat: tracking_leds -> a system of the head (x forward, y left, z up), from anatomical points in tracking_leds
    (anatomy_from_eyes_nose; frame_from_three_points for other rules),
 
@@ -104,8 +105,8 @@ def right_hand_plane(points):
     return plane if area > 0 else Plane(plane.point, -plane.normal, -plane.distance)
 
 
-def world_from_plane(plane_points, origin=None, x_point=None):
-    """World system with z along gravity, from points on a horizontal plane (the xy plane of the world).
+def xyplane_from_points(plane_points, origin=None, x_point=None):
+    """The coordinate system xyplane, from points on a plane: z is its normal, along gravity if the plane is horizontal.
 
     plane_points (n, 3): points on the plane, in calibration coordinates, one after the other around an area and
         counterclockwise as seen from above: z follows from their order by the right-hand rule (right_hand_plane).
@@ -114,7 +115,7 @@ def world_from_plane(plane_points, origin=None, x_point=None):
     x_point: +x points from the origin towards this point (projected onto the plane). Default: the second plane
         point.
 
-    y = z cross x. Returns (Frame calibration -> world, Plane with z as its normal).
+    y = z cross x. Returns (Frame calibration -> xyplane, Plane with z as its normal).
     """
     plane_points = np.asarray(plane_points, dtype=float).reshape(-1, 3)
     plane = right_hand_plane(plane_points)
@@ -208,17 +209,17 @@ def fit_rectangle(points):
                      np.linalg.norm(points - corners, axis=1))
 
 
-def apply(R, t, world=None, anatomy=None):
-    """Poses model -> calibration, (n, 3, 3) and (n, 3), as poses anatomy -> world: X_world = R' @ x_anatomy + t'.
+def apply(R, t, xyplane=None, anatomy=None):
+    """Poses model -> calibration, (n, 3, 3) and (n, 3), as poses anatomy -> xyplane: X_xyplane = R' @ x_anatomy + t'.
 
-    world: Frame calibration -> world, anatomy: Frame model -> anatomy; None leaves that side as it is. NaN poses
+    xyplane: Frame calibration -> xyplane, anatomy: Frame model -> anatomy; None leaves that side as it is. NaN poses
     stay NaN. Returns (R', t').
     """
     R, t = np.asarray(R, dtype=float), np.asarray(t, dtype=float)
     if anatomy is not None:  # x_model = Ra.T @ (x_anatomy - ta)
         t = t - np.einsum('...ij,j->...i', R, anatomy.R.T @ anatomy.t)
         R = R @ anatomy.R.T
-    if world is not None:
-        t = t @ world.R.T + world.t
-        R = world.R @ R
+    if xyplane is not None:
+        t = t @ xyplane.R.T + xyplane.t
+        R = xyplane.R @ R
     return R, t

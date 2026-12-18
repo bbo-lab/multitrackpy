@@ -7,7 +7,7 @@
     session.undo()
     session.save()
 
-The parts are marking.py (objects, world and anat), correcting.py (poses) and retracking.py (other LEDs). They change the
+The parts are marking.py (objects, xyplane and anat), correcting.py (poses) and retracking.py (other LEDs). They change the
 session only; save() writes the files.
 """
 import numpy as np

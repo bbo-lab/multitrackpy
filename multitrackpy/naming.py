@@ -13,7 +13,7 @@ only other file is PREFIX_detections.h5 (the blobs that the tracking works on).
         ..._to_camera_system.csv                                  its table
         ..._to_camera_system_candidates.csv                       alternative poses of ambiguous frames
     PREFIX_object_NAME.yml, PREFIX_object_NAME_marks.csv      marked objects (markedobjects.py)
-    PREFIX_transformation_camera_system_to_world.yml          from a marked xy plane (transformations.py)
+    PREFIX_transformation_camera_system_to_xyplane.yml        from a marked xy plane (transformations.py)
     PREFIX_transformation_tracking_leds_to_anat.yml           from marked eyes and nose (transformations.py)
 
 Object files hold points and nothing else, transformation files hold a transformation and name what it was made
@@ -24,7 +24,7 @@ from pathlib import Path
 # Coordinate systems
 CAMERA_SYSTEM = 'camera_system'  # of the calibration (camera 0)
 TRACKING_LEDS = 'tracking_leds'  # of the object model: defined by the LEDs
-WORLD = 'world'  # gravity based, z up: defined by a marked xy plane
+XYPLANE = 'xyplane'  # of a marked xy plane (an object of this kind): z is its normal, up if the plane is the floor
 ANAT = 'anat'  # head of the animal, x forward, y left, z up: defined by marked eyes and nose
 
 LEDS = 'leds'  # name of the object that holds the LEDs

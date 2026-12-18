@@ -16,9 +16,10 @@ poses in the conventions of the MATLAB tool:
     status, flags   N x 1   as in the pose table
     score, rms      N x 1   as in the pose table (NaN for results of the legacy method)
 
-If there is a world next to the result (PREFIX_transformation_camera_system_to_world.yml, from a marked xy plane):
+If there is an xy plane next to the result (PREFIX_transformation_camera_system_to_xyplane.yml, from a marked xy plane):
 
-    xyplane_R, _T   3 x 3, 3 x 1   X_plane = R * X_camera + T, with z down as in MTT files: world turned around x by 180 deg
+    xyplane_R, _T   3 x 3, 3 x 1   X_plane = R * X_camera + T, with z down as in MTT files: the coordinate system xyplane
+                                   turned around x by 180 deg
     xyplane_p       3 x K   the solved points of the xy plane, in camera_system
 
 If there are marked eyes and nose (an object of kind anatomy):
@@ -46,7 +47,7 @@ from multitrackpy.results import TrackingResult
 DETECTION_TYPE_MULTITRACKPY = 5
 KIND_ANATOMY = 'anatomy'
 ANATOMY_LABELS = {'eye_left': ('le',), 'eye_right': ('re',), 'nose': ('ln', 'rn')}  # MTT files have nostrils, no nose
-WORLD_TO_XYPLANE = np.diag([1.0, -1.0, -1.0])  # z of the xy plane in MTT files points down, away from the cameras
+Z_DOWN = np.diag([1.0, -1.0, -1.0])  # z of the xy plane in MTT files points down, away from the cameras
 
 
 def _solved_points(filename):
@@ -68,11 +69,11 @@ def _transformation(prefix, source, target):
 
 def xyplane_fields(prefix):
     """The xy plane as in MTT files (see module docstring), {} if there is none."""
-    world, xyplane = _transformation(prefix, naming.CAMERA_SYSTEM, naming.WORLD)
-    if world is None:
+    found, marked = _transformation(prefix, naming.CAMERA_SYSTEM, naming.XYPLANE)
+    if found is None:
         return {}
-    points = np.zeros((0, 3)) if xyplane is None else _solved_points(xyplane)[1]
-    return {'xyplane_R': WORLD_TO_XYPLANE @ world.R, 'xyplane_T': (WORLD_TO_XYPLANE @ world.t).reshape(3, 1),
+    points = np.zeros((0, 3)) if marked is None else _solved_points(marked)[1]
+    return {'xyplane_R': Z_DOWN @ found.R, 'xyplane_T': (Z_DOWN @ found.t).reshape(3, 1),
             'xyplane_p': np.ascontiguousarray(points.T)}
 
 

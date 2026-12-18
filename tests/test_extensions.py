@@ -64,7 +64,7 @@ def test_adding_a_kind():
     head, raises = "from multitrackpy.kinds import Kind\nclass Broken(Kind):\n    ", ''.join(
         f"\n    def {name}(self, *args):\n        raise RuntimeError('broken')\n" for name in ('polygon', 'describe', 'info'))
     broken = {'no_start': f"{head}DEFINES = 'somewhere'",
-              'other_start': f"{head}LIVES_IN, DEFINES = 'tracking_leds', 'world'",
+              'other_start': f"{head}LIVES_IN, DEFINES = 'tracking_leds', 'xyplane'",
               'no_rule': f"{head}LIVES_IN, DEFINES = 'camera_system', 'nowhere'",
               'raises': f"{head}TEXT = 'raises'{raises}"}
     package = 'multitrackpy.kinds'
@@ -72,7 +72,7 @@ def test_adding_a_kind():
         with added(package, box=example(package), **broken):
             main, rig, _ = write_result(tmp)
             assert {'box', 'no_rule', 'raises', 'xyplane'} <= set(kinds.available())
-            assert kinds.systems() == ['camera_system', 'world', 'box_corner', 'nowhere', 'tracking_leds', 'anat']
+            assert kinds.systems() == ['camera_system', 'xyplane', 'box_corner', 'nowhere', 'tracking_leds', 'anat']
             session = Session(main)
             marking, floor = session.marking, np.array([[2, 1, -3.0], [2, 5, -3], [-1, 1, -3]])
 
@@ -87,8 +87,8 @@ def test_adding_a_kind():
                 if name != 'crate':
                     marking.add_object(name, kind=kind)
                 mark(name)
-                assert session.scene.geometry(('object', name), 'world', 40)[0]['xyz'].shape == (3, 3)
-            assert session.scene.systems() == ['camera_system', 'world', 'box_corner', 'tracking_leds', 'anat']
+                assert session.scene.geometry(('object', name), 'xyplane', 40)[0]['xyz'].shape == (3, 3)
+            assert session.scene.systems() == ['camera_system', 'xyplane', 'box_corner', 'tracking_leds', 'anat']
             made = session.scene.fixed['box_corner']
             assert np.allclose(made.apply(floor), [[0, 0, 0], [4, 0, 0], [0, 3, 0]], atol=1e-3)
             assert 'does not work' in marking.system_problem('nowhere')
@@ -116,7 +116,7 @@ def test_adding_a_kind():
         # Without its file, the object is shown as points; what it says about itself is kept
         session = Session(main)
         assert any('a_object_crate.yml' in note and "'box'" in note for note in session.notes)
-        assert session.scene.systems() == ['camera_system', 'world', 'tracking_leds', 'anat']
+        assert session.scene.systems() == ['camera_system', 'xyplane', 'tracking_leds', 'anat']
         geometry = session.scene.geometry(('object', 'crate'), 'camera_system', 40)
         assert len(geometry) == 1 and np.allclose(geometry[0]['xyz'], floor, atol=1e-3)
         session.marking.add_point('crate', 'other')
@@ -148,12 +148,12 @@ def test_adding_a_thing():
         session = Session(main)
         scene, keys = session.scene, [item.key for item in session.scene.items()]
         assert keys.index(('object', 'leds')) < keys.index(('object_trajectory', 'leds')) < keys.index(plumb)
-        line, = scene.geometry(plumb, 'world', 40)
-        center = scene.points_in('leds', 'world', 40)[0].mean(axis=0)
+        line, = scene.geometry(plumb, 'xyplane', 40)
+        center = scene.points_in('leds', 'xyplane', 40)[0].mean(axis=0)
         assert np.allclose(line['xyz'], [[center, [center[0], center[1], 0]]])
         assert np.allclose(scene.geometry(plumb, 'camera_system', 40)[0]['xyz'][0, 0],
                            scene.points_in('leds', 'camera_system', 40)[0].mean(axis=0))
-        assert scene.geometry(plumb, 'world', 7) == []  # no pose
+        assert scene.geometry(plumb, 'xyplane', 7) == []  # no pose
         if HAVE_GUI:
             from PySide6 import QtWidgets
             from multitrackpy.gui.mainwindow import MainWindow
@@ -262,7 +262,7 @@ def test_adding_a_curve():
         assert speed.shape == (120,) and np.isnan(speed[0])
         assert np.isclose(speed[41], np.linalg.norm(result.t[41] - result.t[40]), atol=1e-3)
         assert np.all(np.isnan(found['short'].calculate(session, 'camera_system')))
-        found['short'].calculate(session, 'world')
+        found['short'].calculate(session, 'xyplane')
         said = ' '.join(plugins.problems)
         assert all(name in said for name in (*broken, 'Curve short') if name not in ('_helper', 'too_short')), said
         assert '_helper' not in said and len(plugins.problems) == 7

@@ -1,16 +1,17 @@
-"""Points around an area on a horizontal plane: they define world. The normal (z) is determined using the right-hand rule."""
+"""Points around an area on a horizontal plane: they define the coordinate system xyplane. The normal (z) is determined using
+the right-hand rule."""
 import numpy as np
 
 from multitrackpy import frames
 from multitrackpy.kinds import Kind
-from multitrackpy.naming import CAMERA_SYSTEM, WORLD
+from multitrackpy.naming import CAMERA_SYSTEM, XYPLANE
 
 ORDER = 20
 
 
 class XYPlane(Kind):
-    TEXT = "xy plane (defines world)"
-    LIVES_IN, DEFINES, AXES = CAMERA_SYSTEM, WORLD, 'enu'
+    TEXT = "xy plane (defines xyplane)"
+    LIVES_IN, DEFINES, AXES = CAMERA_SYSTEM, XYPLANE, 'enu'
 
     def system(self, names, points, rig, number):
         """The plane is fitted to all solved points; z is its normal, by the right-hand rule over the points in their order;
@@ -18,7 +19,7 @@ class XYPlane(Kind):
         solved = np.all(np.isfinite(points), axis=1)
         if len(points) < 2 or not np.all(solved[:2]):
             raise ValueError("The first two points of the xy plane (origin, and direction of x) have to be solved")
-        frame, plane = frames.world_from_plane(points[solved])
+        frame, plane = frames.xyplane_from_points(points[solved])
         rule = {'method': 'plane_fit', 'normal': 'right_hand', 'origin': names[0], 'up': 'normal',
                 'east': [names[0], names[1]], 'north': 'orthogonal', 'steps': ['up', 'east', 'north']}
         distance = {n: round(float(d), 4) for n, d in zip(np.array(names)[solved], plane.distance)}
@@ -31,7 +32,7 @@ class XYPlane(Kind):
         try:
             plane = frames.right_hand_plane(points)
         except ValueError:
-            return ''  # then there is no world, and system() says why
+            return ''  # then there is no xyplane, and system() says why
         if (rig.centers.mean(axis=0) - plane.point) @ plane.normal > 0:
             return ''
         return "z points away from the cameras"

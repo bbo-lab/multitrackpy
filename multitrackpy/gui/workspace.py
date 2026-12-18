@@ -4,7 +4,7 @@ from PySide6 import QtCore
 
 from multitrackpy import plugins
 from multitrackpy.gui.display import Display
-from multitrackpy.naming import CAMERA_SYSTEM, WORLD
+from multitrackpy.naming import CAMERA_SYSTEM, XYPLANE
 
 
 class Workspace(QtCore.QObject):
@@ -31,7 +31,7 @@ class Workspace(QtCore.QObject):
         super().__init__(parent)
         self.session, self.display = session, Display(session.scene, self)
         self.fridx, self.playing = -1, False
-        self.base = WORLD if WORLD in session.scene.systems() else CAMERA_SYSTEM
+        self.base = XYPLANE if XYPLANE in session.scene.systems() else CAMERA_SYSTEM
         self.panels, self.tool, self.busy = {}, None, None
         self._late = []  # panels that were not told about the current frame while playing
 

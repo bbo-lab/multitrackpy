@@ -61,7 +61,7 @@ def test_object_point_from_clicks_over_frames():
     assert np.linalg.norm(sol.point - nose) < 0.05 and np.nanmax(sol.pixel_error) < 1.5, (sol.point, sol.pixel_error)
 
 
-def test_world_from_horizontal_plane():
+def test_xyplane_from_horizontal_plane():
     rig, rng = make_rig(), np.random.default_rng(3)
     # A tilted floor below the cameras, in calibration coordinates
     tilt = Rotation.from_euler('xy', [0.2, -0.15]).as_matrix()
@@ -73,7 +73,7 @@ def test_world_from_horizontal_plane():
     assert np.abs(solved - points).max() < 0.05
 
     # z up, origin at the first point, x from the first to the second point
-    frame, plane = frames.world_from_plane(solved)
+    frame, plane = frames.xyplane_from_points(solved)
     assert plane.rms < 0.03 and np.allclose(np.cross(frame.R[0], frame.R[1]), frame.R[2])
     assert np.allclose(frame.R @ frame.R.T, np.eye(3), atol=1e-12)
     in_world = frame.apply(points)
@@ -88,19 +88,19 @@ def test_world_from_horizontal_plane():
             around = np.roll(solved, k, axis=0) @ turn.T
             assert np.allclose(frames.right_hand_plane(around).normal, turn @ plane.normal, atol=1e-9)
             assert np.allclose(frames.right_hand_plane(around[::-1]).normal, -turn @ plane.normal, atol=1e-9)
-    clockwise, down = frames.world_from_plane(solved[[0, 1, 5, 4, 3, 2]])
+    clockwise, down = frames.xyplane_from_points(solved[[0, 1, 5, 4, 3, 2]])
     assert np.allclose(clockwise.R, frame.R * [[1], [-1], [-1]], atol=1e-9) and np.allclose(down.distance[:2], -plane.distance[:2])
     # Other origin and x; points off the plane are projected onto it
-    other, _ = frames.world_from_plane(solved, origin=solved[2], x_point=solved[3])
+    other, _ = frames.xyplane_from_points(solved, origin=solved[2], x_point=solved[3])
     assert np.allclose(other.apply(solved[2])[:2], 0, atol=1e-9) and np.allclose(other.R[2], frame.R[2])
-    lifted, _ = frames.world_from_plane(solved, origin=solved[0] + 5 * plane.normal, x_point=solved[1] + 2 * plane.normal)
+    lifted, _ = frames.xyplane_from_points(solved, origin=solved[0] + 5 * plane.normal, x_point=solved[1] + 2 * plane.normal)
     assert np.allclose(lifted.R, frame.R, atol=1e-9) and np.allclose(lifted.t, frame.t, atol=1e-9)
     # Points on a line give no plane, and an outline that crosses itself or goes back on itself no direction
     square = np.array([[0, 0, 0], [1, 0, 0], [1, 1, 0], [0, 1, 0.0]])
     for bad, why in ((solved[:2], 'at least 3'), (np.outer(np.arange(4.0), [1, 2, 3]), 'on a line'),
                      (square[[0, 1, 3, 2]], 'crosses itself'), (square[[0, 1, 2, 1]], 'no area')):
         try:
-            frames.world_from_plane(bad)
+            frames.xyplane_from_points(bad)
             raise AssertionError("no error for points that define no plane")
         except ValueError as e:
             assert why in str(e), e
@@ -145,7 +145,7 @@ def test_anatomy_from_eyes_and_nose():
         pass
 
 
-def test_poses_in_world_and_anatomy():
+def test_poses_in_xyplane_and_anatomy():
     rng = np.random.default_rng(5)
     R, t = make_poses(50, rng)
     R[7], t[7] = np.nan, np.nan
@@ -156,7 +156,7 @@ def test_poses_in_world_and_anatomy():
     in_cal = np.einsum('nij,j->ni', R, point_model) + t
     for w, a, x, expected in ((world, anatomy, point_anat, world.apply(in_cal)), (world, None, point_model, world.apply(in_cal)),
                               (None, anatomy, point_anat, in_cal), (None, None, point_model, in_cal)):
-        R2, t2 = frames.apply(R, t, world=w, anatomy=a)
+        R2, t2 = frames.apply(R, t, xyplane=w, anatomy=a)
         got = np.einsum('nij,j->ni', R2, x) + t2
         ok = np.isfinite(t[:, 0])
         assert np.allclose(got[ok], expected[ok], atol=1e-9) and np.all(np.isnan(got[~ok]))
@@ -191,7 +191,7 @@ def test_marked_objects_and_their_files():
         raise AssertionError(f"no error for {args}")
 
     # xy plane: points on a tilted floor, clicked at whatever frame. The object is the points only;
-    # camera_system -> world is made from it
+    # camera_system -> xyplane is made from it
     tilt = Rotation.from_euler('xy', [0.2, -0.15]).as_matrix()
     on_floor = np.array([[0, 0, 0], [10, 0, 0], [0, 8, 0], [-7, -6, 0], [5, -9, 0.0]])
     floor = on_floor @ tilt.T + [1.0, 2.0, -3.0]
@@ -201,12 +201,12 @@ def test_marked_objects_and_their_files():
         click_all(plane, f'p{i}', p, fridx=10 * i, cams=(i % 4, (i + 1) % 4, (i + 2) % 4))
     sol = plane.solve(rig)
     assert 'transformation' not in sol and np.all(sol['n_views'] == 3) and sol['click_used'].all()
-    to_world = tf.from_object(plane, rig)
-    assert (to_world.source, to_world.target, to_world.dynamic, to_world.made_from) == (
-        'camera_system', 'world', False, 'xyplane')
-    assert np.abs(to_world.apply(floor) - on_floor).max() < 0.1 and (
-        np.abs(list(to_world.quality['plane_distance'].values())).max() < 0.1)
-    assert to_world.axes == 'enu' and to_world.rule == {
+    to_xyplane = tf.from_object(plane, rig)
+    assert (to_xyplane.source, to_xyplane.target, to_xyplane.dynamic, to_xyplane.made_from) == (
+        'camera_system', 'xyplane', False, 'xyplane')
+    assert np.abs(to_xyplane.apply(floor) - on_floor).max() < 0.1 and (
+        np.abs(list(to_xyplane.quality['plane_distance'].values())).max() < 0.1)
+    assert to_xyplane.axes == 'enu' and to_xyplane.rule == {
         'method': 'plane_fit', 'normal': 'right_hand', 'origin': 'p0', 'up': 'normal', 'east': ['p0', 'p1'],
         'north': 'orthogonal', 'steps': ['up', 'east', 'north']}
     assert kinds.of('xyplane').warning(plane.solution['points'], rig) == ''
@@ -220,7 +220,7 @@ def test_marked_objects_and_their_files():
         click_all(plane, f'p{i}', floor[i], fridx=5)
     assert plane.solution is None  # clicks changed: has to be solved again
     plane.solve(rig)
-    to_world = tf.from_object(plane, rig)
+    to_xyplane = tf.from_object(plane, rig)
 
     # Anatomy: eyes and nose in tracking_leds, each clicked at a few frames in one or two cameras. The pitch offset
     # is not part of the object, but of tracking_leds -> anat
@@ -269,22 +269,22 @@ def test_marked_objects_and_their_files():
 
     # Between any two coordinate systems
     tracked = tf.Transformation('tracking_leds', 'camera_system', R, t, fridx=result.fridx)
-    known = [to_world, to_anat, tracked]
+    known = [to_xyplane, to_anat, tracked]
     eye = np.array(anat_points['eye_left'])
-    eye_world = to_world.apply(R[20] @ eye + t[20])
-    anat_to_world = tf.chain(known, 'anat', 'world')
-    assert anat_to_world.dynamic and (anat_to_world.source, anat_to_world.target) == ('anat', 'world')
-    assert np.linalg.norm(anat_to_world.apply(to_anat.apply(eye))[20] - eye_world) < 1e-9
-    assert np.all(np.isnan(anat_to_world.apply(to_anat.apply(eye))[130]))  # no pose
-    assert anat_to_world.apply(np.zeros((5, 3))).shape == (n, 5, 3)
-    R2, t2 = frames.apply(R, t, world=to_world.frame(), anatomy=to_anat.frame())
-    assert np.allclose(R2[20], anat_to_world.R[20]) and np.allclose(t2[20], anat_to_world.t[20])
-    back = tf.chain(known, 'world', 'tracking_leds')
+    eye_world = to_xyplane.apply(R[20] @ eye + t[20])
+    anat_to_xyplane = tf.chain(known, 'anat', 'xyplane')
+    assert anat_to_xyplane.dynamic and (anat_to_xyplane.source, anat_to_xyplane.target) == ('anat', 'xyplane')
+    assert np.linalg.norm(anat_to_xyplane.apply(to_anat.apply(eye))[20] - eye_world) < 1e-9
+    assert np.all(np.isnan(anat_to_xyplane.apply(to_anat.apply(eye))[130]))  # no pose
+    assert anat_to_xyplane.apply(np.zeros((5, 3))).shape == (n, 5, 3)
+    R2, t2 = frames.apply(R, t, xyplane=to_xyplane.frame(), anatomy=to_anat.frame())
+    assert np.allclose(R2[20], anat_to_xyplane.R[20]) and np.allclose(t2[20], anat_to_xyplane.t[20])
+    back = tf.chain(known, 'xyplane', 'tracking_leds')
     assert np.linalg.norm(back.apply(eye_world)[20] - eye) < 1e-9
     same = tf.chain(known, 'anat', 'anat')
     assert not same.dynamic and np.allclose(same.R, np.eye(3)) and np.allclose(same.t, 0)
     assert np.allclose(tf.chain(known, 'anat', 'tracking_leds').apply(to_anat.apply(eye)), eye)
-    fails(tf.chain, [to_world, tracked], 'anat', 'world')
+    fails(tf.chain, [to_xyplane, tracked], 'anat', 'xyplane')
 
     # Files: next to the poses, readable again, valid after moving everything together
     with tempfile.TemporaryDirectory() as tmp:
@@ -299,13 +299,13 @@ def test_marked_objects_and_their_files():
         framemap = timing.FrameMap.from_offsets([n] * 4, [-3, 0, 0, 0])
         files = [obj.save(poses, rig, result, framemap) for obj in (plane, anatomy, target)]
         assert [f.name for f in files] == ['a_object_xyplane.yml', 'a_object_anatomy.yml', 'a_object_target.yml']
-        made = [tf.save(to_world, poses, 'M1'), tf.save(to_anat, files[1], 'M1')]  # any file of the result gives the prefix
+        made = [tf.save(to_xyplane, poses, 'M1'), tf.save(to_anat, files[1], 'M1')]  # any file of the result gives the prefix
         # Only what moves with the LEDs belongs to the animal
         assert [yaml_of(f).get('animal') for f in files + made] == [None, 'M1', None, None, 'M1']
         assert sorted(f.name for f in (tmp / 'run').iterdir()) == [
             'a_object_anatomy.yml', 'a_object_anatomy_marks.csv', 'a_object_leds.yml', 'a_object_target.yml',
             'a_object_target_marks.csv', 'a_object_target_points.csv', 'a_object_xyplane.yml',
-            'a_object_xyplane_marks.csv', 'a_transformation_camera_system_to_world.yml',
+            'a_object_xyplane_marks.csv', 'a_transformation_camera_system_to_xyplane.yml',
             'a_transformation_tracking_leds_to_anat.yml', 'a_transformation_tracking_leds_to_camera_system.csv',
             'a_transformation_tracking_leds_to_camera_system.yml',
             'a_transformation_tracking_leds_to_camera_system_candidates.csv']
@@ -354,7 +354,7 @@ def test_marked_objects_and_their_files():
             (tmp / 'former_name' / f'{name}.yml').write_text(text.replace('format: behaviortracking-', 'format: multitrackpy-'))
             assert read(tmp / 'former_name' / f'{name}.yml') is not None
         assert info['rule']['pitch_offset'] == 'rat' and info['rule']['pitch_offset_deg'] == 30.0
-        for tr in (to_world, to_anat):
+        for tr in (to_xyplane, to_anat):
             stored = tf.read(naming.transformation_file(repo / 'a', tr.source, tr.target))
             assert (stored.source, stored.target, stored.axes, stored.unit, stored.made_from, stored.rule) == (
                 tr.source, tr.target, tr.axes, 'cm', tr.made_from, tr.rule)
@@ -420,11 +420,11 @@ def test_scene_geometry_in_any_base_system():
               'points': np.array([[[1.0, 3, 2]], [[1.1, 3, 2]], [[np.nan] * 3]])}
     scene = sc.Scene(rig, result, [plane, anatomy, target], image_sizes=[(1280, 1024)] * 4)
     assert scene.systems() == ['camera_system', 'tracking_leds'] and list(scene.objects) == ['leds', 'xyplane', 'anatomy', 'target']
-    assert not scene.available(('system', 'world')) and scene.geometry(('system', 'world')) == []
-    assert scene.geometry(('object', 'leds'), base='world') == []
-    to_world, to_anat = tf.from_object(plane, rig), tf.from_object(anatomy, rig, 'rat')
-    scene.set_transformation(to_world), scene.set_transformation(to_anat)
-    assert scene.systems() == ['camera_system', 'world', 'tracking_leds', 'anat']
+    assert not scene.available(('system', 'xyplane')) and scene.geometry(('system', 'xyplane')) == []
+    assert scene.geometry(('object', 'leds'), base='xyplane') == []
+    to_xyplane, to_anat = tf.from_object(plane, rig), tf.from_object(anatomy, rig, 'rat')
+    scene.set_transformation(to_xyplane), scene.set_transformation(to_anat)
+    assert scene.systems() == ['camera_system', 'xyplane', 'tracking_leds', 'anat']
     keys = [item.key for item in scene.items()]
     assert ('object_trajectory', 'leds') in keys and ('system_trajectory', 'anat') in keys and ('cameras', 'fields_of_view') in keys
 
@@ -435,41 +435,41 @@ def test_scene_geometry_in_any_base_system():
     points, struts = scene.geometry(('object', 'leds'), 'camera_system', f)
     assert np.allclose(points['xyz'], MODEL @ R[i].T + t[i]) and points['labels'] == result.model.led_names
     assert struts['kind'] == 'segments' and struts['xyz'].shape == (3, 2, 3)
-    in_world = scene.geometry(('object', 'leds'), 'world', f)[0]['xyz']
-    assert np.allclose(in_world, to_world.apply(MODEL @ R[i].T + t[i]))
+    in_world = scene.geometry(('object', 'leds'), 'xyplane', f)[0]['xyz']
+    assert np.allclose(in_world, to_xyplane.apply(MODEL @ R[i].T + t[i]))
     assert np.allclose(scene.geometry(('object', 'leds'), 'tracking_leds', f)[0]['xyz'], MODEL)
     assert np.allclose(scene.geometry(('object', 'leds'), 'anat', f)[0]['xyz'], to_anat.apply(MODEL))
-    assert scene.geometry(('object', 'leds'), 'world', 140) == [] and scene.geometry(('object', 'leds'), 'world', 5) == []
+    assert scene.geometry(('object', 'leds'), 'xyplane', 140) == [] and scene.geometry(('object', 'leds'), 'xyplane', 5) == []
     # With the head as base, the room moves: the plane is where the pose puts it
     plane_led = scene.geometry(('object', 'xyplane'), 'tracking_leds', f)
     assert np.allclose(plane_led[0]['xyz'], (floor - t[i]) @ R[i]) and plane_led[1]['kind'] == 'polygon'
-    corners = scene.geometry(('object', 'xyplane'), 'world', f)[1]['xyz']
-    assert corners.shape == (4, 3) and np.allclose(corners[:, 2], 0, atol=1e-9)  # in the plane z = 0 of world
-    assert all(np.linalg.norm(corners - p, axis=1).min() < 1e-6 for p in to_world.apply(floor))  # its points are the corners
-    # Axes: x y z of anat in world, from the point between the eyes
-    axes, origin = scene.geometry(('system', 'anat'), 'world', f, axis_length=2.0)
-    eyes_mid = to_world.apply(R[i] @ anatomy['points'][:2].mean(axis=0) + t[i])
+    corners = scene.geometry(('object', 'xyplane'), 'xyplane', f)[1]['xyz']
+    assert corners.shape == (4, 3) and np.allclose(corners[:, 2], 0, atol=1e-9)  # in the plane z = 0 of xyplane
+    assert all(np.linalg.norm(corners - p, axis=1).min() < 1e-6 for p in to_xyplane.apply(floor))  # its points are the corners
+    # Axes: x y z of anat in xyplane, from the point between the eyes
+    axes, origin = scene.geometry(('system', 'anat'), 'xyplane', f, axis_length=2.0)
+    eyes_mid = to_xyplane.apply(R[i] @ anatomy['points'][:2].mean(axis=0) + t[i])
     assert axes['colors'] == ['x', 'y', 'z'] and np.allclose(axes['xyz'][:, 0], eyes_mid) and np.allclose(origin['xyz'][0], eyes_mid)
     assert np.allclose(np.linalg.norm(axes['xyz'][:, 1] - axes['xyz'][:, 0], axis=1), 2.0)
-    eye_left = to_world.apply(R[i] @ anatomy['points'][0] + t[i])
+    eye_left = to_xyplane.apply(R[i] @ anatomy['points'][0] + t[i])
     assert (eye_left - eyes_mid) @ (axes['xyz'][1, 1] - eyes_mid) > 0  # y points to the left eye
-    own = scene.geometry(('system', 'world'), 'world', f, axis_length=1.0)[0]['xyz']
+    own = scene.geometry(('system', 'xyplane'), 'xyplane', f, axis_length=1.0)[0]['xyz']
     assert np.allclose(own[:, 0], 0) and np.allclose(own[:, 1], np.eye(3))
     # Trajectories: only of what moves in the base system; decimated; window around the frame
-    assert not scene.available(('object_trajectory', 'xyplane'), 'world') and scene.available(('object_trajectory', 'xyplane'), 'anat')
+    assert not scene.available(('object_trajectory', 'xyplane'), 'xyplane') and scene.available(('object_trajectory', 'xyplane'), 'anat')
     assert not scene.available(('object_trajectory', 'leds'), 'anat') and not scene.available(('system_trajectory', 'anat'), 'tracking_leds')
-    path = scene.geometry(('system_trajectory', 'tracking_leds'), 'world', f, max_points=50)[0]
-    assert len(path['fridx']) == 50 and np.allclose(path['xyz'][1], to_world.apply(t[path['fridx'][1] - 100]))
+    path = scene.geometry(('system_trajectory', 'tracking_leds'), 'xyplane', f, max_points=50)[0]
+    assert len(path['fridx']) == 50 and np.allclose(path['xyz'][1], to_xyplane.apply(t[path['fridx'][1] - 100]))
     near = scene.geometry(('object_trajectory', 'leds'), 'camera_system', f, window=10)
     assert len(near) == len(MODEL) and near[0]['fridx'].tolist() == list(range(140, 161))
     assert np.all(np.isnan(near[0]['xyz'][0])) and np.allclose(near[2]['xyz'][10], MODEL[2] @ R[i].T + t[i])
-    moving = scene.geometry(('object_trajectory', 'target'), 'world', f)[0]
-    assert moving['fridx'].tolist() == [120, 121, 125] and np.allclose(moving['xyz'][1], to_world.apply([1.1, 3, 2]))
+    moving = scene.geometry(('object_trajectory', 'target'), 'xyplane', f)[0]
+    assert moving['fridx'].tolist() == [120, 121, 125] and np.allclose(moving['xyz'][1], to_xyplane.apply([1.1, 3, 2]))
     assert np.allclose(scene.geometry(('object', 'target'), 'camera_system', 120)[0]['xyz'], [[1.0, 3, 2]])
-    assert scene.geometry(('object', 'target'), 'camera_system', 125) == [] == scene.geometry(('object', 'target'), 'world', 130)
+    assert scene.geometry(('object', 'target'), 'camera_system', 125) == [] == scene.geometry(('object', 'target'), 'xyplane', 130)
     # Cameras
-    cams, look = scene.geometry(('cameras', 'positions'), 'world', f)
-    assert np.allclose(cams['xyz'], to_world.apply(rig.centers)) and cams['labels'][0] == 'cam 1' and look['xyz'].shape == (4, 2, 3)
+    cams, look = scene.geometry(('cameras', 'positions'), 'xyplane', f)
+    assert np.allclose(cams['xyz'], to_xyplane.apply(rig.centers)) and cams['labels'][0] == 'cam 1' and look['xyz'].shape == (4, 2, 3)
     fov = scene.geometry(('cameras', 'fields_of_view'), 'camera_system', f, fov_distance=50.0)[0]['xyz']
     assert fov.shape == (32, 2, 3) and np.allclose(fov[0, 0], rig.centers[0])
     assert np.allclose((fov[:4, 1] - rig.centers[0]) @ rig.R[0, 2], 50.0)  # flat end at the distance
@@ -481,11 +481,11 @@ def test_scene_geometry_in_any_base_system():
     behind = rig.centers[1] - 5 * rig.R[1, 2]
     assert np.all(np.isnan(sc.project(rig, 1, np.array([behind, [np.nan] * 3])))) and sc.project(rig, 1, np.zeros((0, 3))).shape == (0, 2)
     # Without poses: only what is fixed in camera_system
-    bare = sc.Scene(rig, None, [plane], [to_world])
-    assert bare.systems() == ['camera_system', 'world'] and len(bare.geometry(('object', 'xyplane'), 'world', 0)) == 2
+    bare = sc.Scene(rig, None, [plane], [to_xyplane])
+    assert bare.systems() == ['camera_system', 'xyplane'] and len(bare.geometry(('object', 'xyplane'), 'xyplane', 0)) == 2
     assert bare.geometry(('cameras', 'fields_of_view')) == []
     scene.set_object(mo.MarkedObject('fresh', mo.CAMERA_SYSTEM))  # not solved yet: nothing to show
-    assert scene.geometry(('object', 'fresh'), 'world', f) == []
+    assert scene.geometry(('object', 'fresh'), 'xyplane', f) == []
 
 
 def test_outline_of_an_xy_plane():
